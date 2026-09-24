@@ -62,6 +62,12 @@ const realSettleClock: SettleClock = {
   sleep: (ms, signal) => delay(ms, signal),
 };
 
+// The page (or our own AbortSignal) ended the invocation before it answered,
+// which says nothing about the tool itself. Leaking the bare status makes a
+// canceled step read as a broken tool in reports.
+function canceledInvocationError(name: string): string {
+  return `Tool "${name}" invocation was canceled before it completed`;
+}
 export class BrowserToolRegistry implements ToolRegistry {
   private currentTools: Tool[] = [];
   private browserConsoleErrors: BrowserConsoleError[] = [];
@@ -323,6 +329,8 @@ export class BrowserToolRegistry implements ToolRegistry {
                     success: false,
                     error: res.errorText || `Error executing tool "${name}"`,
                   });
+                } else if (res.status === "Canceled") {
+                  resolve({ success: false, error: canceledInvocationError(name) });
                 } else {
                   resolve({ success: false, error: `Tool execution status: ${res.status}` });
                 }
@@ -441,6 +449,9 @@ export function interpretToolResponse(
 ): { success: true; result: any } | { success: false; error: string } {
   if (res.status === "Error") {
     return { success: false, error: res.errorText || `Error executing tool "${name}"` };
+  }
+  if (res.status === "Canceled") {
+    return { success: false, error: canceledInvocationError(name) };
   }
   if (res.status !== "Completed") {
     return { success: false, error: `Tool execution status: ${res.status}` };
