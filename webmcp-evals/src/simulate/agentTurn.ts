@@ -125,9 +125,9 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       for (const key of Object.keys(executableTools)) delete executableTools[key];
       Object.assign(
         executableTools,
-        // Deliberately no abort signal here: ToolRegistry.executeTool has no
-        // cancellation contract. Aborting the model prevents further agent work,
-        // but cannot promise to stop a page tool that has already started.
+        // Deliberately no abort signal here: aborting the model prevents
+        // further agent work while letting any in-flight attempt stay `pending`
+        // in case metrics instead of settling as a protocol `error`.
         mapJsonSchemaToVercelTools(tools, (fnName, args) => registry.executeTool(fnName, args)),
       );
     };

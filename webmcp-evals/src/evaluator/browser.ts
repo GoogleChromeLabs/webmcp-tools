@@ -15,7 +15,7 @@ import { Tool } from "../types/tools.js";
 import { explicitToolFailure } from "../simulate/toolSequence.js";
 import { delay } from "../utils/async.js";
 import { mapRawBrowserToolsToConfig } from "./mappers.js";
-import type { SettleToolsOptions, ToolRegistry } from "./toolRegistry.js";
+import type { ExecuteToolOptions, SettleToolsOptions, ToolRegistry } from "./toolRegistry.js";
 
 export type { Browser, BrowserPage };
 
@@ -65,9 +65,12 @@ const realSettleClock: SettleClock = {
 // The page (or our own AbortSignal) ended the invocation before it answered,
 // which says nothing about the tool itself. Leaking the bare status makes a
 // canceled step read as a broken tool in reports.
-function canceledInvocationError(name: string): string {
-  return `Tool "${name}" invocation was canceled before it completed`;
+function canceledInvocationError(name: string, errorText?: string): string {
+  const base = `Tool "${name}" invocation was canceled before it completed`;
+  const detail = errorText?.trim();
+  return detail ? `${base}: ${detail}` : base;
 }
+
 export class BrowserToolRegistry implements ToolRegistry {
   private currentTools: Tool[] = [];
   private browserConsoleErrors: BrowserConsoleError[] = [];
@@ -226,10 +229,11 @@ export class BrowserToolRegistry implements ToolRegistry {
   async executeToolChecked(
     name: string,
     args: Record<string, unknown> = {},
+    options?: ExecuteToolOptions,
   ): Promise<{ success: true; result: any } | { success: false; error: string }> {
     const stopCollecting = this.startCollectingBrowserConsoleErrors(name, args);
     try {
-      return await this.executeToolWithoutConsoleCapture(name, args);
+      return await this.executeToolWithoutConsoleCapture(name, args, options);
     } finally {
       stopCollecting();
     }
@@ -286,9 +290,8 @@ export class BrowserToolRegistry implements ToolRegistry {
   private async executeToolWithoutConsoleCapture(
     name: string,
     args: Record<string, unknown> = {},
+    options?: ExecuteToolOptions,
   ): Promise<{ success: true; result: any } | { success: false; error: string }> {
-    let executionResult: { result?: any; error?: string } = {};
-
     try {
       const tools = this.page.webmcp.tools() || [];
       const tool = tools.find((t) => t.name === name);
@@ -296,72 +299,86 @@ export class BrowserToolRegistry implements ToolRegistry {
         return { success: false, error: `no tool named "${name}" was found` };
       }
 
+      // Check before and after `await tool.formElement` so a pre-aborted or
+      // mid-lookup-aborted call never dispatches `WebMCP.invokeTool` to Chrome
+      // (Puppeteer sends `invokeTool` before checking `options.signal.aborted`).
+      if (options?.signal?.aborted) {
+        return { success: false, error: canceledInvocationError(name) };
+      }
+
       const isDeclarativeWithoutAutosubmit =
         Boolean(await tool.formElement) && !tool.annotations?.autosubmit;
 
-      if (isDeclarativeWithoutAutosubmit) {
-        const toolPromise = new Promise<{ success: boolean; data?: any; error?: string }>(
-          (resolve) => {
-            let timer: NodeJS.Timeout | null = null;
-
-            const onToolInvoked = (call: WebMCPToolCall) => {
-              if (!call.tool || call.tool.name === name) {
-                timer = setTimeout(() => {
-                  resolve({ success: true, data: PENDING_FORM_RESULT });
-                }, 1000);
-              }
-            };
-
-            this.page.webmcp.once("toolinvoked", onToolInvoked);
-
-            tool
-              .execute(args)
-              .then((res: WebMCPToolCallResult) => {
-                if (timer) clearTimeout(timer);
-                this.page.webmcp.off("toolinvoked", onToolInvoked);
-                if (res.status === "Completed") {
-                  resolve({
-                    success: true,
-                    data: res.output !== undefined ? res.output : "Success",
-                  });
-                } else if (res.status === "Error") {
-                  resolve({
-                    success: false,
-                    error: res.errorText || `Error executing tool "${name}"`,
-                  });
-                } else if (res.status === "Canceled") {
-                  resolve({ success: false, error: canceledInvocationError(name) });
-                } else {
-                  resolve({ success: false, error: `Tool execution status: ${res.status}` });
-                }
-              })
-              .catch((err: unknown) => {
-                if (timer) clearTimeout(timer);
-                this.page.webmcp.off("toolinvoked", onToolInvoked);
-                const message = err instanceof Error ? err.message : String(err);
-                resolve({ success: false, error: message });
-              });
-          },
-        );
-
-        const toolResult = await toolPromise;
-        if (toolResult && toolResult.success) {
-          executionResult.result = toolResult.data;
-        } else {
-          return {
-            success: false,
-            error: toolResult?.error || `Error executing tool "${name}"`,
-          };
-        }
-      } else {
-        return interpretToolResponse(name, await tool.execute(args));
+      if (options?.signal?.aborted) {
+        return { success: false, error: canceledInvocationError(name) };
       }
+
+      if (isDeclarativeWithoutAutosubmit) {
+        return await new Promise<
+          { success: true; result: any } | { success: false; error: string }
+        >((resolve) => {
+          let timer: NodeJS.Timeout | null = null;
+          const signal = options?.signal;
+
+          const clearPendingWait = () => {
+            if (timer) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            this.page.webmcp.off("toolinvoked", onToolInvoked);
+          };
+
+          const cleanup = () => {
+            clearPendingWait();
+            signal?.removeEventListener("abort", onAbort);
+          };
+
+          const onAbort = () => {
+            clearPendingWait();
+          };
+
+          const onToolInvoked = (call: WebMCPToolCall) => {
+            if (signal?.aborted) return;
+            if (!call.tool || call.tool.name === name) {
+              timer = setTimeout(() => {
+                cleanup();
+                resolve({ success: true, result: PENDING_FORM_RESULT });
+              }, 1000);
+            }
+          };
+
+          this.page.webmcp.once("toolinvoked", onToolInvoked);
+          signal?.addEventListener("abort", onAbort, { once: true });
+
+          let executePromise: Promise<WebMCPToolCallResult>;
+          try {
+            executePromise = options ? tool.execute(args, options) : tool.execute(args);
+          } catch (err: unknown) {
+            cleanup();
+            const message = err instanceof Error ? err.message : String(err);
+            resolve({ success: false, error: message });
+            return;
+          }
+
+          executePromise
+            .then((res: WebMCPToolCallResult) => {
+              cleanup();
+              resolve(interpretToolResponse(name, res));
+            })
+            .catch((err: unknown) => {
+              cleanup();
+              const message = err instanceof Error ? err.message : String(err);
+              resolve({ success: false, error: message });
+            });
+        });
+      }
+
+      const res = await (options ? tool.execute(args, options) : tool.execute(args));
+      return interpretToolResponse(name, res);
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : String(e);
       return { success: false, error: `Tool execution error: ${message}` };
     }
-
-    return interpretToolOutput(executionResult.result);
   }
 
   /**
@@ -370,7 +387,11 @@ export class BrowserToolRegistry implements ToolRegistry {
    * answers, so a call that is still running when the case ends is reported as
    * `pending` instead of going missing.
    */
-  async executeTool(name: string, args: Record<string, unknown> = {}): Promise<any> {
+  async executeTool(
+    name: string,
+    args: Record<string, unknown> = {},
+    options?: ExecuteToolOptions,
+  ): Promise<any> {
     const attempt: AttemptedToolCallMetric = {
       invocationId: `inv-${this.nextInvocationSeq++}`,
       functionName: name,
@@ -387,7 +408,7 @@ export class BrowserToolRegistry implements ToolRegistry {
 
     let outcome: Awaited<ReturnType<BrowserToolRegistry["executeToolChecked"]>>;
     try {
-      outcome = await this.executeToolChecked(name, args);
+      outcome = await this.executeToolChecked(name, args, options);
     } catch (e: unknown) {
       settle({
         outcome: "error",
@@ -451,7 +472,7 @@ export function interpretToolResponse(
     return { success: false, error: res.errorText || `Error executing tool "${name}"` };
   }
   if (res.status === "Canceled") {
-    return { success: false, error: canceledInvocationError(name) };
+    return { success: false, error: canceledInvocationError(name, res.errorText) };
   }
   if (res.status !== "Completed") {
     return { success: false, error: `Tool execution status: ${res.status}` };
