@@ -47,10 +47,10 @@ import {
   toolMetricsTable,
 } from "../report/caseMetricsFormat.js";
 import type { RunEvent } from "../evaluator/agentRunner.js";
-import { formatToolDescription } from "../evaluator/prompts.js";
 import { matchesArgument } from "../matcher.js";
 import { analyzeEvalReport, ANALYZER_MODEL_DEFAULT, formatShortTitle } from "../analyzer/index.js";
 import { DEFAULT_CONFIRM_POLICY } from "../extension/index.js";
+import { mapToolSchemaEntriesToTools } from "../evaluator/mappers.js";
 
 export interface CommandOptions {
   model: string;
@@ -240,12 +240,7 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
     const toolsSchema: ToolsSchema = JSON.parse(
       await readFile(resolve(process.cwd(), toolsFile), "utf-8"),
     );
-    const tools: Array<Tool> = toolsSchema.tools.map((t) => ({
-      description: formatToolDescription(t.description, t.annotations),
-      functionName: t.name,
-      parameters: t.inputSchema || {},
-      ...(t.annotations ? { annotations: t.annotations } : {}),
-    }));
+    const tools: Array<Tool> = mapToolSchemaEntriesToTools(toolsSchema.tools);
 
     const rawTests: Array<Eval> = JSON.parse(
       await readFile(resolve(process.cwd(), evalsFile), "utf-8"),

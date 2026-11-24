@@ -4,7 +4,7 @@
  */
 
 import { tool as defineTool, jsonSchema, Tool as AiTool } from "ai";
-import { Tool, ToolAnnotations } from "../types/tools.js";
+import { Tool, ToolSchema, ToolAnnotations, SchemaProjectionDiagnostic } from "../types/tools.js";
 import { formatToolDescription } from "./prompts.js";
 import type { WebMCPTool } from "puppeteer-core";
 
@@ -40,24 +40,61 @@ export function mapMessages(messages: any[]): any[] {
  *
  * Prevents "only allowed for STRING type" errors when passing the
  * jsonSchema()-converted schema to the AI SDK.
+ *
+ * Compatibility behavior is intentional — do not remove globally without
+ * proving provider support. Use {@link sanitizeSchemaWithDiagnostics} when
+ * callers need to report what was stripped. The source input is not mutated.
  */
 export function sanitizeSchema(obj: any): any {
-  if (!obj || typeof obj !== "object") return obj;
+  return sanitizeSchemaWithDiagnostics(obj).sanitized;
+}
+
+export function sanitizeSchemaWithDiagnostics(obj: any): {
+  sanitized: any;
+  diagnostic: SchemaProjectionDiagnostic;
+} {
+  const diagnostic: SchemaProjectionDiagnostic = {
+    strippedOneOfPaths: [],
+    strippedAnyOfPaths: [],
+  };
+  if (!obj || typeof obj !== "object") {
+    return { sanitized: obj, diagnostic };
+  }
   const clone = JSON.parse(JSON.stringify(obj));
-  function sanitize(node: any) {
+  function sanitize(node: any, pathPrefix: string) {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
-      node.forEach(sanitize);
+      node.forEach((item, i) => sanitize(item, `${pathPrefix}[${i}]`));
       return;
     }
-    if (node.oneOf) delete node.oneOf;
-    if (node.anyOf) delete node.anyOf;
+    if (node.oneOf) {
+      diagnostic.strippedOneOfPaths.push(pathPrefix || "$");
+      delete node.oneOf;
+    }
+    if (node.anyOf) {
+      diagnostic.strippedAnyOfPaths.push(pathPrefix || "$");
+      delete node.anyOf;
+    }
     for (const key of Object.keys(node)) {
-      sanitize(node[key]);
+      sanitize(node[key], pathPrefix ? `${pathPrefix}.${key}` : key);
     }
   }
-  sanitize(clone);
-  return clone;
+  sanitize(clone, "");
+  return { sanitized: clone, diagnostic };
+}
+
+/**
+ * Load static schema.json tool entries into the normalized Tool shape,
+ * preserving optional `outputSchema` (absent → null).
+ */
+export function mapToolSchemaEntriesToTools(entries: ToolSchema[]): Tool[] {
+  return entries.map((t) => ({
+    description: formatToolDescription(t.description, t.annotations),
+    functionName: t.name,
+    parameters: t.inputSchema || {},
+    outputSchema: "outputSchema" in t ? (t.outputSchema ?? null) : null,
+    ...(t.annotations ? { annotations: t.annotations } : {}),
+  }));
 }
 
 /**
@@ -81,7 +118,12 @@ export function mapJsonSchemaToAiTools(
   inputTools.forEach((toolDef: any) => {
     const hasParams = toolDef.parameters && Object.keys(toolDef.parameters).length > 0;
     const rawParams = hasParams ? toolDef.parameters : { type: "object", properties: {} };
-    const parameters = sanitizeSchema(rawParams);
+    const { sanitized: parameters, diagnostic } =
+      sanitizeSchemaWithDiagnostics(rawParams);
+    // Attach projection diagnostics on the source Tool for reporters (optional).
+    if (toolDef && typeof toolDef === "object") {
+      toolDef.schemaProjection = diagnostic;
+    }
 
     tools[toolDef.functionName] = defineTool({
       description: toolDef.description,
@@ -99,14 +141,20 @@ export function mapJsonSchemaToAiTools(
 
 /**
  * Normalizes raw tool configurations dynamically fetched from the browser loop.
+ *
+ * Preserves `outputSchema` when Puppeteer exposes it. Until puppeteer#15579
+ * ships, `WebMCPTool` may lack the field — treat missing as `null`.
+ * Do not use casts of absent fields as evidence of native support.
  */
 export function mapRawBrowserToolsToConfig(rawTools: WebMCPTool[]): Tool[] {
   return rawTools.map((t) => {
     const annotations = t.annotations as ToolAnnotations | undefined;
+    const withOutput = t as WebMCPTool & { outputSchema?: object | null };
     return {
       description: formatToolDescription(t.description, annotations),
       functionName: t.name,
       parameters: t.inputSchema || {},
+      outputSchema: "outputSchema" in withOutput ? (withOutput.outputSchema ?? null) : null,
       ...(annotations ? { annotations } : {}),
     };
   });
