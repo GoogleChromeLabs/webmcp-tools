@@ -78,13 +78,13 @@ async function getConfig() {
     "CRITICAL RULE: Do not try to use other tools than the available ones.",
   ];
 
-  const functionDeclarations = tools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    parametersJsonSchema: tool.inputSchema
-      ? JSON.parse(tool.inputSchema)
-      : { type: "object", properties: {} },
-  }));
+  const functionDeclarations = tools.map(
+    ({ name, description, inputSchema }) => ({
+      name,
+      description,
+      ...(inputSchema ? { parametersJsonSchema: inputSchema } : {}),
+    }),
+  );
 
   return { systemInstruction, tools: [{ functionDeclarations }] };
 }
@@ -283,7 +283,6 @@ async function handleUserSubmit() {
       } else {
         const toolResponses = [];
         for (const { name, args } of functionCalls) {
-          const inputArgs = JSON.stringify(args);
           try {
             appendMessage(
               "System",
@@ -292,10 +291,7 @@ async function handleUserSubmit() {
             );
             const tools = await getTools();
             const tool = tools.find((t) => t.name == name);
-            const result = await document.modelContext.executeTool(
-              tool,
-              inputArgs,
-            );
+            const result = await document.modelContext.executeTool(tool, args);
 
             toolResponses.push({
               functionResponse: { name, response: { result } },
