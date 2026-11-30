@@ -50,9 +50,15 @@ export function buildCaseRunMetrics(
 /**
  * Aggregate metrics once per case/run (first step row that carries metrics).
  * Never use trajectory-step `passCount` as a case-success numerator.
+ *
+ * A case/run is recognized by the identity of its `CaseRunMetrics` object,
+ * which all of its step rows share. `Eval.name` cannot be the key: it is
+ * optional and need not be unique. Rows parsed back from JSON, or deep-copied
+ * one row at a time, no longer share the object, and each step row then
+ * counts as a case/run: pass the rows as they were built.
  */
 export function summarizeCaseMetrics(results: TestResult[]): CaseMetricsSummary | undefined {
-  const seen = new Set<string>();
+  const seen = new Set<CaseRunMetrics>();
   let caseCount = 0;
   let casesWithDuration = 0;
   let totalDurationMs = 0;
@@ -62,9 +68,8 @@ export function summarizeCaseMetrics(results: TestResult[]): CaseMetricsSummary 
 
   for (const result of results) {
     if (!result.metrics) continue;
-    const key = `${result.test.name ?? ""}::${result.runIndex ?? 0}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(result.metrics)) continue;
+    seen.add(result.metrics);
     caseCount += 1;
     attempted += result.metrics.attempted;
     completed += result.metrics.completed;

@@ -135,8 +135,10 @@ export type TestResult = {
   stepIndex?: number;
   /**
    * Case/run metrics. Attached to every step row for the same run so JSON
-   * consumers can read them without joining on stepIndex. Do not use
-   * `passCount` as a case-success numerator when aggregating.
+   * consumers can read them without joining on stepIndex. In memory those
+   * rows share one object, which is how `summarizeCaseMetrics` counts each
+   * case/run once. Do not use `passCount` as a case-success numerator when
+   * aggregating.
    */
   metrics?: CaseRunMetrics;
 };
