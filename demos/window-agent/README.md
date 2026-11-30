@@ -10,30 +10,30 @@ To try this demo, check the [requirements](../README.md#requirements).
 
 ## 🛠️ How It Works
 
-This demo uses the `document.modelContext` API to discover and execute tools provided by the guest page opened in a popup or Document Picture-in-Picture window.
+This demo uses the per-window WebMCP API proposed in [webmachinelearning/webmcp#375](https://github.com/webmachinelearning/webmcp/pull/375) to discover and execute tools provided by the guest page opened in a popup or Document Picture-in-Picture window.
 
 ### 1. Discovering Tools
 
-The agent uses `getTools` to find all tools registered by the guest page within the popup or PiP window.
+The agent calls `getTools()` directly on the target window: the popup returned by `window.open()`, or the `contentWindow` of the iframe adopted into the PiP window.
 
 ```javascript
 async function getTools() {
-  const popupOrigin = new URL(urlInput.value).origin;
-  const tools = await document.modelContext.getTools({
-    fromOrigins: [popupOrigin],
-  });
-  return tools;
+  const targetWindow = pipWindow ? iframe.contentWindow : popupWindow;
+  const targetOrigin = new URL(urlInput.value).origin;
+  return targetWindow.getTools({ fromOrigins: [targetOrigin] });
 }
 ```
+
+Each tool's `naturalLanguageProperties` (`description`, `inputSchema`) is passed to Gemini as a function declaration.
 
 For cross-origin windows, tools must be registered with the `exposedTo` property correctly configured. For details, check out https://developer.chrome.com/docs/ai/webmcp/imperative-api#origin-exposure.
 
 ### 2. Executing Tools
 
-When the Gemini model decides to call a tool, the agent uses `executeTool` to perform the action within the guest page in the target window.
+When the Gemini model decides to call a tool, the agent calls `execute()` on the tool to perform the action within the guest page in the target window.
 
 ```javascript
-const result = await document.modelContext.executeTool(tool, args);
+const result = await tool.execute(args);
 ```
 
 ## ✨ Features

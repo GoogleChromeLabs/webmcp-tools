@@ -63,11 +63,18 @@ async function logExposedTools() {
 }
 
 async function getTools() {
-  const popupOrigin = new URL(urlInput.value.trim()).origin;
-  const tools = await document.modelContext.getTools({
-    fromOrigins: [popupOrigin],
-  });
-  return tools;
+  // Get tools from the popup, or from the iframe adopted into the Document
+  // Picture-in-Picture window.
+  let targetWindow;
+  if (pipWindow && !pipWindow.closed) {
+    targetWindow = iframe.contentWindow;
+  } else if (popupWindow && !popupWindow.closed) {
+    targetWindow = popupWindow;
+  } else {
+    return [];
+  }
+  const targetOrigin = new URL(urlInput.value.trim()).origin;
+  return targetWindow.getTools({ fromOrigins: [targetOrigin] });
 }
 
 async function getConfig() {
@@ -78,13 +85,17 @@ async function getConfig() {
     "CRITICAL RULE: Do not try to use other tools than the available ones.",
   ];
 
-  const functionDeclarations = tools.map(
-    ({ name, description, inputSchema }) => ({
-      name,
-      description,
-      ...(inputSchema ? { parametersJsonSchema: inputSchema } : {}),
-    }),
-  );
+  // Only model-facing tools carry naturalLanguageProperties.
+  const functionDeclarations = tools
+    .filter(({ naturalLanguageProperties }) => naturalLanguageProperties)
+    .map(({ name, naturalLanguageProperties }) => {
+      const { description, inputSchema } = naturalLanguageProperties;
+      return {
+        name,
+        description,
+        ...(inputSchema ? { parametersJsonSchema: inputSchema } : {}),
+      };
+    });
 
   return { systemInstruction, tools: [{ functionDeclarations }] };
 }
@@ -291,7 +302,7 @@ async function handleUserSubmit() {
             );
             const tools = await getTools();
             const tool = tools.find((t) => t.name == name);
-            const result = await document.modelContext.executeTool(tool, args);
+            const result = await tool.execute(args);
 
             toolResponses.push({
               functionResponse: { name, response: { result } },
