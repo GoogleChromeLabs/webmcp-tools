@@ -6,7 +6,7 @@
 
 The **WebMCP Window Agent** is a demo that demonstrates how to get tools from a separate window—either a standard popup window (`window.open`) or a Document Picture-in-Picture window (`window.documentPictureInPicture.requestWindow`) with an adopted iframe (`window.document.adoptNode(iframe)`)—and execute them in a chat session powered by Gemini. It allows users to control any WebMCP-enabled website by typing natural language commands.
 
-It imports the [WebMCP Polyfill](../shared/webmcp-polyfill.js) so that WebMCP is fully simulated in browsers that do not support it yet natively.
+To try this demo, check the [requirements](../README.md#requirements).
 
 ## 🛠️ How It Works
 
@@ -33,7 +33,7 @@ For cross-origin windows, tools must be registered with the `exposedTo` property
 When the Gemini model decides to call a tool, the agent uses `executeTool` to perform the action within the guest page in the target window.
 
 ```javascript
-const result = await document.modelContext.executeTool(tool, inputArgs);
+const result = await document.modelContext.executeTool(tool, args);
 ```
 
 ## ✨ Features
