@@ -53,6 +53,6 @@
     "oxfmt": "^0.79.0",
     "oxlint": "^1.90.0",
     "typescript": "^7.0.2",
-    "webmcp-types": "^0.1.10"
+    "webmcp-types": "^0.2.0"
   }
 }
