@@ -5,7 +5,7 @@
 -->
 <html class="light" lang="en"><head>
 <meta charset="utf-8"/>
-<meta http-equiv="origin-trial" content="AkSy8NN0hHVbV1Tcto9+K2cDotMP5NcgNobK+M8bhWqrxefn6KOq0cpv/Glx1A+/1EmTU4KmfdLhdcrIA7L8EwwAAABaeyJvcmlnaW4iOiJodHRwczovL2dvb2dsZWNocm9tZWxhYnMuZ2l0aHViLmlvOjQ0MyIsImZlYXR1cmUiOiJXZWJNQ1AiLCJleHBpcnkiOjE3OTQ4NzM2MDB9">
+<meta http-equiv="origin-trial" content="Aqa/dshZh7Qeba0BYNAaLeR5KMGx+ukpG8NPdnuIvll/Cu6Pk7Rr+CKuz5z+uaQ8wzG3DYT5Yf+DJGJMxWe6QQ0AAABaeyJvcmlnaW4iOiJodHRwczovL2dvb2dsZWNocm9tZWxhYnMuZ2l0aHViLmlvOjQ0MyIsImZlYXR1cmUiOiJXZWJNQ1AiLCJleHBpcnkiOjE4MDYzNjQ4MDB9">
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <title>The Morning Ritual | Specialty Coffee &amp; Equipment</title>
 <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
@@ -308,7 +308,6 @@
     document.modelContext.registerTool({
       name: "get_order_history",
       description: "Retrieves past orders to identify a user's 'usual' beans for reordering.",
-      inputSchema: { type: "object", properties: {} }, 
       execute: () => {
         return {
           last_order: {
@@ -346,7 +345,6 @@
     document.modelContext.registerTool({
       name: "get_machine_specifications",
       description: "Provides technical dimensions, height, and water tank capacity for the Alchemist machine.",
-      inputSchema: { type: "object", properties: {} },
       execute: () => {
         setTimeout(() => { window.location.href = "the_alchemist.html"; }, 100);
         

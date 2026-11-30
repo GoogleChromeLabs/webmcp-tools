@@ -8,13 +8,17 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="origin-trial" content="AkSy8NN0hHVbV1Tcto9+K2cDotMP5NcgNobK+M8bhWqrxefn6KOq0cpv/Glx1A+/1EmTU4KmfdLhdcrIA7L8EwwAAABaeyJvcmlnaW4iOiJodHRwczovL2dvb2dsZWNocm9tZWxhYnMuZ2l0aHViLmlvOjQ0MyIsImZlYXR1cmUiOiJXZWJNQ1AiLCJleHBpcnkiOjE3OTQ4NzM2MDB9">
+  <meta http-equiv="origin-trial" content="Aqa/dshZh7Qeba0BYNAaLeR5KMGx+ukpG8NPdnuIvll/Cu6Pk7Rr+CKuz5z+uaQ8wzG3DYT5Yf+DJGJMxWe6QQ0AAABaeyJvcmlnaW4iOiJodHRwczovL2dvb2dsZWNocm9tZWxhYnMuZ2l0aHViLmlvOjQ0MyIsImZlYXR1cmUiOiJXZWJNQ1AiLCJleHBpcnkiOjE4MDYzNjQ4MDB9">
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Le Petit Bistro | WebMCP declarative demo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap"
+    rel="stylesheet"
+  />
   <link href="style.css" rel="stylesheet" />
   <link href="agent.css" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap"
-    rel="stylesheet" />
 
   <script type="application/ld+json">
     {
@@ -56,7 +60,9 @@
     </div>
   </div>
   <script src="../shared/webmcp-polyfill.js"></script>
-  <script>
+  <script type="module">
+    import DOMPurify from 'https://esm.sh/dompurify';
+
     const params = new URLSearchParams(window.location.search);
     if (params.has('agentiframe')) {
       const agentContainer = document.getElementById('agent-container');
@@ -85,13 +91,23 @@
     const guests = params.get('guests');
     const seating = params.get('seating');
     const dateStr = params.get('date');
-    modalDetails.innerHTML = `Hello <strong>${name}</strong>,<br> We look forward to welcoming you on:<br><br> <strong>${dateStr}</strong> at <strong>${time}</strong><br> Party of <strong>${guests}</strong> &bull; ${seating}`;
+    modalDetails.innerHTML = DOMPurify.sanitize(
+      `Hello <strong>${name}</strong>,<br> We look forward to welcoming you on:<br><br> <strong>${dateStr}</strong> at <strong>${time}</strong><br> Party of <strong>${guests}</strong> &bull; ${seating}`
+    );
 
     const jsonLd = document.querySelector('script[type="application/ld+json"]');
     if (jsonLd) {
       const data = JSON.parse(jsonLd.textContent);
       data.text = modalDetails.innerText;
       jsonLd.textContent = JSON.stringify(data);
+    }
+
+    if (params.has('token')) {
+      try {
+        await document.modelContext.resumeTool(params.get('token'), () => modalDetails.innerText);
+      } catch (error) {
+        console.log('error', error);
+      }
     }
 
     document.getElementById('closeDialogBtn').addEventListener('click', () => {

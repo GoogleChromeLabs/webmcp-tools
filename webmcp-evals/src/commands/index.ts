@@ -1,0 +1,798 @@
+/**
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { Command } from "commander";
+import { readFile, writeFile, mkdir } from "fs/promises";
+import { existsSync } from "fs";
+import { resolve, basename, extname } from "path";
+import { SingleBar } from "cli-progress";
+import chalk from "chalk";
+import Table from "cli-table3";
+import open from "open";
+import ora from "ora";
+import type { ChromeReleaseChannel } from "puppeteer-core";
+import {
+  type ConfirmPolicy,
+  Config,
+  type ExtensionConfigOptions,
+  SimulationConfig,
+  WebmcpConfig,
+} from "../types/config.js";
+import { Eval, FunctionCall } from "../types/evals.js";
+import { Tool, ToolsSchema } from "../types/tools.js";
+import {
+  executeLocalEvals,
+  executeInBrowserEvals,
+  executeExtensionBrowserEvals,
+  executeSimulations,
+  executeSmokeEvals,
+} from "../evaluator/index.js";
+import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
+import { loadSimulations } from "../simulate/loadSimulations.js";
+import { renderReport, renderWebmcpReport } from "../report/report.js";
+import { renderSimulationReport } from "../report/simulationReport.js";
+import { createBackend, type RunEvent } from "../backends/index.js";
+import { analyzeEvalReport, ANALYZER_MODEL_DEFAULT, formatShortTitle } from "../analyzer/index.js";
+import { DEFAULT_CONFIRM_POLICY } from "../extension/index.js";
+
+export interface CommandOptions {
+  model: string;
+  runs: number;
+  reporter: string[];
+  outputDir: string;
+  maxSteps?: number;
+  backend?: string;
+  tools?: string;
+  evals?: string;
+  url?: string;
+  open?: boolean;
+  analyze?: boolean;
+  analyzerModel?: string;
+  openAnalysis?: boolean;
+  chromeChannel?: ChromeReleaseChannel;
+  timeout?: number;
+  turnTimeout?: number;
+  verbose?: boolean;
+  simulations?: string;
+  judgeModel?: string;
+  userModel?: string;
+  maxDuration?: number;
+  extension?: string;
+  browserUrl?: string;
+  userDataDir?: string;
+  headless?: boolean;
+  extensionPanelPath?: string;
+  confirmPolicy?: ConfirmPolicy;
+}
+
+export function resolveExtensionCliOptions(opts: Partial<CommandOptions>): ExtensionConfigOptions {
+  // An empty value (for example `--extension "$EXT"` with EXT unset) would otherwise
+  // fall back to the built-in agent, which calls a model and can cost money.
+  if (opts.extension !== undefined && !opts.extension.trim()) {
+    throw new Error(
+      "--extension needs a value: a 32-character extension ID, a manifest name, or an unpacked extension directory.",
+    );
+  }
+  if (opts.browserUrl && opts.userDataDir) {
+    throw new Error(
+      "Cannot specify both --browser-url and --user-data-dir. Use --browser-url to attach to a running Chrome or --user-data-dir to launch Chrome with a persistent profile.",
+    );
+  }
+  if (
+    !opts.extension &&
+    (opts.browserUrl ||
+      opts.userDataDir ||
+      opts.extensionPanelPath ||
+      opts.headless ||
+      opts.confirmPolicy ||
+      opts.turnTimeout)
+  ) {
+    throw new Error(
+      "--extension <id-or-name-or-path> is required when passing extension browser options (--browser-url, --user-data-dir, --headless, --extension-panel-path, --confirm-policy, --turn-timeout).",
+    );
+  }
+  if (opts.browserUrl && opts.headless) {
+    throw new Error(
+      "--headless only applies when launching Chrome, not when attaching via --browser-url.",
+    );
+  }
+  if (!opts.extension) {
+    return {};
+  }
+
+  return {
+    extension: opts.extension,
+    ...(opts.browserUrl ? { browserUrl: opts.browserUrl } : {}),
+    ...(opts.userDataDir ? { userDataDir: opts.userDataDir } : {}),
+    ...(opts.headless ? { headless: true } : {}),
+    ...(opts.extensionPanelPath ? { extensionPanelPath: opts.extensionPanelPath } : {}),
+    confirmPolicy: opts.confirmPolicy ?? DEFAULT_CONFIRM_POLICY,
+  };
+}
+
+export async function runLocalCommand(options: CommandOptions, command?: Command): Promise<void> {
+  const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
+
+  const toolsFile = opts.tools!;
+  const evalsFile = opts.evals!;
+
+  const config: Config = {
+    toolSchemaFile: toolsFile,
+    evalsFile,
+    backend: opts.backend || "vercel",
+    model: opts.model,
+    runs: opts.runs,
+    maxSteps: opts.maxSteps,
+    outputDir: opts.outputDir,
+    reporter: opts.reporter,
+    chromeChannel: (opts.chromeChannel as ChromeReleaseChannel) || "chrome-canary",
+  };
+
+  const toolsSchema: ToolsSchema = JSON.parse(
+    await readFile(resolve(process.cwd(), toolsFile), "utf-8"),
+  );
+  const tools: Array<Tool> = toolsSchema.tools.map((t) => ({
+    description: t.description,
+    functionName: t.name,
+    parameters: t.inputSchema || {},
+  }));
+
+  const tests: Array<Eval> = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+
+  const reporters = opts.reporter || ["console", "html"];
+  const useConsole = reporters.includes("console");
+  const finalReporters =
+    opts.analyze && !reporters.includes("json") ? [...reporters, "json"] : reporters;
+
+  if (opts.analyze && !reporters.includes("json")) {
+    console.log(chalk.blue("ℹ Info: JSON reporter enabled automatically for report analysis."));
+  }
+
+  let progressBar: SingleBar | undefined;
+
+  if (useConsole) {
+    progressBar = new SingleBar({
+      format: "progress [{bar}] {percentage}% | ETA: {eta}s | {value}/{total}",
+    });
+  }
+
+  const backend = createBackend(config);
+  const finalResults = await executeLocalEvals(tests, backend, tools, config, (event) => {
+    if (useConsole && progressBar) {
+      if (event.type === "start") {
+        console.log(event.message);
+        progressBar.start(event.total, 0);
+      } else if (event.type === "progress") {
+        progressBar.update(event.testCaseNumber);
+      }
+    }
+  });
+
+  if (useConsole && progressBar) {
+    progressBar.stop();
+    printConsoleSummary(finalResults);
+  }
+
+  if (opts.analyze) {
+    // Override open for outputReports so we only open the analysis markdown report (if requested)
+    const { jsonPath } = await outputReports(
+      config,
+      finalResults,
+      finalReporters,
+      opts.outputDir,
+      opts.open,
+    );
+    if (jsonPath) {
+      await runAnalyzeCommand(jsonPath, opts, command);
+    }
+  } else {
+    await outputReports(config, finalResults, finalReporters, opts.outputDir, opts.open);
+  }
+}
+
+export function getProgressBar(ratio: number, size = 10): string {
+  // Normalize ratio to [0, 1] and default NaN to 0 to prevent RangeError
+  const safeRatio = isNaN(ratio) ? 0 : Math.max(0, Math.min(1, ratio));
+  const filled = Math.floor(safeRatio * size);
+  const empty = size - filled;
+  const filledPart = chalk.cyan("━".repeat(filled));
+  const emptyPart = chalk.gray.dim("─".repeat(empty));
+  return `${filledPart}${emptyPart}`;
+}
+
+/** Warns about global flags that `--extension` runs ignore, so a silent no-op is not mistaken for a setting. */
+export function warnIgnoredExtensionFlags(
+  extOptions: ExtensionConfigOptions,
+  command: Pick<Command, "getOptionValueSourceWithGlobals"> | undefined,
+  extraIgnored: Array<{ key: string; flag: string }>,
+): void {
+  if (!extOptions.extension) return;
+  const getSource = (key: string) => command?.getOptionValueSourceWithGlobals(key);
+  const ignored: string[] = [];
+  for (const { key, flag } of extraIgnored) {
+    if (getSource(key) === "cli") ignored.push(flag);
+  }
+  if (getSource("maxSteps") === "cli") ignored.push("--max-steps");
+  if (ignored.length > 0) {
+    console.warn(
+      chalk.yellow(
+        `⚠ Warning: ${ignored.join(", ")} ${ignored.length === 1 ? "is" : "are"} ignored when --extension is set.`,
+      ),
+    );
+  }
+  if (extOptions.browserUrl && getSource("chromeChannel") === "cli") {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --chrome-channel is ignored with --browser-url, because webmcp-evals attaches to the running Chrome instead of launching one.",
+      ),
+    );
+  }
+}
+
+export async function runWebCommand(options: CommandOptions, command?: Command): Promise<void> {
+  const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
+
+  const url = opts.url!;
+  const evalsFile = opts.evals!;
+
+  process.on("SIGINT", () => {
+    console.log("\nGracefully shutting down from SIGINT (Ctrl-C)");
+    process.exit(1);
+  });
+
+  try {
+    const extOptions = resolveExtensionCliOptions(opts);
+    warnIgnoredExtensionFlags(extOptions, command, [
+      { key: "model", flag: "--model" },
+      { key: "backend", flag: "--backend" },
+    ]);
+
+    const config: WebmcpConfig = {
+      url,
+      evalsFile,
+      backend: extOptions.extension ? "extension" : opts.backend || "vercel",
+      model: extOptions.extension ? `extension:${extOptions.extension}` : opts.model,
+      runs: opts.runs,
+      maxSteps: opts.maxSteps,
+      timeoutMs: opts.timeout,
+      ...(opts.turnTimeout ? { turnTimeoutMs: opts.turnTimeout } : {}),
+      verbose: opts.verbose,
+      outputDir: opts.outputDir,
+      reporter: opts.reporter,
+      chromeChannel: opts.chromeChannel || "chrome-canary",
+      ...extOptions,
+    };
+
+    const tests: Array<Eval> = JSON.parse(
+      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
+    );
+
+    const reporters = opts.reporter || ["console", "html"];
+    const useConsole = reporters.includes("console");
+    const finalReporters =
+      opts.analyze && !reporters.includes("json") ? [...reporters, "json"] : reporters;
+
+    if (opts.analyze && !reporters.includes("json")) {
+      console.log(chalk.blue("ℹ Info: JSON reporter enabled automatically for report analysis."));
+    }
+
+    let spinner: ReturnType<typeof ora> | undefined;
+    const resultsList: any[] = [];
+
+    if (useConsole) {
+      spinner = ora({ discardStdin: false });
+    }
+
+    const onRunEvent = (event: RunEvent) => {
+      if (useConsole && spinner) {
+        if (event.type === "start") {
+          console.log("\nRunning evals...");
+          const bar = getProgressBar(0);
+          const coloredPercentage = chalk.cyan("0%");
+          spinner.start(
+            `${bar} ${coloredPercentage}  [Run 1/${config.runs || 1}] Test Case 1/${tests.length}`,
+          );
+        } else if (event.type === "progress") {
+          resultsList.push(event.result);
+          const currentRun = event.result.runIndex || 1;
+          const caseIndex = event.testCaseNumber - (currentRun - 1) * tests.length;
+          const totalCases = tests.length * (config.runs || 1);
+          const ratio = event.testCaseNumber / totalCases;
+          const percentage = Math.round(ratio * 100);
+          const bar = getProgressBar(ratio);
+          const coloredPercentage = chalk.cyan(`${percentage}%`);
+          spinner.text = `${bar} ${coloredPercentage}  [Run ${currentRun}/${config.runs || 1}] Test Case ${caseIndex}/${tests.length}`;
+        }
+      }
+    };
+
+    const finalResults = config.extension
+      ? await executeExtensionBrowserEvals(tests, config, onRunEvent)
+      : await executeInBrowserEvals(tests, createBackend(config), config, onRunEvent);
+
+    if (useConsole && spinner) {
+      const finalBar = getProgressBar(1);
+      const coloredPercentage = chalk.cyan("100%");
+      spinner.succeed(`Evals completed! ${finalBar} ${coloredPercentage}`);
+      printConsoleSummary(finalResults);
+    }
+
+    if (opts.analyze) {
+      // Override open for outputReports so we only open the analysis markdown report (if requested)
+      const { jsonPath } = await outputReports(
+        config,
+        finalResults,
+        finalReporters,
+        opts.outputDir,
+        opts.open,
+        "web",
+      );
+      if (jsonPath) {
+        await runAnalyzeCommand(jsonPath, opts, command);
+      }
+    } else {
+      await outputReports(config, finalResults, finalReporters, opts.outputDir, opts.open, "web");
+    }
+
+    // As in `simulate`, failed or errored cases set exit code 1 so CI can gate on the run.
+    if (finalResults.failCount > 0 || finalResults.errorCount > 0) process.exitCode = 1;
+  } catch (error: any) {
+    console.error(`\n${chalk.red.bold("❌ Error:")} ${error.message || error}\n`);
+    process.exit(1);
+  }
+}
+
+import { matchesArgument } from "../matcher.js";
+export async function runSmokeCommand(options: CommandOptions, command?: Command): Promise<void> {
+  const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
+  const url = opts.url!;
+  const evalsFile = opts.evals!;
+
+  try {
+    const tests: Array<Eval> = JSON.parse(
+      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
+    );
+    const finalResults = await executeSmokeEvals(tests, {
+      url,
+      timeoutMs: opts.timeout,
+      verbose: opts.verbose,
+      chromeChannel: opts.chromeChannel as ChromeReleaseChannel,
+    });
+
+    console.log("\n" + chalk.bold.underline("Smoke Test Summary") + ` for ${url}` + "\n");
+    const table = new Table({
+      head: ["Case", "Step", "Status", "Tool", "Error"],
+      style: { head: ["cyan"], border: ["grey"] },
+    });
+    for (const result of finalResults.results) {
+      table.push([
+        result.testName,
+        result.stepIndex,
+        result.outcome === "pass" ? chalk.green("PASS") : chalk.red("ERROR"),
+        result.functionName,
+        result.error || "-",
+      ]);
+    }
+    console.log(table.toString());
+
+    const totalSteps = finalResults.totalExpectedSteps || finalResults.results.length;
+    const color = finalResults.errorCount === 0 ? chalk.green : chalk.red;
+    console.log(
+      `\nPassed steps: ${color(`${finalResults.passCount}/${totalSteps}`)} ` +
+        `across ${finalResults.testCount} case(s).\n`,
+    );
+    if (finalResults.errorCount > 0) process.exitCode = 1;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`\n${chalk.red.bold("❌ Error:")} ${message}\n`);
+    process.exitCode = 1;
+  }
+}
+
+/** How wide a result summary fits in a console cell. */
+const REASONING_PREVIEW_LENGTH = 64;
+
+function formatObservedValue(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  return JSON.stringify(value) ?? String(value);
+}
+
+function assertionKind(result: NonNullable<SimulationResult["assertionResults"]>[number]): string {
+  const expectation = result.assertion.expect;
+  if ("exists" in expectation) return "exists";
+  if ("count" in expectation) return "count";
+  if ("text" in expectation) return "text";
+  return `attribute ${expectation.attribute.name}`;
+}
+
+function summarizeResult(result: SimulationResult): string {
+  const failedAssertion = result.assertionResults?.find(
+    (assertion) => assertion.outcome !== "pass",
+  );
+  const assertionSummary = failedAssertion
+    ? `DOM ${failedAssertion.assertion.selector} ${assertionKind(failedAssertion)}: expected ${formatObservedValue(failedAssertion.expected)}, got ${formatObservedValue(failedAssertion.actual)}`
+    : result.assertionResults?.length
+      ? `${result.assertionResults.length} DOM assertion${result.assertionResults.length === 1 ? "" : "s"} passed`
+      : "-";
+  const text = result.verdict?.reasoning || result.error || assertionSummary;
+  const firstLine = text.split("\n")[0].trim();
+  return firstLine.length > REASONING_PREVIEW_LENGTH
+    ? `${firstLine.slice(0, REASONING_PREVIEW_LENGTH - 1)}…`
+    : firstLine;
+}
+
+const VERDICT_COLOURS = {
+  pass: chalk.green,
+  fail: chalk.red,
+  error: chalk.yellow,
+} as const;
+
+export function generateSimulationSummaryTable(results: SimulationResults): Table.Table {
+  const table = new Table({
+    // "Reason" rather than "Judge's reasoning": an errored row has no judge to
+    // quote, and the column carries whatever went wrong instead.
+    head: ["Run", "Verdict", "Turns", "Ended by", "Reason"],
+    style: { head: ["whiteBright"], border: ["grey"] },
+  });
+
+  const grouped = new Map<string, SimulationResult[]>();
+  for (const result of results.results) {
+    const name = result.simulation.name;
+    if (!grouped.has(name)) grouped.set(name, []);
+    grouped.get(name)!.push(result);
+  }
+
+  for (const [name, runs] of grouped.entries()) {
+    const passes = runs.filter((run) => run.outcome === "pass").length;
+    const rate = `${passes}/${runs.length}`;
+    table.push([
+      {
+        colSpan: 5,
+        content: `${chalk.bold.blue(`Simulation: ${name}`)} ${chalk.dim(`(${rate} passed)`)}`,
+      },
+    ]);
+
+    for (const run of runs) {
+      const colour = VERDICT_COLOURS[run.outcome];
+      table.push([
+        run.runIndex,
+        colour(run.outcome.toUpperCase()),
+        run.verdict?.turnsUsed ?? run.conversation?.turnsUsed ?? "-",
+        // Neutral on purpose: a run that used its whole turn budget and still
+        // achieved the goal is a pass, not a problem (ADR D6).
+        chalk.dim(run.verdict?.endedBy || run.conversation?.endedBy || "-"),
+        summarizeResult(run),
+      ]);
+    }
+  }
+
+  return table;
+}
+
+function printSimulationSummary(results: SimulationResults, url: string): void {
+  console.log("\n" + chalk.bold.underline("Simulation summary") + ` for ${url}` + "\n");
+  console.log(generateSimulationSummaryTable(results).toString());
+
+  const total = results.results.length;
+  const colour =
+    results.passCount === total ? chalk.green : results.passCount === 0 ? chalk.red : chalk.yellow;
+  const rate = total > 0 ? ((results.passCount / total) * 100).toFixed(1) : "0.0";
+  console.log(
+    `\nPassed: ${colour(`${results.passCount}/${total}`)} (${rate}%) ` +
+      `across ${results.simulationCount} simulation(s)` +
+      (results.errorCount > 0 ? chalk.yellow(` — ${results.errorCount} ended with errors`) : "") +
+      "\n",
+  );
+}
+
+export async function runSimulateCommand(
+  options: CommandOptions,
+  command?: Command,
+): Promise<void> {
+  const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
+  const url = opts.url!;
+  const simulationsFile = opts.simulations!;
+
+  try {
+    const extOptions = resolveExtensionCliOptions(opts);
+    const config: SimulationConfig = {
+      url,
+      simulationsFile,
+      model: opts.model,
+      ...(opts.judgeModel ? { judgeModel: opts.judgeModel } : {}),
+      ...(opts.userModel ? { userModel: opts.userModel } : {}),
+      runs: opts.runs,
+      maxSteps: opts.maxSteps,
+      maxDurationMs: opts.maxDuration,
+      timeoutMs: opts.timeout,
+      verbose: opts.verbose,
+      outputDir: opts.outputDir,
+      reporter: opts.reporter,
+      chromeChannel: (opts.chromeChannel as ChromeReleaseChannel) || "chrome-canary",
+      ...extOptions,
+    };
+
+    // Validate the whole file before launching a browser, as `smoke` does: a
+    // typo in the last case should not cost a full run of the earlier ones.
+    const simulations = await loadSimulations(simulationsFile);
+
+    // With --extension, --model is only the default for the simulated user's model.
+    const modelUnused =
+      Boolean(opts.userModel) || !simulations.some((s) => s.userScenario !== undefined);
+    warnIgnoredExtensionFlags(
+      extOptions,
+      command,
+      modelUnused ? [{ key: "model", flag: "--model" }] : [],
+    );
+
+    const reporters = opts.reporter || ["console", "html"];
+    const useConsole = reporters.includes("console");
+
+    let spinner: ReturnType<typeof ora> | undefined;
+    if (useConsole) spinner = ora({ discardStdin: false });
+
+    const results = await executeSimulations(simulations, config, (event) => {
+      if (!useConsole || !spinner) return;
+      if (event.type === "start") {
+        console.log(`\n${event.message}...`);
+        spinner.start(`${getProgressBar(0)} ${chalk.cyan("0%")}  Simulation 1/${event.total}`);
+      } else if (event.type === "progress") {
+        const total = simulations.length * (config.runs || 1);
+        const ratio = event.simulationNumber / total;
+        spinner.text =
+          `${getProgressBar(ratio)} ${chalk.cyan(`${Math.round(ratio * 100)}%`)}  ` +
+          `Simulation ${event.simulationNumber}/${total}`;
+      }
+    });
+
+    if (useConsole && spinner) {
+      spinner.succeed(`Simulations completed! ${getProgressBar(1)} ${chalk.cyan("100%")}`);
+      printSimulationSummary(results, url);
+    }
+
+    await outputReports(config, results, reporters, opts.outputDir, opts.open, "simulation");
+
+    // A case that never reached a verdict is not a pass, so it counts against
+    // the exit code just as a failure does.
+    if (results.failCount > 0 || results.errorCount > 0) process.exitCode = 1;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`\n${chalk.red.bold("❌ Error:")} ${message}\n`);
+    process.exitCode = 1;
+  }
+}
+
+function getFailureDetail(res: any): string {
+  if (res.outcome === "pass") return "-";
+  if (res.outcome === "error") {
+    const firstLine = typeof res.error === "string" ? res.error.split("\n")[0].trim() : "";
+    if (!firstLine) return "Execution error";
+    return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
+  }
+  // A step without a call has a `{ text }` or `{ missing }` response, not `null`.
+  if (!res.response?.functionName) return "No tool called";
+
+  const expected = res.test.expectedCall?.[0] as FunctionCall | undefined;
+  if (!expected) return "Unexpected tool call";
+
+  if (expected.functionName !== res.response.functionName) {
+    return `Function mismatch (expected "${expected.functionName}", got "${res.response.functionName}")`;
+  }
+
+  if (expected.arguments != null && !matchesArgument(expected.arguments, res.response.args)) {
+    return "Arguments mismatch";
+  }
+
+  if (expected.result !== undefined && !matchesArgument(expected.result, res.response.result)) {
+    const expStr =
+      typeof expected.result === "object"
+        ? JSON.stringify(expected.result)
+        : String(expected.result);
+    const actStr =
+      typeof res.response.result === "object"
+        ? JSON.stringify(res.response.result)
+        : String(res.response.result ?? null);
+    const truncatedAct = actStr.length > 40 ? actStr.slice(0, 37) + "..." : actStr;
+    return `Result mismatch: expected "${expStr}", got "${truncatedAct}"`;
+  }
+
+  return "Failed";
+}
+
+export function generateConsoleSummaryTable(finalResults: any): Table.Table {
+  const table = new Table({
+    head: ["Step", "Status", "Expected Function", "Actual Function", "Details"],
+    style: {
+      head: ["whiteBright"],
+      border: ["grey"],
+    },
+  });
+
+  // Group by testName, then by runIndex
+  const groupedResults = new Map<string, Map<number, any[]>>();
+  for (const res of finalResults.results) {
+    const run = res.runIndex || 1;
+    const name = res.test.name || "Unnamed Test";
+    if (!groupedResults.has(name)) {
+      groupedResults.set(name, new Map<number, any[]>());
+    }
+    const testMap = groupedResults.get(name)!;
+    if (!testMap.has(run)) {
+      testMap.set(run, []);
+    }
+    testMap.get(run)!.push(res);
+  }
+
+  for (const [testName, runs] of groupedResults.entries()) {
+    // Add overarching row for Test Case
+    table.push([{ colSpan: 4, content: chalk.bold.blue(`Test Case: ${testName}`) }]);
+
+    for (const [runIndex, steps] of runs.entries()) {
+      // Add a grouping header row for the Run
+      table.push([{ colSpan: 4, content: chalk.bold.magenta(` • [Run ${runIndex}]`) }]);
+
+      for (const res of steps) {
+        const passed = res.outcome === "pass";
+        table.push([
+          res.stepIndex,
+          passed ? chalk.green("PASS") : chalk.red(res.outcome.toUpperCase()),
+          (res.test.expectedCall?.[0] as FunctionCall)?.functionName || "-",
+          res.response?.functionName || "-",
+          getFailureDetail(res),
+        ]);
+      }
+    }
+  }
+
+  return table;
+}
+
+function printConsoleSummary(finalResults: any): void {
+  console.log("\n" + chalk.bold.underline("Evaluation summary") + "\n");
+  const table = generateConsoleSummaryTable(finalResults);
+  console.log(table.toString());
+
+  const totalSteps = finalResults.results.length;
+  const passRate =
+    totalSteps > 0 ? ((finalResults.passCount / totalSteps) * 100).toFixed(1) : "0.0";
+  const color =
+    finalResults.passCount === totalSteps
+      ? chalk.green
+      : finalResults.passCount === 0
+        ? chalk.red
+        : chalk.yellow;
+  console.log(
+    `\nPass count (steps): ${color(`${finalResults.passCount}/${totalSteps}`)} (${passRate}%)\n`,
+  );
+
+  const summary = finalResults.caseMetricsSummary;
+  if (summary) {
+    const duration =
+      summary.totalDurationMs === null
+        ? "unavailable"
+        : `${summary.totalDurationMs} ms (${summary.casesWithDuration}/${summary.caseCount} cases)`;
+    console.log(chalk.bold("Case / tool metrics") + " (not step pass counts)");
+    console.log(
+      chalk.dim(
+        `  cases: ${summary.caseCount} · duration: ${duration} · attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})`,
+      ),
+    );
+    console.log("");
+  }
+}
+
+async function outputReports(
+  config: any,
+  finalResults: any,
+  reporters: string[],
+  outputDir: string = ".evals",
+  shouldOpen: boolean = false,
+  // Was a boolean `isWeb` until `simulate` arrived and made it a third case.
+  renderer: "local" | "web" | "simulation" = "local",
+): Promise<{ htmlPath?: string; jsonPath?: string }> {
+  if (reporters.includes("html") || reporters.includes("json")) {
+    await mkdir(resolve(process.cwd(), outputDir), { recursive: true });
+  }
+
+  const timestamp = Date.now();
+  let htmlPath: string | undefined;
+  let jsonPath: string | undefined;
+
+  if (reporters.includes("html")) {
+    const reportHtml =
+      renderer === "simulation"
+        ? renderSimulationReport(config, finalResults)
+        : renderer === "web"
+          ? renderWebmcpReport(config, finalResults)
+          : renderReport(config, finalResults);
+    htmlPath = resolve(process.cwd(), outputDir, `report-${timestamp}.html`);
+    await writeFile(htmlPath, reportHtml);
+    console.log(`HTML report saved to ${htmlPath}`);
+  }
+
+  if (reporters.includes("json")) {
+    jsonPath = resolve(process.cwd(), outputDir, `report-${timestamp}.json`);
+    await writeFile(jsonPath, JSON.stringify({ config, results: finalResults }, null, 2));
+    console.log(`JSON report saved to ${jsonPath}`);
+  }
+
+  if (shouldOpen && htmlPath) {
+    await open(htmlPath);
+  }
+
+  return { htmlPath, jsonPath };
+}
+
+function getUniqueOutputPath(dir: string, base: string): string {
+  let candidate = resolve(dir, `${base}-analysis.md`);
+  if (!existsSync(candidate)) {
+    return candidate;
+  }
+  let index = 1;
+  while (true) {
+    candidate = resolve(dir, `${base}-analysis-${index}.md`);
+    if (!existsSync(candidate)) {
+      return candidate;
+    }
+    index++;
+  }
+}
+
+export async function runAnalyzeCommand(
+  reportPath: string,
+  options: CommandOptions,
+  command?: Command,
+): Promise<void> {
+  const isAnalyzeCommand = command?.name() === "analyze";
+  const localOpts = isAnalyzeCommand ? command.opts() : {};
+  const globalOpts = command?.optsWithGlobals ? command.optsWithGlobals() : options;
+
+  const config: Config = {
+    toolSchemaFile: "",
+    evalsFile: "",
+    backend: localOpts.backend || globalOpts.backend || "vercel",
+    model: localOpts.model || globalOpts.analyzerModel || ANALYZER_MODEL_DEFAULT,
+    runs: globalOpts.runs,
+    outputDir: globalOpts.outputDir,
+    reporter: globalOpts.reporter,
+  };
+
+  const spinner = ora({ discardStdin: false });
+  spinner.start("Analyzing evals report...");
+
+  try {
+    const analysisText = await analyzeEvalReport(reportPath, config);
+    spinner.stop();
+
+    const outputDir = globalOpts.outputDir || ".evals";
+    await mkdir(resolve(process.cwd(), outputDir), { recursive: true });
+
+    // Determine output filename matching the input report filename
+    const base = formatShortTitle(basename(reportPath, extname(reportPath)));
+    const outputPath = getUniqueOutputPath(resolve(process.cwd(), outputDir), base);
+
+    await writeFile(outputPath, analysisText, "utf-8");
+
+    console.log(`\n${chalk.green.bold("📝 Analysis Report Completed:")}`);
+    console.log(`Saved to: ${outputPath}\n`);
+
+    if (localOpts.open || globalOpts.openAnalysis) {
+      try {
+        await open(outputPath, { app: { name: "google chrome" } });
+      } catch {
+        await open(outputPath);
+      }
+    }
+
+    // Log a brief snippet of the summary to console
+    const summaryLines = analysisText.split("\n").slice(0, 15).join("\n");
+    console.log(summaryLines);
+    console.log("\n...\n");
+  } catch (error: any) {
+    spinner.stop();
+    console.error(`\n${chalk.red.bold("❌ Error:")} ${error.message || error}\n`);
+    process.exit(1);
+  }
+}

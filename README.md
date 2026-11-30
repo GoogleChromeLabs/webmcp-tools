@@ -5,8 +5,9 @@ This repository contains a suite of developer utilities and demos designed to su
 ## Developer Utilities
 
 - [**WebMCP - Model Context Tool Inspector**](https://github.com/beaufortfrancois/model-context-tool-inspector): A Chrome Extension to let web developers inspect web pages to verify if WebMCP tools are correctly exposed, visualize the input schema, and debug connection issues directly within the browser.
-- [**WebMCP Evals**](evals-cli/): A CLI Tool to evaluate the tool-calling capabilities of LLMs by defining test cases and schemas to verify if an interactive agent correctly calls tools based on user inputs.
-- [**WebMCP Polyfill**](demos/shared/webmcp-polyfill.js): A JavaScript polyfill to make WebMCP tools and CSS pseudo-classes work in browsers that do not support the API natively.
+- [**WebMCP Evals**](webmcp-evals/): A CLI Tool to evaluate a website's WebMCP tools against an agent (a built-in LLM agent or a Chrome extension agent), with test cases that check whether the agent calls the right tools for each user request.
+- [**WebMCP Skills**](webmcp-skills/): A collection of agent skills and testing workflows for designing, role-playing, evaluating, auditing, and implementing WebMCP tools into web applications.
+- [**WebMCP Declarative Polyfill**](demos/shared/webmcp-declarative.js): A JavaScript polyfill for the experimental declarative surface of WebMCP: `<form toolname>` tools, `toolautosubmit`, `respondWith()`, and the `:tool-form-active` / `:tool-submit-active` CSS pseudo-classes.
 
 ## Demos
 
@@ -27,6 +28,9 @@ This repository contains a suite of developer utilities and demos designed to su
 - [**Luxe Leather (Declarative)**](demos/leather-bag/): A premium e-commerce site for hand-crafted leather bags built with Angular and WebMCP. This demo showcases how an AI agent can interact with a web application to search products, check policies, and manage a shopping cart using declarative tools.
 - [**WebMCP Smart Home (Imperative)**](demos/smart-home/): A sleek, interactive dashboard where an AI agent can dynamically reconfigure home control components (e.g., front door cameras, thermostats, smart lights, energy distribution) based on user intents.
 - [**WebMCP Page Agent (Imperative)**](demos/page-agent/): A Gemini-powered demo that lets you control any WebMCP-enabled website using simple natural language commands.
+- [**Pixel Art Studio (Imperative)**](demos/pixel-art-studio/): A pixel-art drawing board where people and AI agents share the same tools. Agents compose whole scenes in SVG that the studio turns into crisp, palette-matched pixel art, and can manage palettes and layers or replace a selected area with new art.
+- [**PROXX Lite (Imperative)**](demos/proxx-lite/): A simplified take on [PROXX](https://github.com/GoogleChromeLabs/proxx) built with Vue, where people and AI agents clear the same board of black holes. Agents read the board as text, reveal and flag cells, and clear around numbers.
+- [**Spreadsheet (Imperative)**](demos/spreadsheet/): A full spreadsheet where people and AI agents share 27 tools. Agents type values and formulas like a person, format cells, sort, add conditional formats and charts, and manage sheets, and every change is one undo step that lights up on the sheet.
 - [**WebMCP Window Agent (Imperative)**](demos/window-agent/): A Gemini-powered demo that lets you control any WebMCP-enabled website loaded in a separate window (Popup or Document Picture-in-Picture) using simple natural language commands.
 
 Check out our curated list of WebMCP demos in the [Awesome WebMCP List](AWESOME_WEBMCP.md).

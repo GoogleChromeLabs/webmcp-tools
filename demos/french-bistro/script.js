@@ -3,13 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import DOMPurify from 'https://esm.sh/dompurify';
+
 const form = document.getElementById('reservationForm');
+const submitBtn = document.getElementById("submitBtn");
 const dialog = document.getElementById('bookingDialog');
 const closeBtn = document.getElementById('closeDialogBtn');
 const modalDetails = document.getElementById('modalDetails');
 const params = new URLSearchParams(window.location.search);
 const isCrossDocument = params.has("crossdocument");
 const toolAutoSubmit = params.has("toolautosubmit");
+const isImperative = params.has("imperative");
 
 if (isCrossDocument) {
   form.setAttribute("action", "./result.html");
@@ -25,6 +29,78 @@ params.forEach((value, key) => {
 
 if (toolAutoSubmit) {
   form.setAttribute("toolautosubmit", "true");
+}
+
+if (isImperative) {
+  const [tool] = await document.modelContext.getTools();
+
+  // Swapping the declarative tool for an imperative one is async: tell agents to
+  // wait for it. waitForToolsUntil() is not yet available everywhere.
+  const { promise: toolsReady, resolve: setToolsReady } = Promise.withResolvers();
+  if ("waitForToolsUntil" in document.modelContext) {
+    document.modelContext.waitForToolsUntil(toolsReady);
+  }
+
+  form.removeAttribute("toolname");
+  form.removeAttribute("tooldescription");
+  document.querySelectorAll("[toolparamdescription]").forEach((element) => {
+    element.removeAttribute("toolparamdescription");
+  });
+
+  // Removing the attributes withdraws the declarative tool asynchronously. Wait
+  // for that to land, otherwise registering the same name throws.
+  await new Promise((resolve) =>
+    document.modelContext.addEventListener("toolchange", resolve, { once: true }),
+  );
+
+  document.modelContext.registerTool({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+    execute: async (args = {}, options) => {
+      for (const [key, value] of Object.entries(args)) {
+        form.elements[key].value = value;
+      }
+      validateForm();
+
+      if (formValidationErrors.length) {
+        return formValidationErrors;
+      }
+
+      if (!toolAutoSubmit) {
+        submitBtn.classList.add("pseudo-tool-submit-active");
+        submitBtn.focus();
+        await new Promise((r) =>
+          form.addEventListener("submit", r, { once: true }),
+        );
+        submitBtn.classList.remove("pseudo-tool-submit-active");
+      }
+
+      if (new URLSearchParams(window.location.search).has("agentopened")) {
+        const hiddenInput = document.createElement("input");
+        hiddenInput.type = "hidden";
+        hiddenInput.name = "agentopened";
+        form.appendChild(hiddenInput);
+      }
+
+      if (isCrossDocument) {
+        if (options.invocation) {
+          const token = await options.invocation.requestToken();
+          const tokenInput = document.createElement("input");
+          tokenInput.type = "hidden";
+          tokenInput.name = "token";
+          tokenInput.value = token;
+          form.appendChild(tokenInput);
+        }
+        form.submit();
+        return "Form submitted.";
+      }
+
+      showModal();
+
+      return modalDetails.textContent;
+    },
+  }).catch(console.error).finally(setToolsReady);
 }
 
 // Remove form attributes to test WebMCP audit failures
@@ -60,6 +136,10 @@ form.addEventListener('submit', function (e) {
   e.preventDefault();
 
   validateForm();
+
+  if (isImperative && e.agentInvoked) {
+    return;
+  }
 
   if (formValidationErrors.length) {
     if (e.agentInvoked) {
@@ -100,7 +180,9 @@ function showModal() {
     day: 'numeric',
   });
 
-  modalDetails.innerHTML = `Hello <strong>${name}</strong>,<br> We look forward to welcoming you on:<br><br> <strong>${dateStr}</strong> at <strong>${time}</strong><br> Party of <strong>${guests}</strong> &bull; ${seating}`;
+  modalDetails.innerHTML = DOMPurify.sanitize(
+    `Hello <strong>${name}</strong>,<br> We look forward to welcoming you on:<br><br> <strong>${dateStr}</strong> at <strong>${time}</strong><br> Party of <strong>${guests}</strong> &bull; ${seating}`
+  );
   dialog.showModal();
 }
 
@@ -174,7 +256,13 @@ function validateForm() {
   validateField(seatingInput, seatingInput.selectedIndex !== -1);
 }
 
-window.addEventListener('toolactivated', ({ toolName }) => {
+const onToolActivated = ({ toolName }) => {
   if (toolName !== 'book_table_le_petit_bistro') return;
   validateForm();
-});
+};
+
+if ('ontoolactivated' in (document.modelContext ?? {})) {
+  document.modelContext.addEventListener('toolactivated', onToolActivated);
+} else {
+  window.addEventListener('toolactivated', onToolActivated);
+}

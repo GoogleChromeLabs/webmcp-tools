@@ -89,7 +89,7 @@ export class AgentService {
     this.messagesSubject.next([welcomeMsg]);
   }
 
-  private async getTools(): Promise<ModelContextRegisteredTool[]> {
+  private async getTools(): Promise<WebMCP.RegisteredTool[]> {
     if (!document.modelContext) {
       return [];
     }
@@ -109,21 +109,13 @@ export class AgentService {
     ].join(' ');
 
     const tools = await this.getTools();
-    const functionDeclarations = tools.map((tool) => {
-      let parametersJsonSchema: any = { type: 'object', properties: {} };
-      if (tool.inputSchema) {
-        try {
-          parametersJsonSchema = JSON.parse(tool.inputSchema);
-        } catch (e) {
-          console.error('Error parsing tool inputSchema:', e);
-        }
-      }
-      return {
-        name: tool.name,
-        description: tool.description || '',
-        parametersJsonSchema
-      };
-    });
+    const functionDeclarations = tools.map(
+      ({ name, description, inputSchema }) => ({
+        name,
+        description,
+        ...(inputSchema ? { parametersJsonSchema: inputSchema } : {}),
+      }),
+    );
 
     return { systemInstruction, tools: [{ functionDeclarations }] };
   }
@@ -180,10 +172,7 @@ export class AgentService {
               const tool = tools.find((t) => t.name === name);
               if (!tool) throw new Error(`Tool ${name} not found`);
 
-              const rawResult = await modelContext.executeTool(
-                tool,
-                JSON.stringify(args)
-              );
+              const rawResult = await (modelContext as any).executeTool(tool, args);
               toolResponses.push({
                 functionResponse: { name, response: { result: rawResult } }
               });

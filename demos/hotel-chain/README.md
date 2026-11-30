@@ -4,6 +4,8 @@
 
 A premium, high-fidelity hotel booking application designed to showcase the power of **WebMCP** (Web Model Context Protocol). This demo illustrates how AI agents can interact with a modern web application through both imperative and declarative tools.
 
+To try this demo, check the [requirements](../README.md#requirements).
+
 ## 🌟 Overview
 
 L'Atelier is a luxury hospitality group offering curated stays in Tokyo, Paris, and New York. The application features:
@@ -26,7 +28,9 @@ These tools are registered via `document.modelContext.registerTool`:
 | `search_location` | Navigate to search results for a specific city or area. | `query` (string) |
 | `lookup_amenity` | Deep-link to a hotel's detail page and highlight a specific amenity or policy. | `hotel_id` (string), `amenity` (string) |
 | `view_hotel` | Navigate directly to a hotel's detail page by name or ID. | `hotel_name_or_id` (string) |
-| `search_hotels` | Apply price and amenity filters directly on the Search Results page. | `max_price` (number), `amenities` (string[]) |
+| `filter_search_results` | Apply price and amenity filters directly on the Search Results page. | `max_price` (number), `amenities` (string[]) |
+| `reset_filters` | Remove all applied search filters and show all results for the current location. | (none) |
+| `get_hotel_search_results` | Retrieve the list of hotels matching the current search query and applied filters. | (none) |
 | `start_booking` | Initiate the booking process for the currently viewed hotel. | (none) |
 
 ### Declarative Tools
@@ -55,9 +59,6 @@ The final confirmation step uses a **Declarative Tool**, where the agent can pop
    ```bash
    npm run dev
    ```
-
-3. **Verify WebMCP**:
-   Open the browser console and check `document.modelContext`. If you are using a WebMCP-enabled browser or extension, you can see the registered tools.
 
 ---
 *Note: This is a demo application for the WebMCP standard. All hotel data and payment methods are mocked.*

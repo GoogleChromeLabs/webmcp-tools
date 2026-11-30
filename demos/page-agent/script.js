@@ -4,6 +4,7 @@
  */
 
 import { GoogleGenAI } from 'https://esm.sh/@google/genai';
+import DOMPurify from 'https://esm.sh/dompurify';
 
 const setupContainer = document.getElementById('setup-container');
 const chatContainer = document.getElementById('chat-container');
@@ -62,10 +63,10 @@ async function getConfig() {
 
     const functionDeclarations = tools
       .filter((tool) => tool.name === 'execute_batch')
-      .map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parametersJsonSchema: JSON.parse(tool.inputSchema),
+      .map(({ name, description, inputSchema }) => ({
+        name,
+        description,
+        ...(inputSchema ? { parametersJsonSchema: inputSchema } : {}),
       }));
 
     return { systemInstruction, tools: [{ functionDeclarations }] };
@@ -75,15 +76,16 @@ async function getConfig() {
   const systemInstruction = [
     'You are an assistant embedded in a web page.',
     'CRITICAL RULE: Do not try to use other tools than the available ones.',
+    `ADDITIONAL CONTEXT: Today's date is: ${new Date().toDateString()}.`,
   ];
 
-  const functionDeclarations = tools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    parametersJsonSchema: tool.inputSchema
-      ? JSON.parse(tool.inputSchema)
-      : { type: 'object', properties: {} },
-  }));
+  const functionDeclarations = tools.map(
+    ({ name, description, inputSchema }) => ({
+      name,
+      description,
+      ...(inputSchema ? { parametersJsonSchema: inputSchema } : {}),
+    }),
+  );
 
   return { systemInstruction, tools: [{ functionDeclarations }] };
 }
@@ -184,12 +186,11 @@ async function handleUserSubmit() {
       } else {
         const toolResponses = [];
         for (const { name, args } of functionCalls) {
-          const inputArgs = JSON.stringify(args);
           try {
             appendMessage('System', `⚙️ Executing tool: ${name}...`, 'tool-indicator');
             const tools = await getTools();
             const tool = tools.find((t) => t.name == name);
-            const result = await document.modelContext.executeTool(tool, inputArgs);
+            const result = await document.modelContext.executeTool(tool, args);
 
             if (codeModeCheckbox.checked && name === 'execute_batch' && result && Array.isArray(result.outputs)) {
               for (const out of result.outputs) {
@@ -241,7 +242,7 @@ async function handleUserSubmit() {
 function appendMessage(sender, text, className) {
   const msgDiv = document.createElement('div');
   msgDiv.className = `message ${className}`;
-  msgDiv.innerHTML = text.replace(/\n/g, '<br>');
+  msgDiv.innerHTML = DOMPurify.sanitize(text.replace(/\n/g, '<br>'));
   chatWindow.appendChild(msgDiv);
   chatWindow.scrollTop = chatWindow.scrollHeight;
 }

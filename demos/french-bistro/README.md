@@ -4,7 +4,9 @@
 
 This project demonstrates a **WebMCP** implementation for a restaurant reservation system. It allows an AI agent to interact directly with a web-based booking form, validating and submitting data on behalf of the user using declarative tool definitions.
 
-It imports the [WebMCP Polyfill](../shared/webmcp-polyfill.js) so that WebMCP is fully simulated in browsers that do not support it yet natively.
+It imports the [WebMCP Polyfill](../shared/webmcp-polyfill.js) and the [WebMCP Declarative Polyfill](../shared/webmcp-declarative.js) so that WebMCP is fully simulated in browsers that do not support it yet natively. The declarative layer is what turns the reservation `<form>` into a tool, so both scripts are required, in that order.
+
+To try this demo, check the [requirements](../README.md#requirements).
 
 ## 🛠️ How It Works
 
@@ -26,6 +28,8 @@ When the tool is activated by an AI agent:
 ### Variation
 
 When visiting `index.html?crossdocument`, the form submission triggers a navigation to `result.html`. This can be used to demonstrate cross-document tool execution.
+
+With `index.html?imperative`, the demo uses `document.modelContext.registerTool` instead of declarative attributes (`toolname`, `tooldescription`, `toolparamdescription`).
 
 With `index.html?toolautosubmit` (or `index.html?crossdocument&toolautosubmit`), the `toolautosubmit` attribute is set on the form, which lets the agent submit the form on the user's behalf after filling it out, without requiring the user to check it manually before submitting. Otherwise when the agent finishes filling out the form, the browser brings the submit button into focus, and the agent should then tell the user to check the form contents, and submit it manually.
 
