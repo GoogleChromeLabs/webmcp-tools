@@ -350,6 +350,7 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
 
     {
       name: "draw_shape_preset",
+      // oxlint-disable-next-line webmcp/no-interpolated-text -- build-time constant
       description: `Stamp a procedural pixel shape (${SHAPES.join(", ")}) centered at (x, y). For "sun", color2 colors the rays.`,
       inputSchema: {
         type: "object",
