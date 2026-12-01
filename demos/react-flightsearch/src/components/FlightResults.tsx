@@ -81,6 +81,16 @@ export default function FlightResults({
   const [completedRequestId, setCompletedRequestId] = useState<string | null>(
     null,
   );
+  const currentRouteKey = `${searchParams.origin}->${searchParams.destination}`;
+  const [committedRouteKey, setCommittedRouteKey] =
+    useState<string>(currentRouteKey);
+  // A `searchFlights` call that changes the route is only complete once the
+  // flights for the new route have been filtered and committed to React state.
+  const pendingSearchRef = useRef<{
+    requestId: string;
+    origin: string;
+    destination: string;
+  } | null>(null);
 
   const handleFilterChange = useCallback((newFilters: Partial<Filters>) => {
     setFilters((prevFilters) => ({ ...prevFilters, ...newFilters }));
@@ -160,7 +170,21 @@ export default function FlightResults({
 
     setFilteredFlights(updatedFlights);
     setCurrentFlights(updatedFlights);
-  }, [routeFlights, filters]);
+    setCommittedRouteKey(currentRouteKey);
+  }, [routeFlights, filters, currentRouteKey]);
+
+  // Complete a pending `searchFlights` request only after `filteredFlights`
+  // and `committedRouteKey` for the new route have committed to React state.
+  useEffect(() => {
+    const pending = pendingSearchRef.current;
+    if (
+      pending &&
+      committedRouteKey === `${pending.origin}->${pending.destination}`
+    ) {
+      pendingSearchRef.current = null;
+      setCompletedRequestId(pending.requestId);
+    }
+  }, [committedRouteKey, filteredFlights]);
 
   useEffect(() => {
     if (completedRequestId) {
@@ -216,8 +240,30 @@ export default function FlightResults({
       setToastMessage("The filter settings were updated by an AI agent");
     };
 
-    const handleSearchFlights = (event: CustomEvent<SearchParams>) => {
-      setSearchParams(event.detail);
+    const handleSearchFlights = (
+      event: CustomEvent<SearchParams & { requestId?: string }>,
+    ) => {
+      const { requestId, ...params } = event.detail;
+      const routeChanged =
+        params.origin !== searchParams.origin ||
+        params.destination !== searchParams.destination;
+
+      if (requestId && routeChanged) {
+        // Completed by the effect above once the new route's flights are applied.
+        pendingSearchRef.current = {
+          requestId,
+          origin: params.origin,
+          destination: params.destination,
+        };
+      }
+      setSearchParams(params);
+
+      if (requestId && !routeChanged) {
+        // Same route (only dates or passengers changed): clear any stale pending
+        // route-change search and complete immediately.
+        pendingSearchRef.current = null;
+        setCompletedRequestId(requestId);
+      }
     };
 
     window.addEventListener("setFilters", handleSetFilters as EventListener);
@@ -241,7 +287,12 @@ export default function FlightResults({
         handleSearchFlights as EventListener,
       );
     };
-  }, [handleFilterChange, setSearchParams]);
+  }, [
+    handleFilterChange,
+    setSearchParams,
+    searchParams.origin,
+    searchParams.destination,
+  ]);
 
   return (
     <div className="app">
