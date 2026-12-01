@@ -103,7 +103,11 @@ function renderConfiguration(
 <ul class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm text-slate-600">
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">URL</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.url)}</code></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Simulations</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.simulationsFile)}</code></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">${config.extension ? "Agent extension" : "Agent"}</strong> <span class="mt-1 text-slate-800">${escapeHtml(agentLabel)}</span></li>
+    <li class="flex flex-col"><strong class="text-slate-900 font-medium">${config.extension ? "Agent extension" : "Agent"}</strong> <span class="mt-1 text-slate-800">${escapeHtml(agentLabel)}</span></li>${
+      config.codemode
+        ? `\n    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Mode</strong> <span class="mt-1 text-slate-800">Code mode (@swissspidy/webmcp-codemode)</span></li>`
+        : ""
+    }
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Simulated user</strong> <span class="mt-1 text-slate-800">${usesSimulatedUser ? escapeHtml(config.userModel || config.model) : "Not used"}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Judge</strong> <span class="mt-1 text-slate-800">${usesJudge ? escapeHtml(config.judgeModel || ANALYZER_MODEL_DEFAULT) : "Not used"}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">${config.extension ? "Browser" : "Chrome channel"}</strong> <span class="mt-1 text-slate-800">${browserLabel}</span></li>${

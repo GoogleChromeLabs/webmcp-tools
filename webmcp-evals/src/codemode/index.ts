@@ -24,6 +24,20 @@ import {
   ToolLoopAgent,
   type Tool as VercelTool,
 } from "ai";
+import type {
+  CallRecord,
+  CdpLikeSession,
+  CodeMode,
+  CodeModeOptions,
+  ExecuteResult,
+  InvokeOutcome,
+  PageLike,
+  ToolInfo,
+  ToolRegistry as CodeModeToolRegistry,
+  ToolSource,
+  formatResult as codeModeFormatResult,
+  sessionFor as codeModeSessionFor,
+} from "@swissspidy/webmcp-codemode";
 import type { ConsoleMessage } from "puppeteer-core";
 import {
   type BrowserPage,
@@ -38,47 +52,25 @@ import type {
   BrowserConsoleError,
   TrajectoryStep,
 } from "../types/evals.js";
+import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
 import type { Tool, ToolCall } from "../types/tools.js";
 
-/** Subset of `@swissspidy/webmcp-codemode`'s `CallRecord` consumed by `webmcp-evals`. */
-export interface CodeModeCallRecord {
-  name: string;
-  args: Record<string, unknown>;
-  url: string;
-  startedAt: number;
-  durationMs: number;
-  outcome: "pending" | "completed" | "navigated" | "error" | "canceled" | "denied" | "unavailable";
-  invoked?: boolean;
-  dispatch?: number;
-  result?: unknown;
-  error?: string;
-}
+/** Re-exported from `@swissspidy/webmcp-codemode`. */
+export type CodeModeCallRecord = CallRecord;
 
-/** Subset of `@swissspidy/webmcp-codemode`'s `ExecuteResult` consumed by `webmcp-evals`. */
-export interface CodeModeExecuteResult {
-  ok: boolean;
-  result?: unknown;
-  error?: { name: string; message: string };
-  logs: Array<{ level: string; text: string }>;
-  calls: CodeModeCallRecord[];
-  url: { before: string; after: string };
-  tools: {
-    before: string[];
-    after: string[];
-    added: string[];
-    removed: string[];
-    changed: string[];
-  };
-  durationMs: number;
-}
+/** Re-exported from `@swissspidy/webmcp-codemode`. */
+export type CodeModeExecuteResult = ExecuteResult;
 
-/** Minimal `CodeMode` session interface matching `@swissspidy/webmcp-codemode@^0.2.0`. */
+/** Re-exported from `@swissspidy/webmcp-codemode`. */
+export type CodeModeCreateOptions = CodeModeOptions;
+
+/** Minimal `CodeMode` session interface satisfied by `@swissspidy/webmcp-codemode`'s `CodeMode`. */
 export interface CodeModeSession {
   readonly registry?: {
     settle?(): Promise<void>;
   };
-  declarations(options?: { compact?: boolean }): string;
-  execute(code: string): Promise<CodeModeExecuteResult>;
+  declarations: CodeMode["declarations"];
+  execute: CodeMode["execute"];
 }
 
 /** Tool definition shape returned by `toolDefinitions()` in `@swissspidy/webmcp-codemode`. */
@@ -88,21 +80,18 @@ export interface CodeModeToolDefinition {
   readonly inputSchema: Record<string, unknown>;
 }
 
-export interface CodeModeCreateOptions {
-  toolWaitMs?: number;
-  toolTimeoutMs?: number;
-  timeoutMs?: number;
-  maxCalls?: number;
-  canNavigate?: (url: URL) => boolean;
-}
-
-/** Runtime exports expected from `@swissspidy/webmcp-codemode`. */
+/** Runtime exports consumed from `@swissspidy/webmcp-codemode`. */
 export interface CodeModeModule {
   CodeMode: {
-    create(target: BrowserPage, options?: CodeModeCreateOptions): Promise<CodeModeSession>;
+    create(
+      target: PageLike | CdpLikeSession | ToolSource,
+      options?: CodeModeCreateOptions,
+    ): Promise<CodeModeSession>;
   };
-  formatResult(result: CodeModeExecuteResult, options?: { declarations?: string }): string;
+  formatResult: typeof codeModeFormatResult;
   toolDefinitions(declarations: string): readonly [CodeModeToolDefinition, CodeModeToolDefinition];
+  sessionFor?: typeof codeModeSessionFor;
+  ToolRegistry?: typeof CodeModeToolRegistry;
 }
 
 export const CODEMODE_SYSTEM_PROMPT = `
@@ -124,17 +113,23 @@ Today's date is: ${new Date().toDateString()}.
  */
 export const DEFAULT_CODEMODE_MAX_STEPS = 6;
 
+/**
+ * Grace window before treating an unanswered declarative non-autosubmit form
+ * invocation as `PENDING_FORM_RESULT` (`"pending form submission"`). Matches
+ * `BrowserToolRegistry` in `src/evaluator/browser.ts`.
+ */
+export const DEFAULT_PENDING_FORM_WAIT_MS = 1_000;
+
 const CODEMODE_PACKAGE_NAME = "@swissspidy/webmcp-codemode";
 
 /**
  * Lazily imports `@swissspidy/webmcp-codemode` when `--codemode` is enabled so
- * classic and smoke runs do not pay the startup cost of loading QuickJS WASM.
+ * classic and smoke runs do not pay the startup cost of loading QuickJS WASM,
+ * while preserving full compile-time type checking against the installed package.
  */
 export async function loadCodeModeModule(): Promise<CodeModeModule> {
   try {
-    // Dynamic specifier keeps the lazy boundary explicit for TypeScript / NodeNext.
-    const specifier: string = CODEMODE_PACKAGE_NAME;
-    return (await import(specifier)) as unknown as CodeModeModule;
+    return await import("@swissspidy/webmcp-codemode");
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
@@ -143,9 +138,254 @@ export async function loadCodeModeModule(): Promise<CodeModeModule> {
   }
 }
 
+type CdpToolsAddedEvent = {
+  tools?: Array<{
+    frameId: string;
+    name: string;
+    toolId?: string;
+    backendNodeId?: number;
+    annotations?: { autosubmit?: boolean };
+  }>;
+};
+
+type CdpToolsRemovedEvent = {
+  tools?: Array<{
+    frameId: string;
+    name: string;
+    toolId?: string;
+  }>;
+};
+
+type CdpToolRespondedEvent = {
+  invocationId: string;
+  status: string;
+  output?: unknown;
+  errorText?: string;
+  exception?: { description?: string };
+};
+
+type CdpFrameNavigatedEvent = {
+  frame?: { id?: string; url?: string; urlFragment?: string };
+};
+
+function toolRegistryKey(frameId: string, name: string): string {
+  return `${frameId}::${name}`;
+}
+
+function mapCdpToolResponseToOutcome(event: CdpToolRespondedEvent): InvokeOutcome {
+  if (event.status === "Completed") {
+    return { status: "completed", output: event.output };
+  }
+  if (event.status === "Canceled") {
+    return { status: "canceled" };
+  }
+  return {
+    status: "error",
+    error: event.errorText || event.exception?.description || event.status,
+  };
+}
+
+/**
+ * Wraps `@swissspidy/webmcp-codemode`'s CDP `ToolRegistry` so declarative HTML
+ * `<form toolname>` tools without `toolautosubmit` match `BrowserToolRegistry`:
+ * Chrome populates the form fields and waits for human submission without sending
+ * `WebMCP.toolResponded`, so waiting for `toolTimeoutMs` (30 s) and sending
+ * `WebMCP.cancelInvocation` would both fail the script and discard the filled form.
+ *
+ * When a declarative non-autosubmit tool does not respond within `pendingFormWaitMs`,
+ * this wrapper resolves `{ status: "completed", output: PENDING_FORM_RESULT }` and
+ * leaves the populated form active for review.
+ */
+export function wrapToolSourceForPendingForms(
+  session: CdpLikeSession,
+  baseRegistry: ToolSource,
+  pendingFormWaitMs: number = DEFAULT_PENDING_FORM_WAIT_MS,
+): ToolSource {
+  // Tracks `${frameId}::${name}` -> optional toolId for declarative non-autosubmit forms.
+  const declarativePendingTools = new Map<string, string | undefined>();
+  const frameGenerations = new Map<string, { generation: number; url: string }>();
+  const pendingInvocations = new Map<
+    string,
+    { frameId: string; resolve: (outcome: InvokeOutcome) => void }
+  >();
+  const earlyResponses = new Map<string, CdpToolRespondedEvent>();
+  let listenersAttached = false;
+
+  const clearFrame = (frameId: string | undefined, navigatedUrl?: string) => {
+    if (!frameId) return;
+    const prev = frameGenerations.get(frameId);
+    frameGenerations.set(frameId, {
+      generation: (prev?.generation ?? 0) + 1,
+      url: navigatedUrl ?? "",
+    });
+    const prefix = `${frameId}::`;
+    for (const key of declarativePendingTools.keys()) {
+      if (key.startsWith(prefix)) declarativePendingTools.delete(key);
+    }
+    for (const [invocationId, pending] of pendingInvocations) {
+      if (pending.frameId === frameId) {
+        pendingInvocations.delete(invocationId);
+        pending.resolve({ status: "navigated", url: navigatedUrl ?? "" });
+      }
+    }
+  };
+
+  const attachListeners = () => {
+    if (listenersAttached) return;
+    listenersAttached = true;
+
+    session.on("WebMCP.toolsAdded", (event: CdpToolsAddedEvent) => {
+      for (const t of event.tools ?? []) {
+        const key = toolRegistryKey(t.frameId, t.name);
+        if (Boolean(t.backendNodeId) && !t.annotations?.autosubmit) {
+          declarativePendingTools.set(key, t.toolId);
+        } else {
+          declarativePendingTools.delete(key);
+        }
+      }
+    });
+
+    session.on("WebMCP.toolsRemoved", (event: CdpToolsRemovedEvent) => {
+      for (const t of event.tools ?? []) {
+        const key = toolRegistryKey(t.frameId, t.name);
+        const existingId = declarativePendingTools.get(key);
+        if (t.toolId && existingId && existingId !== t.toolId) continue;
+        declarativePendingTools.delete(key);
+      }
+    });
+
+    session.on("Page.frameNavigated", (event: CdpFrameNavigatedEvent) => {
+      const frame = event.frame;
+      clearFrame(frame?.id, (frame?.url ?? "") + (frame?.urlFragment ?? ""));
+    });
+
+    session.on("Page.frameDetached", (event: { frameId?: string }) => {
+      clearFrame(event.frameId);
+    });
+
+    session.on("WebMCP.toolResponded", (event: CdpToolRespondedEvent) => {
+      const pending = pendingInvocations.get(event.invocationId);
+      if (pending) {
+        pendingInvocations.delete(event.invocationId);
+        pending.resolve(mapCdpToolResponseToOutcome(event));
+        return;
+      }
+      earlyResponses.set(event.invocationId, event);
+      while (earlyResponses.size > 50) {
+        const oldest = earlyResponses.keys().next().value;
+        if (oldest !== undefined) earlyResponses.delete(oldest);
+      }
+    });
+  };
+
+  const isDeclarativePendingForm = (tool: ToolInfo): boolean => {
+    const key = toolRegistryKey(tool.frameId, tool.name);
+    if (!declarativePendingTools.has(key)) return false;
+    const trackedId = declarativePendingTools.get(key);
+    return !tool.toolId || !trackedId || trackedId === tool.toolId;
+  };
+
+  return {
+    async start() {
+      // Attach before baseRegistry.start() sends WebMCP.enable so initial toolsAdded
+      // events for already-mounted declarative forms are observed.
+      attachListeners();
+      await baseRegistry.start?.();
+    },
+    url: () => baseRegistry.url(),
+    list: () => baseRegistry.list(),
+    get: (name) => baseRegistry.get(name),
+    onChange: (listener) => baseRegistry.onChange(listener),
+    waitForTool: (name, timeoutMs, signal) => baseRegistry.waitForTool(name, timeoutMs, signal),
+    settle: (quietMs, timeoutMs) => baseRegistry.settle(quietMs, timeoutMs),
+    navigate: (url, timeoutMs) => baseRegistry.navigate(url, timeoutMs),
+    back: (timeoutMs) => baseRegistry.back(timeoutMs),
+    reload: (timeoutMs) => baseRegistry.reload(timeoutMs),
+    async invoke(
+      tool: ToolInfo,
+      input: Record<string, unknown>,
+      timeoutMs: number,
+    ): Promise<InvokeOutcome> {
+      if (!isDeclarativePendingForm(tool)) {
+        return baseRegistry.invoke(tool, input, timeoutMs);
+      }
+
+      const generationBefore = frameGenerations.get(tool.frameId)?.generation ?? 0;
+      const target = tool.toolId ? { toolId: tool.toolId } : { toolName: tool.name };
+      let invocationId: string;
+      let sendTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const sent = session.send("WebMCP.invokeTool", {
+          frameId: tool.frameId,
+          ...target,
+          input,
+        });
+        const reply = await Promise.race([
+          sent,
+          new Promise<"timeout">((resolve) => {
+            sendTimer = setTimeout(() => resolve("timeout"), timeoutMs);
+          }),
+        ]);
+        if (reply === "timeout") {
+          sent.then(
+            ({ invocationId: late }: { invocationId?: string }) => {
+              if (late) {
+                void session
+                  .send("WebMCP.cancelInvocation", { invocationId: late })
+                  .catch(() => {});
+              }
+            },
+            () => {},
+          );
+          return {
+            status: "error",
+            error: `Tool "${tool.name}" did not respond within ${timeoutMs} ms`,
+          };
+        }
+        invocationId = reply.invocationId;
+      } catch (err: unknown) {
+        return {
+          status: "error",
+          error: err instanceof Error ? err.message : String(err),
+          stale: true,
+        };
+      } finally {
+        clearTimeout(sendTimer);
+      }
+
+      const early = earlyResponses.get(invocationId);
+      if (early) {
+        earlyResponses.delete(invocationId);
+        return mapCdpToolResponseToOutcome(early);
+      }
+
+      const frameAfter = frameGenerations.get(tool.frameId);
+      if ((frameAfter?.generation ?? 0) !== generationBefore) {
+        return { status: "navigated", url: frameAfter?.url ?? "" };
+      }
+
+      const waitMs = Math.max(0, Math.min(timeoutMs, pendingFormWaitMs));
+      return await new Promise<InvokeOutcome>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (outcome: InvokeOutcome) => {
+          clearTimeout(timer);
+          pendingInvocations.delete(invocationId);
+          resolve(outcome);
+        };
+        pendingInvocations.set(invocationId, { frameId: tool.frameId, resolve: finish });
+        timer = setTimeout(() => {
+          // Leave the pending declarative form populated for human submission.
+          finish({ status: "completed", output: PENDING_FORM_RESULT });
+        }, waitMs);
+      });
+    },
+  };
+}
+
 /**
  * Attaches `@swissspidy/webmcp-codemode` to a Puppeteer page, restricting
- * `browser.goto()` inside scripts to the starting page's origin.
+ * `browser.goto()` inside scripts to the starting page's origin and handling
+ * declarative non-autosubmit forms without waiting for `toolTimeoutMs`.
  */
 export async function createCodeModeSession(
   page: BrowserPage,
@@ -163,10 +403,26 @@ export async function createCodeModeSession(
   const canNavigate =
     options.canNavigate ??
     (startingOrigin ? (target: URL) => target.origin === startingOrigin : undefined);
-  const session = await mod.CodeMode.create(page, {
+  const createOptions: CodeModeCreateOptions = {
     ...options,
     ...(canNavigate ? { canNavigate } : {}),
-  });
+  };
+
+  let target: PageLike | CdpLikeSession | ToolSource = page as unknown as PageLike;
+  if (mod.sessionFor && mod.ToolRegistry) {
+    const cdpSession = await mod.sessionFor(page as unknown as PageLike);
+    const baseRegistry = new mod.ToolRegistry(cdpSession, {
+      ...(options.navigationGraceMs !== undefined
+        ? { navigationGraceMs: options.navigationGraceMs }
+        : {}),
+      ...(options.firstToolWaitMs !== undefined
+        ? { firstToolWaitMs: options.firstToolWaitMs }
+        : {}),
+    });
+    target = wrapToolSourceForPendingForms(cdpSession, baseRegistry);
+  }
+
+  const session = await mod.CodeMode.create(target, createOptions);
   return { session, module: mod };
 }
 
@@ -300,6 +556,7 @@ export async function runCodeModeTurn(
   const consoleErrors: BrowserConsoleError[] = [];
   const availableToolsPerStep: Tool[][] = [];
   const stepsHistory: TrajectoryStep[] = [];
+  const stepUsages: RawTokenUsage[] = [];
 
   const asTrajectory = (steps: any[]): TrajectoryStep[] =>
     steps.map((step, index) => ({
@@ -380,12 +637,16 @@ export async function runCodeModeTurn(
       instructions: CODEMODE_SYSTEM_PROMPT,
       stopWhen: stepCountIs(maxSteps),
       onStepFinish: (event: any) => {
+        if (event.usage) {
+          stepUsages.push(event.usage);
+        }
         stepsHistory.push({
           text: event.text,
           reasoningText: event.reasoningText,
           toolCalls: event.toolCalls,
           toolResults: event.toolResults,
         });
+        const progressTokenUsage = extractTokenUsage(undefined, stepUsages);
         onProgress?.({
           text: stepsHistory
             .map((step) => step.text)
@@ -393,6 +654,8 @@ export async function runCodeModeTurn(
             .join("\n"),
           steps: asTrajectory(stepsHistory),
           toolCalls: [...recordedToolCalls],
+          llmSteps: stepsHistory.length,
+          ...(progressTokenUsage ? { tokenUsage: progressTokenUsage } : {}),
         });
       },
       prepareStep: async (options) => {
@@ -413,6 +676,10 @@ export async function runCodeModeTurn(
     });
 
     const rawSteps = generated.steps?.length ? generated.steps : stepsHistory;
+    const tokenUsage = extractTokenUsage(
+      (generated as any).totalUsage ?? (generated as any).usage,
+      stepUsages.length > 0 ? stepUsages : (generated.steps ?? []).map((step: any) => step.usage),
+    );
 
     return {
       text: generated.text || "",
@@ -420,9 +687,12 @@ export async function runCodeModeTurn(
       toolCalls: [...recordedToolCalls],
       toolAttempts: [...recordedAttempts],
       responseMessages: generated.response?.messages ?? [],
+      llmSteps: rawSteps.length,
+      ...(tokenUsage ? { tokenUsage } : {}),
       ...(consoleErrors.length > 0 ? { browserConsoleErrors: [...consoleErrors] } : {}),
     };
   } catch (error) {
+    const tokenUsage = extractTokenUsage(undefined, stepUsages);
     return {
       text: stepsHistory
         .map((step) => step.text)
@@ -432,6 +702,8 @@ export async function runCodeModeTurn(
       toolCalls: [...recordedToolCalls],
       toolAttempts: [...recordedAttempts],
       responseMessages: [],
+      llmSteps: stepsHistory.length,
+      ...(tokenUsage ? { tokenUsage } : {}),
       ...(consoleErrors.length > 0 ? { browserConsoleErrors: [...consoleErrors] } : {}),
       error,
     };

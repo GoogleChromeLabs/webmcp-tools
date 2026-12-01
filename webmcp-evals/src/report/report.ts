@@ -915,7 +915,11 @@ function renderWebmcpConfiguration(
 <ul class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm text-slate-600">
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">URL</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.url)}</code></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Evals</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.evalsFile)}</code></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Backend</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.backend)}</span></li>
+    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Backend</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.backend)}</span></li>${
+      config.codemode
+        ? `\n    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Mode</strong> <span class="mt-1 text-slate-800">Code mode (@swissspidy/webmcp-codemode)</span></li>`
+        : ""
+    }
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Model</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.model)}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Chrome channel</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.chromeChannel || "chrome-canary")}</span></li>
 </ul>`;

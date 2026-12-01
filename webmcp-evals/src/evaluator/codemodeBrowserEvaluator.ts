@@ -41,6 +41,7 @@ import {
 import {
   buildCaseRunMetrics,
   buildTestResults,
+  type CaseLlmMetrics,
   DEFAULT_TIMEOUT_MS,
   summarizeCaseMetrics,
 } from "./browserEvaluator.js";
@@ -143,6 +144,7 @@ async function runSingleCodeModeBrowserTest(
   let page: BrowserPage | null = null;
   let toolAttempts: AttemptedToolCallMetric[] = [];
   let browserConsoleErrors: BrowserConsoleError[] = [];
+  let llmMetrics: CaseLlmMetrics | undefined;
   const caseStartedAt = performance.now();
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -190,6 +192,10 @@ async function runSingleCodeModeBrowserTest(
 
     toolAttempts = turnResult.toolAttempts;
     browserConsoleErrors = turnResult.browserConsoleErrors ?? [];
+    llmMetrics = {
+      llmSteps: turnResult.steps.length,
+      ...(turnResult.tokenUsage ? { tokenUsage: turnResult.tokenUsage } : {}),
+    };
 
     if (turnResult.error) {
       throw turnResult.error;
@@ -198,6 +204,7 @@ async function runSingleCodeModeBrowserTest(
     const metrics = buildCaseRunMetrics(
       toolAttempts,
       Math.round(performance.now() - caseStartedAt),
+      llmMetrics,
     );
     return buildTestResults(
       test,
@@ -213,6 +220,7 @@ async function runSingleCodeModeBrowserTest(
     const metrics = buildCaseRunMetrics(
       toolAttempts,
       Math.round(performance.now() - caseStartedAt),
+      llmMetrics,
     );
     const message = e instanceof Error ? e.message : String(e);
     return [

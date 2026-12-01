@@ -13,9 +13,11 @@ import {
   type CodeModeModule,
   type CodeModeSession,
   createCodeModeSession,
+  loadCodeModeModule,
   mapCallRecordToMetric,
   mapCallRecordToToolCall,
   runCodeModeTurn,
+  wrapToolSourceForPendingForms,
 } from "../codemode/index.js";
 import { PENDING_FORM_RESULT } from "../evaluator/browser.js";
 import { executeCodeModeBrowserEvals } from "../evaluator/codemodeBrowserEvaluator.js";
@@ -411,6 +413,13 @@ describe("executeCodeModeBrowserEvals", () => {
     assert.strictEqual(results.caseMetricsSummary?.caseCount, 1);
     assert.strictEqual(results.caseMetricsSummary?.attempted, 2);
     assert.strictEqual(results.caseMetricsSummary?.completed, 2);
+    assert.strictEqual(results.caseMetricsSummary?.totalLlmSteps, 2);
+    assert.strictEqual(results.caseMetricsSummary?.casesWithLlmSteps, 1);
+    assert.deepStrictEqual(results.caseMetricsSummary?.tokenUsage, {
+      inputTokens: 20,
+      outputTokens: 10,
+      totalTokens: 30,
+    });
   });
 });
 
@@ -543,5 +552,164 @@ describe("executeSimulations with codemode", () => {
       results.results[0].conversation?.turns[0].toolCalls.map((c) => c.functionName),
       ["add_to_cart"],
     );
+    assert.strictEqual(results.results[0].conversation?.agentLlmSteps, 2);
+    assert.deepStrictEqual(results.results[0].conversation?.agentTokenUsage, {
+      inputTokens: 20,
+      outputTokens: 10,
+      totalTokens: 30,
+    });
+  });
+});
+
+describe("loadCodeModeModule", () => {
+  it("lazily imports the installed @swissspidy/webmcp-codemode package with full exports", async () => {
+    const mod = await loadCodeModeModule();
+    assert.strictEqual(typeof mod.CodeMode?.create, "function");
+    assert.strictEqual(typeof mod.formatResult, "function");
+    assert.strictEqual(typeof mod.toolDefinitions, "function");
+    assert.strictEqual(typeof mod.sessionFor, "function");
+    assert.strictEqual(typeof mod.ToolRegistry, "function");
+  });
+});
+
+describe("wrapToolSourceForPendingForms", () => {
+  function createFakeCdpHarness() {
+    const emitter = new EventEmitter();
+    const sent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const baseInvokes: Array<{ name: string; input: Record<string, unknown> }> = [];
+    let nextId = 1;
+
+    const session = {
+      on(event: string, handler: (params: any) => void) {
+        emitter.on(event, handler);
+      },
+      async send(method: string, params?: Record<string, unknown>) {
+        sent.push({ method, params });
+        if (method === "WebMCP.invokeTool") {
+          return { invocationId: `inv-${nextId++}` };
+        }
+        return {};
+      },
+    };
+
+    const baseRegistry = {
+      async start() {
+        // Simulate WebMCP.enable replaying already-registered tools.
+        emitter.emit("WebMCP.toolsAdded", {
+          tools: [
+            { frameId: "F1", name: "complete_booking", backendNodeId: 42 },
+            {
+              frameId: "F1",
+              name: "quick_filter",
+              backendNodeId: 43,
+              annotations: { autosubmit: true },
+            },
+            { frameId: "F1", name: "search_location" },
+          ],
+        });
+      },
+      url: () => "https://hotel.example/book",
+      list: () => [],
+      get: () => undefined,
+      onChange: () => () => undefined,
+      waitForTool: async () => undefined,
+      settle: async () => undefined,
+      navigate: async () => undefined,
+      back: async () => false,
+      reload: async () => undefined,
+      async invoke(tool: { name: string }, input: Record<string, unknown>) {
+        baseInvokes.push({ name: tool.name, input });
+        return { status: "completed" as const, output: { ok: true } };
+      },
+    };
+
+    return { emitter, sent, baseInvokes, session, baseRegistry };
+  }
+
+  it("resolves unanswered declarative non-autosubmit forms to pending form submission without canceling", async () => {
+    const { sent, baseInvokes, session, baseRegistry } = createFakeCdpHarness();
+    const source = wrapToolSourceForPendingForms(session, baseRegistry, 25);
+    await source.start?.();
+
+    const outcome = await source.invoke(
+      { frameId: "F1", name: "complete_booking", description: "Book" },
+      { firstName: "Maya" },
+      5_000,
+    );
+
+    assert.deepStrictEqual(outcome, { status: "completed", output: PENDING_FORM_RESULT });
+    assert.strictEqual(baseInvokes.length, 0);
+    assert.deepStrictEqual(
+      sent.map((entry) => entry.method),
+      ["WebMCP.invokeTool"],
+    );
+  });
+
+  it("returns immediate responses from declarative non-autosubmit forms when toolResponded arrives", async () => {
+    const { emitter, session, baseRegistry } = createFakeCdpHarness();
+    const source = wrapToolSourceForPendingForms(session, baseRegistry, 200);
+    await source.start?.();
+
+    const promise = source.invoke(
+      { frameId: "F1", name: "complete_booking", description: "Book" },
+      { firstName: "" },
+      5_000,
+    );
+    await Promise.resolve();
+    emitter.emit("WebMCP.toolResponded", {
+      invocationId: "inv-1",
+      status: "Error",
+      errorText: "First name is required",
+    });
+
+    const outcome = await promise;
+    assert.deepStrictEqual(outcome, { status: "error", error: "First name is required" });
+  });
+
+  it("delegates autosubmit declarative forms and imperative tools to baseRegistry.invoke", async () => {
+    const { sent, baseInvokes, session, baseRegistry } = createFakeCdpHarness();
+    const source = wrapToolSourceForPendingForms(session, baseRegistry, 25);
+    await source.start?.();
+
+    const autosubmitOutcome = await source.invoke(
+      { frameId: "F1", name: "quick_filter", description: "Filter" },
+      { q: "spa" },
+      5_000,
+    );
+    const imperativeOutcome = await source.invoke(
+      { frameId: "F1", name: "search_location", description: "Search" },
+      { query: "Tokyo" },
+      5_000,
+    );
+
+    assert.deepStrictEqual(autosubmitOutcome, { status: "completed", output: { ok: true } });
+    assert.deepStrictEqual(imperativeOutcome, { status: "completed", output: { ok: true } });
+    assert.strictEqual(sent.length, 0);
+    assert.deepStrictEqual(
+      baseInvokes.map((entry) => entry.name),
+      ["quick_filter", "search_location"],
+    );
+  });
+
+  it("resolves pending declarative form invocation as navigated when the frame navigates", async () => {
+    const { emitter, session, baseRegistry } = createFakeCdpHarness();
+    const source = wrapToolSourceForPendingForms(session, baseRegistry, 500);
+    await source.start?.();
+
+    const promise = source.invoke(
+      { frameId: "F1", name: "complete_booking", description: "Book" },
+      { firstName: "Maya" },
+      5_000,
+    );
+    await Promise.resolve();
+    emitter.emit("Page.frameNavigated", {
+      frame: { id: "F1", url: "https://hotel.example/confirmed" },
+    });
+
+    const outcome = await promise;
+    assert.deepStrictEqual(outcome, {
+      status: "navigated",
+      url: "https://hotel.example/confirmed",
+    });
   });
 });
