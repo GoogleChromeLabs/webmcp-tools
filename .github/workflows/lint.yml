@@ -102,3 +102,43 @@ jobs:
       - name: Run Lint (smart-home)
         working-directory: ./demos/smart-home
         run: npm run lint -- --max-warnings 0
+
+      - name: Install dependencies (leather-bag)
+        working-directory: ./demos/leather-bag
+        run: npm ci
+
+      - name: Run Lint (leather-bag)
+        working-directory: ./demos/leather-bag
+        run: npm run lint -- --deny-warnings
+
+      - name: Install dependencies (sport-shop-angular)
+        working-directory: ./demos/sport-shop-angular
+        run: npm ci
+
+      - name: Run Lint (sport-shop-angular)
+        working-directory: ./demos/sport-shop-angular
+        run: npm run lint -- --deny-warnings
+
+      - name: Install dependencies (proxx-lite)
+        working-directory: ./demos/proxx-lite
+        run: npm ci
+
+      - name: Run Lint (proxx-lite)
+        working-directory: ./demos/proxx-lite
+        run: npm run lint -- --deny-warnings
+
+      - name: Install dependencies (webmcp-maze)
+        working-directory: ./demos/webmcp-maze
+        run: npm ci
+
+      - name: Run Lint (webmcp-maze)
+        working-directory: ./demos/webmcp-maze
+        run: npm run lint -- --deny-warnings
+
+      - name: Install dependencies (static demos)
+        working-directory: ./demos
+        run: npm ci
+
+      - name: Run Lint (static demos)
+        working-directory: ./demos
+        run: npm run lint -- --max-warnings 0

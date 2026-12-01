@@ -287,7 +287,7 @@ section class="relative min-height-[819px] flex flex-col md:flex-row items-cente
     document.modelContext.registerTool({
       name: "search_catalog",
       description: "Navigates the boutique to find a product and opens its page.",
-      inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+      inputSchema: { type: "object", properties: { query: { type: "string", description: "Product name or keyword to search for in the boutique catalog." } }, required: ["query"] },
       execute: (params) => {
         const q = params.query.toLowerCase();
         let targetPage = "";
@@ -321,7 +321,7 @@ section class="relative min-height-[819px] flex flex-col md:flex-row items-cente
     document.modelContext.registerTool({
       name: "reorder_product",
       description: "Adds an item to the cart and visually updates the UI bag icon.",
-      inputSchema: { type: "object", properties: { item_id: { type: "string" } }, required: ["item_id"] },
+      inputSchema: { type: "object", properties: { item_id: { type: "string", description: "Catalog identifier of the product to reorder (e.g. 'DR-001')." } }, required: ["item_id"] },
       execute: (params) => {
         localStorage.setItem('tmr-cart-count', '1');
         refreshCartUI();
