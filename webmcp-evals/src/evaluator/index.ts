@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { executeInBrowserEvals } from "./browserEvaluator.js";
+import { executeInBrowserEvals, summarizeSelectionVsAbstention } from "./browserEvaluator.js";
 import { executeExtensionBrowserEvals } from "./extensionBrowserEvaluator.js";
 import { executeLocalEvals } from "./localEvaluator.js";
 import { executeSmokeEvals } from "./smokeEvaluator.js";
@@ -15,4 +15,5 @@ export {
   executeLocalEvals,
   executeSimulations,
   executeSmokeEvals,
+  summarizeSelectionVsAbstention,
 };

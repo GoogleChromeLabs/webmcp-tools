@@ -28,6 +28,7 @@ import {
   executeExtensionBrowserEvals,
   executeSimulations,
   executeSmokeEvals,
+  summarizeSelectionVsAbstention,
 } from "../evaluator/index.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
 import { loadSimulations } from "../simulate/loadSimulations.js";
@@ -667,6 +668,18 @@ function printConsoleSummary(finalResults: any): void {
     `\nPass count (steps): ${color(`${finalResults.passCount}/${totalSteps}`)} (${passRate}%)\n`,
   );
 
+  const split = summarizeSelectionVsAbstention(finalResults.results ?? []);
+  if (split.abstention.total > 0 || split.abstention.errors > 0 || split.selection.extraCalls > 0) {
+    const extraNote =
+      split.selection.extraCalls > 0 ? ` · extra calls: ${split.selection.extraCalls}` : "";
+    const absErrNote = split.abstention.errors > 0 ? ` (${split.abstention.errors} err)` : "";
+    console.log(
+      chalk.dim(
+        `  Tool selection: ${split.selection.pass}/${split.selection.total} (${split.selection.ratePct}%)${extraNote} · Abstention (no-tool): ${split.abstention.pass}/${split.abstention.total} (${split.abstention.ratePct}%)${absErrNote}\n`,
+      ),
+    );
+  }
+
   const summary = finalResults.caseMetricsSummary;
   if (summary) {
     const duration =
@@ -679,6 +692,13 @@ function printConsoleSummary(finalResults: any): void {
         `  cases: ${summary.caseCount} · duration: ${duration} · attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})`,
       ),
     );
+    if (typeof summary.totalTokens === "number") {
+      console.log(
+        chalk.dim(
+          `  tokens: ${summary.totalTokens} total (in ${summary.totalInputTokens ?? 0}, out ${summary.totalOutputTokens ?? 0}) across ${summary.casesWithUsage}/${summary.caseCount} cases`,
+        ),
+      );
+    }
     console.log("");
   }
 }

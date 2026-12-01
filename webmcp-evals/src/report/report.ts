@@ -14,6 +14,7 @@ import {
   ToolCallOutcome,
 } from "../types/evals.js";
 import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/contract.js";
+import { summarizeSelectionVsAbstention } from "../evaluator/browserEvaluator.js";
 import { matchesArgument } from "../matcher.js";
 import { sortObjectKeys } from "../utils.js";
 
@@ -138,7 +139,30 @@ function renderEvalsSummary(testResults: TestResults): string {
                 <span class="text-2xl font-bold text-blue-700">${passRate}%</span>
             </div>            
         </div>
+        ${renderSelectionAbstentionSummary(testResults)}
         ${renderCaseMetricsSummary(testResults)}`;
+}
+
+function renderSelectionAbstentionSummary(testResults: TestResults): string {
+  const split = summarizeSelectionVsAbstention(testResults.results);
+  if (
+    split.abstention.total === 0 &&
+    split.abstention.errors === 0 &&
+    split.selection.extraCalls === 0
+  ) {
+    return "";
+  }
+  const extraSpan =
+    split.selection.extraCalls > 0
+      ? `<span>Extra calls (positive): <strong>${split.selection.extraCalls}</strong></span>`
+      : "";
+  const absErrNote = split.abstention.errors > 0 ? ` (${split.abstention.errors} err)` : "";
+  return `
+        <div class="mt-4 flex flex-wrap gap-4 text-xs text-slate-600 font-mono">
+          <span>Tool selection: <strong>${split.selection.pass}/${split.selection.total}</strong> (${split.selection.ratePct}%)</span>
+          ${extraSpan}
+          <span>Abstention (no-tool): <strong>${split.abstention.pass}/${split.abstention.total}</strong> (${split.abstention.ratePct}%)${absErrNote}</span>
+        </div>`;
 }
 
 function renderCaseMetricsSummary(testResults: TestResults): string {
@@ -148,6 +172,10 @@ function renderCaseMetricsSummary(testResults: TestResults): string {
     summary.totalDurationMs === null
       ? "unavailable"
       : `${summary.totalDurationMs} ms across ${summary.casesWithDuration}/${summary.caseCount} case(s)`;
+  const tokenLine =
+    typeof summary.totalTokens === "number"
+      ? `<li>tokens: ${summary.totalTokens} total (in ${summary.totalInputTokens ?? 0}, out ${summary.totalOutputTokens ?? 0}) across ${summary.casesWithUsage}/${summary.caseCount} case(s)</li>`
+      : "";
   return `
         <div class="mt-6 border-t border-slate-100 pt-4">
           <h3 class="text-sm font-semibold text-slate-700 mb-2">Case / tool metrics</h3>
@@ -161,6 +189,7 @@ function renderCaseMetricsSummary(testResults: TestResults): string {
             <li>cases with metrics: ${summary.caseCount}</li>
             <li>case duration total: ${escapeHtml(durationLabel)}</li>
             <li>tool attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})</li>
+            ${tokenLine}
           </ul>
         </div>`;
 }

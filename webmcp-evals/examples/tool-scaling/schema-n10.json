@@ -1,0 +1,186 @@
+{
+  "tools": [
+    {
+      "name": "search_products",
+      "description": "Search the retail product catalog by keyword, optional category, and maximum price.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Product search keywords."
+          },
+          "category": {
+            "type": "string"
+          },
+          "maxPrice": {
+            "type": "number"
+          }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "filter_catalog",
+      "description": "Filter catalog items by structured attributes such as brand, color, size, and price range.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "brand": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "size": {
+            "type": "string"
+          },
+          "minPrice": {
+            "type": "number"
+          },
+          "maxPrice": {
+            "type": "number"
+          }
+        },
+        "required": ["category"]
+      }
+    },
+    {
+      "name": "query_inventory",
+      "description": "Query live inventory counts across fulfillment centers for a given product SKU.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sku": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          }
+        },
+        "required": ["sku"]
+      }
+    },
+    {
+      "name": "check_store_stock",
+      "description": "Check whether a product is in stock on shelves at a local physical retail store by ZIP code.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "zipCode": {
+            "type": "string"
+          },
+          "radiusMiles": {
+            "type": "number"
+          }
+        },
+        "required": ["productId", "zipCode"]
+      }
+    },
+    {
+      "name": "add_to_cart",
+      "description": "Add a product variant to the active shopping cart for checkout.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "number"
+          },
+          "size": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          }
+        },
+        "required": ["productId", "quantity"]
+      }
+    },
+    {
+      "name": "add_to_wishlist",
+      "description": "Add a product to a customer's named wishlist.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "listName": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "apply_promo_code",
+      "description": "Apply a promotional coupon or discount code to the current shopping cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": ["code"]
+      }
+    },
+    {
+      "name": "apply_gift_card",
+      "description": "Redeem a prepaid gift card number and PIN toward the current shopping cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardNumber": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          }
+        },
+        "required": ["cardNumber"]
+      }
+    },
+    {
+      "name": "track_shipment",
+      "description": "Track live carrier status and transit updates for a shipped or pending order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId"]
+      }
+    },
+    {
+      "name": "initiate_return",
+      "description": "Start a return and refund request for an item from a delivered order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          },
+          "productId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId", "productId", "reason"]
+      }
+    }
+  ]
+}

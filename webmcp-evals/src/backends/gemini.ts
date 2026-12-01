@@ -102,9 +102,29 @@ export class GeminiBackend implements Backend {
       .filter((t): t is string => Boolean(t))
       .join("");
 
+    const meta = response.usageMetadata;
+    const usage =
+      meta &&
+      (typeof meta.promptTokenCount === "number" ||
+        typeof meta.candidatesTokenCount === "number" ||
+        typeof meta.totalTokenCount === "number")
+        ? {
+            ...(typeof meta.promptTokenCount === "number"
+              ? { inputTokens: meta.promptTokenCount }
+              : {}),
+            ...(typeof meta.candidatesTokenCount === "number"
+              ? { outputTokens: meta.candidatesTokenCount }
+              : {}),
+            ...(typeof meta.totalTokenCount === "number"
+              ? { totalTokens: meta.totalTokenCount }
+              : {}),
+          }
+        : undefined;
+
     return {
       toolCalls,
       text: textParts || undefined,
+      ...(usage ? { usage } : {}),
     };
   }
 }

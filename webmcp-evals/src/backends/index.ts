@@ -8,6 +8,7 @@ import {
   Eval,
   TestResult,
   TestResults,
+  TokenUsage,
   TrajectoryStep,
 } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
@@ -32,6 +33,7 @@ export type LocalEvalResult = {
   toolCalls: ToolCall[];
   text?: string;
   steps?: TrajectoryStep[];
+  usage?: TokenUsage;
 };
 
 export type BrowserEvalResult = {
