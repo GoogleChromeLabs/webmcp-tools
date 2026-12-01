@@ -130,6 +130,7 @@ npx webmcp-evals browser -u https://example.com/demo -e examples/pizza-maker/eva
 | `-u, --url <url>`                  | Yes      | —        | Target web page URL                                                                                      |
 | `-e, --evals <path>`               | Yes      | —        | Path to evals test suite JSON file                                                                       |
 | `--extension <id-or-name-or-path>` | No       | —        | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
+| `--codemode`                       | No       | `false`  | Run the built-in agent in code mode via `@swissspidy/webmcp-codemode` (`webmcp_execute` + `webmcp_api`)  |
 | `--timeout <milliseconds>`         | No       | `30000`  | Timeout for page navigation, extension panel readiness, and setup tool calls                             |
 | `-v, --verbose`                    | No       | `false`  | Print live page and turn logs                                                                            |
 | `--open`                           | No       | `false`  | Opens the HTML report in browser upon completion                                                         |
@@ -203,6 +204,7 @@ npx webmcp-evals simulate \
 | `--user-model <model>`             | No       | `--model`      | Model used by cases that define `userScenario`                                                           |
 | `--judge-model <model>`            | No       | Analyzer model | Model used for cases that define prose success criteria                                                  |
 | `--extension <id-or-name-or-path>` | No       | —              | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
+| `--codemode`                       | No       | `false`        | Run the built-in agent in code mode via `@swissspidy/webmcp-codemode` (`webmcp_execute` + `webmcp_api`)  |
 | `--max-duration <milliseconds>`    | No       | `300000`       | Wall-clock budget for the conversation when a case omits `maxDurationMs` (including extension turns)     |
 | `--timeout <milliseconds>`         | No       | `30000`        | Timeout per navigation, extension panel readiness, setup tool call, or judge request                     |
 | `--open`                           | No       | `false`        | Automatically open the HTML report in the browser                                                        |

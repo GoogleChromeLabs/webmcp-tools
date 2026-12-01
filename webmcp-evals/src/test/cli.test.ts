@@ -49,6 +49,16 @@ describe("CLI backend option scope", () => {
     }
   });
 
+  it("offers --codemode on browser and simulate commands only", () => {
+    assert.doesNotMatch(help("--help"), /--codemode/);
+    assert.doesNotMatch(help("local", "--help"), /--codemode/);
+    assert.doesNotMatch(help("smoke", "--help"), /--codemode/);
+
+    for (const subcommand of ["browser", "simulate"]) {
+      assert.match(help(subcommand, "--help"), /--codemode/);
+    }
+  });
+
   it("rejects invalid --confirm-policy values", () => {
     const result = spawnSync(
       process.execPath,
