@@ -6,7 +6,8 @@
     "start": "ng serve",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",
-    "test": "ng test"
+    "test": "ng test",
+    "lint": "oxlint"
   },
   "private": true,
   "packageManager": "npm@11.9.0",
@@ -24,7 +25,9 @@
     "@angular/build": "^22.2.5",
     "@angular/cli": "^22.2.5",
     "@angular/compiler-cli": "^22.2.3",
+    "@swissspidy/eslint-plugin-webmcp": "^0.5.0",
     "jsdom": "^31.0.1",
+    "oxlint": "^1.90.0",
     "prettier": "^3.9.9",
     "typescript": "~6.0.3",
     "vitest": "^5.0.5"

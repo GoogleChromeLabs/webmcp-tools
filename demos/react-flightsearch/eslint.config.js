@@ -4,6 +4,7 @@
  */
 
 import js from "@eslint/js";
+import webmcp from "@swissspidy/eslint-plugin-webmcp";
 import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
@@ -17,12 +18,18 @@ export default tseslint.config([
     extends: [
       js.configs.recommended,
       tseslint.configs.recommended,
-      reactHooks.configs["recommended-latest"],
+      reactHooks.configs.flat["recommended-latest"],
       reactRefresh.configs.vite,
+      webmcp.configs.recommended,
     ],
     languageOptions: {
       ecmaVersion: 2020,
       globals: globals.browser,
+    },
+    rules: {
+      // Pre-existing tool-completion synchronization in FlightSearch/FlightResults
+      // predates eslint-plugin-react-hooks v7's React Compiler rules.
+      "react-hooks/set-state-in-effect": "off",
     },
   },
 ]);

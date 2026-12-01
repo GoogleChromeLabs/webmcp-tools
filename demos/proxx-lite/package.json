@@ -7,14 +7,17 @@
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
     "test": "node scripts/smoke-test.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lint": "oxlint"
   },
   "dependencies": {
     "@vueuse/core": "^15.0.0",
     "vue": "^3.5.0"
   },
   "devDependencies": {
+    "@swissspidy/eslint-plugin-webmcp": "^0.5.0",
     "@vitejs/plugin-vue": "^6.0.11",
+    "oxlint": "^1.90.0",
     "typescript": "~6.0.3",
     "vite": "^8.3.8",
     "vue-tsc": "^3.3.14",
