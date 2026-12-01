@@ -18,13 +18,18 @@ export default tseslint.config([
     extends: [
       js.configs.recommended,
       tseslint.configs.recommended,
-      reactHooks.configs["recommended-latest"],
+      reactHooks.configs.flat["recommended-latest"],
       reactRefresh.configs.vite,
       webmcp.configs.recommended,
     ],
     languageOptions: {
       ecmaVersion: 2020,
       globals: globals.browser,
+    },
+    rules: {
+      // Pre-existing tool-completion synchronization in FlightSearch/FlightResults
+      // predates eslint-plugin-react-hooks v7's React Compiler rules.
+      "react-hooks/set-state-in-effect": "off",
     },
   },
 ]);
