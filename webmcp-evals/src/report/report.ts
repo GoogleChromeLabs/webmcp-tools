@@ -16,6 +16,7 @@ import {
 import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/contract.js";
 import { matchesArgument } from "../matcher.js";
 import { sortObjectKeys } from "../utils.js";
+import { formatTokenUsage } from "../utils/tokenUsage.js";
 
 export function escapeHtml(str: string | null | undefined): string {
   if (str === null || str === undefined) return "";
@@ -148,6 +149,15 @@ function renderCaseMetricsSummary(testResults: TestResults): string {
     summary.totalDurationMs === null
       ? "unavailable"
       : `${summary.totalDurationMs} ms across ${summary.casesWithDuration}/${summary.caseCount} case(s)`;
+  const llmStepsItem =
+    summary.totalLlmSteps !== undefined && summary.casesWithLlmSteps !== undefined
+      ? `\n            <li>LLM steps: ${summary.totalLlmSteps} across ${summary.casesWithLlmSteps}/${summary.caseCount} case(s)</li>`
+      : "";
+  const tokenLabel = formatTokenUsage(summary.tokenUsage);
+  const tokenItem =
+    tokenLabel && summary.casesWithTokenUsage !== undefined
+      ? `\n            <li>tokens: ${escapeHtml(tokenLabel)} across ${summary.casesWithTokenUsage}/${summary.caseCount} case(s)</li>`
+      : "";
   return `
         <div class="mt-6 border-t border-slate-100 pt-4">
           <h3 class="text-sm font-semibold text-slate-700 mb-2">Case / tool metrics</h3>
@@ -160,7 +170,7 @@ function renderCaseMetricsSummary(testResults: TestResults): string {
           <ul class="text-xs text-slate-600 space-y-1 list-disc list-inside font-mono">
             <li>cases with metrics: ${summary.caseCount}</li>
             <li>case duration total: ${escapeHtml(durationLabel)}</li>
-            <li>tool attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})</li>
+            <li>tool attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})</li>${llmStepsItem}${tokenItem}
           </ul>
         </div>`;
 }
@@ -422,6 +432,15 @@ function renderRunMetrics(metrics?: CaseRunMetrics): string {
   if (!metrics) return "";
   const duration =
     typeof metrics.durationMs === "number" ? `${metrics.durationMs} ms` : "unavailable";
+  const extras: string[] = [];
+  if (typeof metrics.llmSteps === "number") {
+    extras.push(`LLM steps: ${metrics.llmSteps}`);
+  }
+  const tokenLabel = formatTokenUsage(metrics.tokenUsage);
+  if (tokenLabel) {
+    extras.push(`tokens: ${tokenLabel}`);
+  }
+  const extraSuffix = extras.length > 0 ? ` · ${extras.join(" · ")}` : "";
   const attemptRows =
     metrics.toolAttempts.length === 0
       ? `<li class="text-slate-500">no tool attempts recorded</li>`
@@ -435,7 +454,7 @@ function renderRunMetrics(metrics?: CaseRunMetrics): string {
   return `
     <div class="bg-white rounded-lg border border-slate-200 p-3 text-xs text-slate-700 space-y-2">
       <h4 class="font-semibold text-slate-600 uppercase tracking-wider text-[10px]">Case metrics</h4>
-      <p class="font-mono">duration: ${escapeHtml(duration)} · attempts ${metrics.attempted} (completed ${metrics.completed}, errors ${metrics.errors})</p>
+      <p class="font-mono">duration: ${escapeHtml(duration)} · attempts ${metrics.attempted} (completed ${metrics.completed}, errors ${metrics.errors})${escapeHtml(extraSuffix)}</p>
       <ul class="list-disc list-inside font-mono space-y-0.5">${attemptRows}</ul>
     </div>`;
 }

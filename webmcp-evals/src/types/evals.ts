@@ -111,10 +111,21 @@ export type AttemptedToolCallMetric = {
   error?: string;
 };
 
+/** Aggregated LLM token counts for one case or summary. Missing counts stay absent. */
+export type LlmTokenUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+};
+
 /** Per case/run metrics. Independent of trajectory-step `passCount`. */
 export type CaseRunMetrics = {
   /** Case wall-clock ms (not the sum of parallel tool durations). */
   durationMs?: number;
+  /** Number of LLM generation steps executed for this case; omitted when unavailable. */
+  llmSteps?: number;
+  /** Aggregated LLM token usage across steps; omitted when unavailable. */
+  tokenUsage?: LlmTokenUsage;
   toolAttempts: AttemptedToolCallMetric[];
   attempted: number;
   completed: number;
@@ -149,6 +160,14 @@ export type CaseMetricsSummary = {
   casesWithDuration: number;
   /** Sum of known case durations only; null when no case reported duration. */
   totalDurationMs: number | null;
+  /** Number of cases that reported `llmSteps`; omitted when none did. */
+  casesWithLlmSteps?: number;
+  /** Sum of known LLM steps across cases; omitted when none reported `llmSteps`. */
+  totalLlmSteps?: number;
+  /** Number of cases that reported token usage; omitted when none did. */
+  casesWithTokenUsage?: number;
+  /** Summed token usage across cases that reported usage; omitted when none did. */
+  tokenUsage?: LlmTokenUsage;
   attempted: number;
   completed: number;
   errors: number;

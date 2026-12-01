@@ -9,11 +9,13 @@
  */
 
 import { SimulationConfig } from "../types/config.js";
+import type { LlmTokenUsage } from "../types/evals.js";
 import { SimulationVerdict } from "../types/simulations.js";
 import { ConversationTurn } from "../simulate/conversation.js";
 import { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
 import { ANALYZER_MODEL_DEFAULT } from "../analyzer/index.js";
 import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/contract.js";
+import { formatTokenUsage, normalizeTokenUsage, sumTokenUsages } from "../utils/tokenUsage.js";
 import {
   escapeHtml,
   getCompactTimestamp,
@@ -28,6 +30,47 @@ const OUTCOME_BADGES = {
   fail: "bg-rose-100 text-rose-800 border-rose-200",
   error: "bg-amber-100 text-amber-800 border-amber-200",
 } as const;
+
+export type SimulationLlmMetricsSummary = {
+  runCount: number;
+  runsWithLlmSteps?: number;
+  totalLlmSteps?: number;
+  runsWithTokenUsage?: number;
+  tokenUsage?: LlmTokenUsage;
+};
+
+/** Rolls up agent LLM steps and token usage across simulation runs without coercing absent values. */
+export function summarizeSimulationLlmMetrics(
+  results: readonly SimulationResult[],
+): SimulationLlmMetricsSummary | undefined {
+  let runsWithLlmSteps = 0;
+  let totalLlmSteps = 0;
+  let runsWithTokenUsage = 0;
+  const tokenUsages: LlmTokenUsage[] = [];
+
+  for (const result of results) {
+    const llmSteps = result.conversation?.agentLlmSteps;
+    if (typeof llmSteps === "number" && Number.isFinite(llmSteps) && llmSteps >= 0) {
+      runsWithLlmSteps += 1;
+      totalLlmSteps += llmSteps;
+    }
+    const normalized = normalizeTokenUsage(result.conversation?.agentTokenUsage);
+    if (normalized) {
+      runsWithTokenUsage += 1;
+      tokenUsages.push(normalized);
+    }
+  }
+
+  const summedTokens = sumTokenUsages(tokenUsages);
+  if (runsWithLlmSteps === 0 && !summedTokens) return undefined;
+  return {
+    runCount: results.length,
+    ...(runsWithLlmSteps > 0 ? { runsWithLlmSteps, totalLlmSteps } : {}),
+    ...(runsWithTokenUsage > 0 && summedTokens
+      ? { runsWithTokenUsage, tokenUsage: summedTokens }
+      : {}),
+  };
+}
 
 type SimulationGroup = {
   name: string;
@@ -47,6 +90,31 @@ function groupBySimulation(results: SimulationResult[]): SimulationGroup[] {
     if (result.outcome === "fail") group.failCount++;
   }
   return [...groups.values()];
+}
+
+function renderSimulationLlmMetricsSummary(results: SimulationResults): string {
+  const summary = summarizeSimulationLlmMetrics(results.results);
+  if (!summary) return "";
+  const items: string[] = [];
+  if (summary.totalLlmSteps !== undefined && summary.runsWithLlmSteps !== undefined) {
+    items.push(
+      `<li>LLM steps: ${summary.totalLlmSteps} across ${summary.runsWithLlmSteps}/${summary.runCount} run(s)</li>`,
+    );
+  }
+  const tokenLabel = formatTokenUsage(summary.tokenUsage);
+  if (tokenLabel && summary.runsWithTokenUsage !== undefined) {
+    items.push(
+      `<li>tokens: ${escapeHtml(tokenLabel)} across ${summary.runsWithTokenUsage}/${summary.runCount} run(s)</li>`,
+    );
+  }
+  if (items.length === 0) return "";
+  return `
+        <div class="mt-6 border-t border-slate-100 pt-4">
+          <h3 class="text-sm font-semibold text-slate-700 mb-2">Agent LLM metrics</h3>
+          <ul class="text-xs text-slate-600 space-y-1 list-disc list-inside font-mono">
+            ${items.join("\n            ")}
+          </ul>
+        </div>`;
 }
 
 function renderSummary(results: SimulationResults): string {
@@ -79,7 +147,8 @@ function renderSummary(results: SimulationResults): string {
                 <span class="text-sm text-blue-600 font-medium">Pass Rate</span>
                 <span class="text-2xl font-bold text-blue-700">${passRate}%</span>
             </div>
-        </div>`;
+        </div>
+        ${renderSimulationLlmMetricsSummary(results)}`;
 }
 
 function renderConfiguration(
@@ -253,6 +322,8 @@ function renderRun(result: SimulationResult, totalRuns: number): string {
   const badge = OUTCOME_BADGES[result.outcome];
   const turnsUsed = result.verdict?.turnsUsed ?? result.conversation?.turnsUsed;
   const endedBy = result.verdict?.endedBy ?? result.conversation?.endedBy;
+  const llmSteps = result.conversation?.agentLlmSteps;
+  const tokenLabel = formatTokenUsage(result.conversation?.agentTokenUsage);
   const directMessage = result.simulation.userMessage;
 
   return `
@@ -269,6 +340,16 @@ function renderRun(result: SimulationResult, totalRuns: number): string {
             ${
               turnsUsed !== undefined
                 ? `<span class="text-xs text-slate-500">${turnsUsed} turn${turnsUsed === 1 ? "" : "s"}</span>`
+                : ""
+            }
+            ${
+              llmSteps !== undefined
+                ? `<span class="text-xs text-slate-500">${llmSteps} LLM step${llmSteps === 1 ? "" : "s"}</span>`
+                : ""
+            }
+            ${
+              tokenLabel
+                ? `<span class="text-xs text-slate-500 font-mono">tokens: ${escapeHtml(tokenLabel)}</span>`
                 : ""
             }
             ${

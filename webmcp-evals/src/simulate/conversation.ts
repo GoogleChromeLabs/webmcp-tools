@@ -4,10 +4,11 @@
  */
 
 import { LanguageModel, ModelMessage } from "ai";
-import { TrajectoryStep } from "../types/evals.js";
+import { LlmTokenUsage, TrajectoryStep } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
 import { SimulationEndReason } from "../types/simulations.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
+import { sumTokenUsages } from "../utils/tokenUsage.js";
 import { AgentTurnProgress, AgentTurnRequest, AgentTurnResult, runAgentTurn } from "./agentTurn.js";
 import {
   simulateUserTurn,
@@ -25,6 +26,10 @@ export type ConversationTurn = {
   agentText: string;
   steps: TrajectoryStep[];
   toolCalls: ToolCall[];
+  /** Number of agent LLM generation steps in this turn; omitted when not observable. */
+  llmSteps?: number;
+  /** Aggregated agent LLM token usage for this turn; omitted when unavailable. */
+  tokenUsage?: LlmTokenUsage;
 };
 
 type ConversationRequestBase = {
@@ -57,6 +62,10 @@ export type ConversationResult = {
   closingMessage?: string;
   turnsUsed: number;
   durationMs: number;
+  /** Total agent LLM generation steps across turns that reported them; omitted when unavailable. */
+  agentLlmSteps?: number;
+  /** Summed agent LLM token usage across turns; omitted when unavailable. */
+  agentTokenUsage?: LlmTokenUsage;
   endedBy: SimulationEndReason;
   /** Set only when `endedBy` is `error`. */
   error?: unknown;
@@ -204,6 +213,10 @@ export async function runConversation(
             agentText: agentProgress.text,
             steps: agentProgress.steps,
             toolCalls: agentProgress.toolCalls,
+            ...(typeof agentProgress.llmSteps === "number"
+              ? { llmSteps: agentProgress.llmSteps }
+              : {}),
+            ...(agentProgress.tokenUsage ? { tokenUsage: agentProgress.tokenUsage } : {}),
           });
         }
         throw thrown;
@@ -215,6 +228,8 @@ export async function runConversation(
         agentText: agentResult.text,
         steps: agentResult.steps,
         toolCalls: agentResult.toolCalls,
+        ...(typeof agentResult.llmSteps === "number" ? { llmSteps: agentResult.llmSteps } : {}),
+        ...(agentResult.tokenUsage ? { tokenUsage: agentResult.tokenUsage } : {}),
       });
 
       if (agentResult.error) {
@@ -249,11 +264,23 @@ export async function runConversation(
     }
   }
 
+  let agentLlmStepsSum = 0;
+  let hasAgentLlmSteps = false;
+  for (const turn of turns) {
+    if (typeof turn.llmSteps === "number" && Number.isFinite(turn.llmSteps) && turn.llmSteps >= 0) {
+      agentLlmStepsSum += turn.llmSteps;
+      hasAgentLlmSteps = true;
+    }
+  }
+  const agentTokenUsage = sumTokenUsages(turns.map((turn) => turn.tokenUsage));
+
   return {
     turns,
     ...(closingMessage ? { closingMessage } : {}),
     turnsUsed: turns.length,
     durationMs: Date.now() - startedAt,
+    ...(hasAgentLlmSteps ? { agentLlmSteps: agentLlmStepsSum } : {}),
+    ...(agentTokenUsage ? { agentTokenUsage } : {}),
     endedBy,
     ...(error !== undefined ? { error } : {}),
   };

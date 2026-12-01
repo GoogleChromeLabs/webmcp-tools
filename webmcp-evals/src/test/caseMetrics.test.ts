@@ -11,6 +11,12 @@ import {
   summarizeCaseMetrics,
 } from "../evaluator/browserEvaluator.js";
 import { renderReport } from "../report/report.js";
+import {
+  extractTokenUsage,
+  formatTokenUsage,
+  normalizeTokenUsage,
+  sumTokenUsages,
+} from "../utils/tokenUsage.js";
 import type { AttemptedToolCallMetric, Eval, TestResult } from "../types/evals.js";
 import type { Config } from "../types/config.js";
 
@@ -202,5 +208,95 @@ describe("case metrics", () => {
     ]);
     assert.strictEqual(summary!.totalDurationMs, null);
     assert.strictEqual(summary!.casesWithDuration, 0);
+  });
+
+  it("normalizes, sums, extracts, and formats token usage without coercing missing values", () => {
+    assert.strictEqual(normalizeTokenUsage(undefined), undefined);
+    assert.strictEqual(
+      normalizeTokenUsage({ inputTokens: -1, outputTokens: Number.NaN }),
+      undefined,
+    );
+    assert.deepStrictEqual(normalizeTokenUsage({ inputTokens: 40, outputTokens: 10 }), {
+      inputTokens: 40,
+      outputTokens: 10,
+      totalTokens: 50,
+    });
+    assert.deepStrictEqual(sumTokenUsages([{ inputTokens: 10 }, { totalTokens: 25 }, undefined]), {
+      inputTokens: 10,
+      totalTokens: 25,
+    });
+    assert.deepStrictEqual(extractTokenUsage(undefined, [{ inputTokens: 30, outputTokens: 15 }]), {
+      inputTokens: 30,
+      outputTokens: 15,
+      totalTokens: 45,
+    });
+    assert.strictEqual(formatTokenUsage({ totalTokens: 90 }), "90");
+    assert.strictEqual(
+      formatTokenUsage({ inputTokens: 70, outputTokens: 20, totalTokens: 90 }),
+      "90 (in 70 / out 20)",
+    );
+    assert.strictEqual(formatTokenUsage({ inputTokens: 70 }), "in 70");
+    assert.strictEqual(formatTokenUsage(undefined), undefined);
+  });
+
+  it("tracks and summarizes optional LLM steps and token usage across cases without coercing missing values", () => {
+    const m1 = buildCaseRunMetrics([attempt({ invocationId: "inv-1" })], 120, {
+      llmSteps: 2,
+      tokenUsage: { inputTokens: 100, outputTokens: 40, totalTokens: 140 },
+    });
+    const m2 = buildCaseRunMetrics([attempt({ invocationId: "inv-2" })], 80, {
+      llmSteps: 1,
+      tokenUsage: { inputTokens: 60, outputTokens: 20 },
+    });
+    const m3 = buildCaseRunMetrics([attempt({ invocationId: "inv-3" })], 50);
+
+    assert.strictEqual(m1.llmSteps, 2);
+    assert.deepStrictEqual(m1.tokenUsage, { inputTokens: 100, outputTokens: 40, totalTokens: 140 });
+    assert.deepStrictEqual(m2.tokenUsage, { inputTokens: 60, outputTokens: 20, totalTokens: 80 });
+    assert.strictEqual(m3.llmSteps, undefined);
+    assert.strictEqual(m3.tokenUsage, undefined);
+
+    const makeRow = (
+      name: string,
+      metrics: ReturnType<typeof buildCaseRunMetrics>,
+    ): TestResult => ({
+      test: {
+        name,
+        messages: [{ role: "user", type: "message", content: name }],
+        expectedCall: null,
+      },
+      response: null,
+      outcome: "pass",
+      runIndex: 1,
+      stepIndex: 1,
+      metrics,
+    });
+
+    const rows = [makeRow("c1", m1), makeRow("c2", m2), makeRow("c3", m3)];
+    const summary = summarizeCaseMetrics(rows);
+    assert.deepStrictEqual(summary, {
+      caseCount: 3,
+      casesWithDuration: 3,
+      totalDurationMs: 250,
+      casesWithLlmSteps: 2,
+      totalLlmSteps: 3,
+      casesWithTokenUsage: 2,
+      tokenUsage: { inputTokens: 160, outputTokens: 60, totalTokens: 220 },
+      attempted: 3,
+      completed: 3,
+      errors: 0,
+    });
+
+    const html = renderReport(mockConfig, {
+      results: rows,
+      testCount: 3,
+      passCount: 3,
+      failCount: 0,
+      errorCount: 0,
+      caseMetricsSummary: summary,
+    });
+    assert.match(html, /LLM steps: 3 across 2\/3 case\(s\)/);
+    assert.match(html, /tokens: 220 \(in 160 \/ out 60\) across 2\/3 case\(s\)/);
+    assert.match(html, /LLM steps: 2 · tokens: 140 \(in 100 \/ out 40\)/);
   });
 });

@@ -6,6 +6,7 @@
 import {
   BrowserConsoleError,
   Eval,
+  LlmTokenUsage,
   TestResult,
   TestResults,
   TrajectoryStep,
@@ -38,6 +39,7 @@ export type BrowserEvalResult = {
   toolCalls: ToolCall[];
   text?: string;
   steps?: TrajectoryStep[];
+  tokenUsage?: LlmTokenUsage;
   browserConsoleErrors?: BrowserConsoleError[];
   error?: any;
 };

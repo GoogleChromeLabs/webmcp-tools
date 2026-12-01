@@ -278,4 +278,87 @@ describe("runConversation", () => {
     assert.ok(result.durationMs >= 0);
     assert.strictEqual(result.endedBy, "user");
   });
+
+  it("sums agentLlmSteps and agentTokenUsage across turns and preserves partial timeout metrics", async () => {
+    const user = scriptedUser([
+      { message: "Find a jacket.", done: false },
+      { message: "Add it to cart.", done: false },
+      { message: "Thanks.", done: true },
+    ]);
+    let turnNumber = 0;
+    const agent = async (): Promise<AgentTurnResult> => {
+      turnNumber++;
+      return turnNumber === 1
+        ? {
+            text: "Found one.",
+            steps: [{ text: "Found one." }],
+            toolCalls: [],
+            responseMessages: [{ role: "assistant", content: "Found one." }],
+            llmSteps: 2,
+            tokenUsage: { inputTokens: 100, outputTokens: 30, totalTokens: 130 },
+          }
+        : {
+            text: "Added.",
+            steps: [{ text: "Added." }],
+            toolCalls: [],
+            responseMessages: [{ role: "assistant", content: "Added." }],
+            llmSteps: 1,
+            tokenUsage: { inputTokens: 140, outputTokens: 20, totalTokens: 160 },
+          };
+    };
+
+    const result = await runConversation(request(), deps(user.fn, agent));
+    assert.strictEqual(result.agentLlmSteps, 3);
+    assert.deepStrictEqual(result.agentTokenUsage, {
+      inputTokens: 240,
+      outputTokens: 50,
+      totalTokens: 290,
+    });
+    assert.strictEqual(result.turns[0].llmSteps, 2);
+    assert.deepStrictEqual(result.turns[1].tokenUsage, {
+      inputTokens: 140,
+      outputTokens: 20,
+      totalTokens: 160,
+    });
+
+    const timeoutUser = scriptedUser([{ message: "Do something slow.", done: false }]);
+    const slowAgent = async (turnRequest: AgentTurnRequest): Promise<AgentTurnResult> => {
+      turnRequest.onProgress?.({
+        text: "Step 1 done",
+        steps: [{ text: "Step 1 done" }],
+        toolCalls: [],
+        llmSteps: 1,
+        tokenUsage: { inputTokens: 70, outputTokens: 12, totalTokens: 82 },
+      });
+      return await new Promise(() => {});
+    };
+
+    const timedOut = await runConversation(
+      request({ maxDurationMs: 60 }),
+      deps(timeoutUser.fn, slowAgent),
+    );
+    assert.strictEqual(timedOut.endedBy, "timeout");
+    assert.strictEqual(timedOut.agentLlmSteps, 1);
+    assert.deepStrictEqual(timedOut.agentTokenUsage, {
+      inputTokens: 70,
+      outputTokens: 12,
+      totalTokens: 82,
+    });
+  });
+
+  it("omits agentLlmSteps and agentTokenUsage when turns do not report them (e.g. extension runs)", async () => {
+    const user = scriptedUser([
+      { message: "Remove the hat.", done: false },
+      { message: "Done.", done: true },
+    ]);
+    const extensionLikeAgent = agentReplying("Removed.", {
+      steps: [{ toolCalls: [{ toolName: "removeFromCart" }] }, { text: "Removed." }],
+    });
+
+    const result = await runConversation(request(), deps(user.fn, extensionLikeAgent.fn));
+    assert.strictEqual(result.agentLlmSteps, undefined);
+    assert.strictEqual(result.agentTokenUsage, undefined);
+    assert.strictEqual(result.turns[0].llmSteps, undefined);
+    assert.strictEqual(result.turns[0].tokenUsage, undefined);
+  });
 });

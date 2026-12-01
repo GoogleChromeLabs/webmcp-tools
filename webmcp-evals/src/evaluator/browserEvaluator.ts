@@ -11,11 +11,13 @@ import {
   CaseMetricsSummary,
   CaseRunMetrics,
   Eval,
+  LlmTokenUsage,
   TestResult,
   TestResults,
 } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
 import { countExpectedCalls, evaluateExecutionTrajectory } from "../utils.js";
+import { normalizeTokenUsage, sumTokenUsages } from "../utils/tokenUsage.js";
 
 import { Backend, RunEvent } from "../backends/index.js";
 import {
@@ -27,10 +29,16 @@ import {
 } from "./browser.js";
 import { logger } from "../utils/logger.js";
 
-/** Build case metrics from registry attempts + optional case wall-clock. */
+export type CaseLlmMetrics = {
+  llmSteps?: number;
+  tokenUsage?: LlmTokenUsage;
+};
+
+/** Build case metrics from registry attempts + optional case wall-clock and LLM usage. */
 export function buildCaseRunMetrics(
   toolAttempts: readonly AttemptedToolCallMetric[],
   durationMs?: number,
+  llm?: CaseLlmMetrics,
 ): CaseRunMetrics {
   let completed = 0;
   let errors = 0;
@@ -38,8 +46,15 @@ export function buildCaseRunMetrics(
     if (attempt.outcome === "completed") completed += 1;
     else errors += 1;
   }
+  const llmSteps =
+    typeof llm?.llmSteps === "number" && Number.isFinite(llm.llmSteps) && llm.llmSteps >= 0
+      ? llm.llmSteps
+      : undefined;
+  const tokenUsage = normalizeTokenUsage(llm?.tokenUsage);
   return {
     ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(llmSteps !== undefined ? { llmSteps } : {}),
+    ...(tokenUsage ? { tokenUsage } : {}),
     toolAttempts: toolAttempts.map((a) => ({ ...a })),
     attempted: toolAttempts.length,
     completed,
@@ -62,6 +77,10 @@ export function summarizeCaseMetrics(results: TestResult[]): CaseMetricsSummary 
   let caseCount = 0;
   let casesWithDuration = 0;
   let totalDurationMs = 0;
+  let casesWithLlmSteps = 0;
+  let totalLlmSteps = 0;
+  let casesWithTokenUsage = 0;
+  const tokenUsages: LlmTokenUsage[] = [];
   let attempted = 0;
   let completed = 0;
   let errors = 0;
@@ -78,13 +97,29 @@ export function summarizeCaseMetrics(results: TestResult[]): CaseMetricsSummary 
       casesWithDuration += 1;
       totalDurationMs += result.metrics.durationMs;
     }
+    if (typeof result.metrics.llmSteps === "number") {
+      casesWithLlmSteps += 1;
+      totalLlmSteps += result.metrics.llmSteps;
+    }
+    if (result.metrics.tokenUsage) {
+      const normalized = normalizeTokenUsage(result.metrics.tokenUsage);
+      if (normalized) {
+        casesWithTokenUsage += 1;
+        tokenUsages.push(normalized);
+      }
+    }
   }
 
   if (caseCount === 0) return undefined;
+  const summedTokens = sumTokenUsages(tokenUsages);
   return {
     caseCount,
     casesWithDuration,
     totalDurationMs: casesWithDuration > 0 ? totalDurationMs : null,
+    ...(casesWithLlmSteps > 0 ? { casesWithLlmSteps, totalLlmSteps } : {}),
+    ...(casesWithTokenUsage > 0 && summedTokens
+      ? { casesWithTokenUsage, tokenUsage: summedTokens }
+      : {}),
     attempted,
     completed,
     errors,
@@ -173,6 +208,7 @@ async function runSingleBrowserTest(
   let page: BrowserPage | null = null;
   let registry: BrowserToolRegistry | undefined;
   let browserConsoleErrors: BrowserConsoleError[] = [];
+  let llmMetrics: CaseLlmMetrics | undefined;
   const caseStartedAt = performance.now();
   try {
     if (config.verbose) {
@@ -194,6 +230,10 @@ async function runSingleBrowserTest(
 
     const evalResult = await backend.executeInBrowserEval(test, registry);
     browserConsoleErrors = evalResult.browserConsoleErrors || [];
+    llmMetrics = {
+      ...(evalResult.steps ? { llmSteps: evalResult.steps.length } : {}),
+      ...(evalResult.tokenUsage ? { tokenUsage: evalResult.tokenUsage } : {}),
+    };
 
     if (evalResult.error) {
       throw evalResult.error;
@@ -202,6 +242,7 @@ async function runSingleBrowserTest(
     const metrics = buildCaseRunMetrics(
       registry.getToolAttemptMetrics(),
       Math.round(performance.now() - caseStartedAt),
+      llmMetrics,
     );
 
     return buildTestResults(
@@ -219,6 +260,7 @@ async function runSingleBrowserTest(
     const metrics = buildCaseRunMetrics(
       registry?.getToolAttemptMetrics() ?? [],
       Math.round(performance.now() - caseStartedAt),
+      llmMetrics,
     );
     return [
       {

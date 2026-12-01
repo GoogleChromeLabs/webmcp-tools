@@ -32,10 +32,14 @@ import {
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
 import { loadSimulations } from "../simulate/loadSimulations.js";
 import { renderReport, renderWebmcpReport } from "../report/report.js";
-import { renderSimulationReport } from "../report/simulationReport.js";
+import {
+  renderSimulationReport,
+  summarizeSimulationLlmMetrics,
+} from "../report/simulationReport.js";
 import { createBackend, type RunEvent } from "../backends/index.js";
 import { analyzeEvalReport, ANALYZER_MODEL_DEFAULT, formatShortTitle } from "../analyzer/index.js";
 import { DEFAULT_CONFIRM_POLICY } from "../extension/index.js";
+import { formatTokenUsage } from "../utils/tokenUsage.js";
 
 export interface CommandOptions {
   model: string;
@@ -485,6 +489,27 @@ function printSimulationSummary(results: SimulationResults, url: string): void {
       (results.errorCount > 0 ? chalk.yellow(` — ${results.errorCount} ended with errors`) : "") +
       "\n",
   );
+
+  const llmSummary = summarizeSimulationLlmMetrics(results.results);
+  if (llmSummary) {
+    const parts: string[] = [];
+    if (llmSummary.totalLlmSteps !== undefined && llmSummary.runsWithLlmSteps !== undefined) {
+      parts.push(
+        `LLM steps: ${llmSummary.totalLlmSteps} (${llmSummary.runsWithLlmSteps}/${llmSummary.runCount} runs)`,
+      );
+    }
+    const tokenLabel = formatTokenUsage(llmSummary.tokenUsage);
+    if (tokenLabel && llmSummary.runsWithTokenUsage !== undefined) {
+      parts.push(
+        `tokens: ${tokenLabel} (${llmSummary.runsWithTokenUsage}/${llmSummary.runCount} runs)`,
+      );
+    }
+    if (parts.length > 0) {
+      console.log(chalk.bold("Agent LLM metrics"));
+      console.log(chalk.dim(`  ${parts.join(" · ")}`));
+      console.log("");
+    }
+  }
 }
 
 export async function runSimulateCommand(
@@ -673,10 +698,23 @@ function printConsoleSummary(finalResults: any): void {
       summary.totalDurationMs === null
         ? "unavailable"
         : `${summary.totalDurationMs} ms (${summary.casesWithDuration}/${summary.caseCount} cases)`;
+    const extras: string[] = [];
+    if (summary.totalLlmSteps !== undefined && summary.casesWithLlmSteps !== undefined) {
+      extras.push(
+        `LLM steps: ${summary.totalLlmSteps} (${summary.casesWithLlmSteps}/${summary.caseCount} cases)`,
+      );
+    }
+    const tokenLabel = formatTokenUsage(summary.tokenUsage);
+    if (tokenLabel && summary.casesWithTokenUsage !== undefined) {
+      extras.push(
+        `tokens: ${tokenLabel} (${summary.casesWithTokenUsage}/${summary.caseCount} cases)`,
+      );
+    }
+    const extraSuffix = extras.length > 0 ? ` · ${extras.join(" · ")}` : "";
     console.log(chalk.bold("Case / tool metrics") + " (not step pass counts)");
     console.log(
       chalk.dim(
-        `  cases: ${summary.caseCount} · duration: ${duration} · attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})`,
+        `  cases: ${summary.caseCount} · duration: ${duration} · attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})${extraSuffix}`,
       ),
     );
     console.log("");

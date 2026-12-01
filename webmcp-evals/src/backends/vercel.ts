@@ -14,6 +14,7 @@ import { mapJsonSchemaToVercelTools, mapMessages } from "../evaluator/mappers.js
 import { getModel } from "../evaluator/models.js";
 import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
 import { ConsoleLogger } from "../utils/logger.js";
+import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
 
 // Default upper bound on the local agent loop's step count. Large enough for
@@ -125,6 +126,7 @@ export class VercelBackend implements Backend {
   async executeInBrowserEval(test: Eval, registry: ToolRegistry): Promise<BrowserEvalResult> {
     const availableToolsPerStep: Array<Array<Tool>> = [];
     const stepsHistory: TrajectoryStep[] = [];
+    const stepUsages: RawTokenUsage[] = [];
     const getBrowserConsoleErrors = () =>
       registry instanceof BrowserToolRegistry ? registry.getBrowserConsoleErrors() : undefined;
 
@@ -181,8 +183,11 @@ export class VercelBackend implements Backend {
         },
         onStepFinish: (event) => {
           this.logger.debug(
-            `[DEBUG] Step ${event.stepNumber || ""} finished (${event.finishReason}). Total Tokens: ${event.usage.totalTokens}`,
+            `[DEBUG] Step ${event.stepNumber || ""} finished (${event.finishReason}). Total Tokens: ${event.usage?.totalTokens}`,
           );
+          if (event.usage) {
+            stepUsages.push(event.usage);
+          }
           stepsHistory.push({
             text: event.text,
             reasoningText: event.reasoningText,
@@ -248,17 +253,27 @@ export class VercelBackend implements Backend {
         availableTools: availableToolsPerStep[idx] || [],
       }));
 
+      const tokenUsage = extractTokenUsage(
+        (resultPayload as any).totalUsage ?? (resultPayload as any).usage,
+        stepUsages.length > 0
+          ? stepUsages
+          : (resultPayload.steps ?? []).map((step: any) => step.usage),
+      );
+
       return {
         toolCalls: executedCalls,
         text: resultPayload.text,
         steps,
+        ...(tokenUsage ? { tokenUsage } : {}),
         browserConsoleErrors: getBrowserConsoleErrors(),
       };
     } catch (e: any) {
       this.logger.warn("Error running test in browser:", e);
+      const tokenUsage = extractTokenUsage(undefined, stepUsages);
       return {
         toolCalls: [],
         steps: buildErrorTrajectory(),
+        ...(tokenUsage ? { tokenUsage } : {}),
         browserConsoleErrors: getBrowserConsoleErrors(),
         error: e,
       };

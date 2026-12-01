@@ -425,5 +425,64 @@ describe("VercelBackend", () => {
         undefined,
       ]);
     });
+
+    it("records tokenUsage from totalUsage and preserves partial step usage on error", async (t) => {
+      const dummyRegistry: ToolRegistry = {
+        getCurrentTools: () => [],
+        executeTool: async () => ({}),
+      };
+      const evalCase: Eval = {
+        name: "Usage tracking",
+        messages: [{ role: "user", type: "message", content: "Hi" }],
+        expectedCall: [],
+      };
+      const backend = new VercelBackend({
+        model: "gemini-3-flash-preview",
+        url: "http://localhost:3000",
+      } as any);
+
+      t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+        this.settings.onStepFinish({
+          stepNumber: 1,
+          finishReason: "tool-calls",
+          text: "",
+          toolCalls: [],
+          toolResults: [],
+          usage: { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
+        });
+        return {
+          steps: [{ text: "Done", toolCalls: [], toolResults: [] }],
+          text: "Done",
+          totalUsage: { inputTokens: 220, outputTokens: 60, totalTokens: 280 },
+        };
+      });
+
+      const okResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      assert.deepStrictEqual(okResult.tokenUsage, {
+        inputTokens: 220,
+        outputTokens: 60,
+        totalTokens: 280,
+      });
+
+      t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+        this.settings.onStepFinish({
+          stepNumber: 1,
+          finishReason: "tool-calls",
+          text: "Partial",
+          toolCalls: [],
+          toolResults: [],
+          usage: { inputTokens: 90, outputTokens: 15 },
+        });
+        throw new Error("provider failure");
+      });
+
+      const errResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      assert.ok(errResult.error instanceof Error);
+      assert.deepStrictEqual(errResult.tokenUsage, {
+        inputTokens: 90,
+        outputTokens: 15,
+        totalTokens: 105,
+      });
+    });
   });
 });

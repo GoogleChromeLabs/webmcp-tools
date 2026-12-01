@@ -361,4 +361,33 @@ describe("renderSimulationReport", () => {
     assert.ok(!html.includes("<script>alert(1)</script>"));
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   });
+
+  it("renders per-run and aggregate agent LLM steps and token usage when present, and omits them when absent", () => {
+    const withoutMetrics = renderSimulationReport(config, resultsOf([result()]));
+    assert.ok(!withoutMetrics.includes("Agent LLM metrics"));
+    assert.ok(!withoutMetrics.includes("LLM step"));
+
+    const r1 = result({
+      runIndex: 1,
+      conversation: {
+        ...result().conversation!,
+        agentLlmSteps: 3,
+        agentTokenUsage: { inputTokens: 300, outputTokens: 80, totalTokens: 380 },
+      },
+    });
+    const r2 = result({
+      runIndex: 2,
+      conversation: {
+        ...result().conversation!,
+        agentLlmSteps: 1,
+      },
+    });
+    const withMetrics = renderSimulationReport(config, resultsOf([r1, r2]));
+    assert.match(withMetrics, /3 LLM steps/);
+    assert.match(withMetrics, /1 LLM step</);
+    assert.match(withMetrics, /tokens: 380 \(in 300 \/ out 80\)/);
+    assert.match(withMetrics, /Agent LLM metrics/);
+    assert.match(withMetrics, /LLM steps: 4 across 2\/2 run\(s\)/);
+    assert.match(withMetrics, /tokens: 380 \(in 300 \/ out 80\) across 1\/2 run\(s\)/);
+  });
 });
