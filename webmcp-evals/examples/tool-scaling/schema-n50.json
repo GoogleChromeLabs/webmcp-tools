@@ -1,0 +1,783 @@
+{
+  "tools": [
+    {
+      "name": "search_products",
+      "description": "Search the retail product catalog by keyword, optional category, and maximum price.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Product search keywords."
+          },
+          "category": {
+            "type": "string"
+          },
+          "maxPrice": {
+            "type": "number"
+          }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "filter_catalog",
+      "description": "Filter catalog items by structured attributes such as brand, color, size, and price range.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "brand": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "size": {
+            "type": "string"
+          },
+          "minPrice": {
+            "type": "number"
+          },
+          "maxPrice": {
+            "type": "number"
+          }
+        },
+        "required": ["category"]
+      }
+    },
+    {
+      "name": "query_inventory",
+      "description": "Query live inventory counts across fulfillment centers for a given product SKU.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sku": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          }
+        },
+        "required": ["sku"]
+      }
+    },
+    {
+      "name": "check_store_stock",
+      "description": "Check whether a product is in stock on shelves at a local physical retail store by ZIP code.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "zipCode": {
+            "type": "string"
+          },
+          "radiusMiles": {
+            "type": "number"
+          }
+        },
+        "required": ["productId", "zipCode"]
+      }
+    },
+    {
+      "name": "add_to_cart",
+      "description": "Add a product variant to the active shopping cart for checkout.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "number"
+          },
+          "size": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          }
+        },
+        "required": ["productId", "quantity"]
+      }
+    },
+    {
+      "name": "add_to_wishlist",
+      "description": "Add a product to a customer's named wishlist.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "listName": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "apply_promo_code",
+      "description": "Apply a promotional coupon or discount code to the current shopping cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": ["code"]
+      }
+    },
+    {
+      "name": "apply_gift_card",
+      "description": "Redeem a prepaid gift card number and PIN toward the current shopping cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardNumber": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          }
+        },
+        "required": ["cardNumber"]
+      }
+    },
+    {
+      "name": "track_shipment",
+      "description": "Track live carrier status and transit updates for a shipped or pending order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId"]
+      }
+    },
+    {
+      "name": "initiate_return",
+      "description": "Start a return and refund request for an item from a delivered order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          },
+          "productId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId", "productId", "reason"]
+      }
+    },
+    {
+      "name": "browse_category",
+      "description": "Browse paginated products within a specific storefront department or category.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "sortBy": {
+            "type": "string",
+            "enum": ["popular", "newest", "price_asc", "price_desc"]
+          },
+          "page": {
+            "type": "number"
+          }
+        },
+        "required": ["category"]
+      }
+    },
+    {
+      "name": "lookup_sku",
+      "description": "Look up exact product metadata, title, and list price by SKU or barcode.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sku": {
+            "type": "string"
+          }
+        },
+        "required": ["sku"]
+      }
+    },
+    {
+      "name": "find_deals",
+      "description": "Find active discounts, markdowns, and limited-time promotions by category.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "minDiscountPct": {
+            "type": "number"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "search_bundles",
+      "description": "Search curated multi-item product bundles and kits matching a keyword.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "maxPrice": {
+            "type": "number"
+          }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "get_product_details",
+      "description": "Retrieve full product overview, pricing, and availability summary for a product ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "get_product_specs",
+      "description": "Retrieve technical specifications, dimensions, and materials for a product ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "compare_products",
+      "description": "Compare features and specifications side-by-side for two or more product IDs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["productIds"]
+      }
+    },
+    {
+      "name": "price_match_item",
+      "description": "Submit a competitor price match request for a product.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "competitorPrice": {
+            "type": "number"
+          },
+          "competitorName": {
+            "type": "string"
+          }
+        },
+        "required": ["productId", "competitorPrice"]
+      }
+    },
+    {
+      "name": "check_warehouse_stock",
+      "description": "Check regional warehouse reserve stock and restock ETA for a product ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "warehouseId": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "save_for_later",
+      "description": "Move an existing cart item to the saved-for-later shelf.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "update_cart_quantity",
+      "description": "Update the quantity of an item already in the shopping cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "number"
+          }
+        },
+        "required": ["productId", "quantity"]
+      }
+    },
+    {
+      "name": "remove_from_cart",
+      "description": "Remove a product from the active shopping cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "estimate_shipping",
+      "description": "Estimate shipping cost and delivery dates for the current cart to a ZIP code.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zipCode": {
+            "type": "string"
+          },
+          "shippingMethod": {
+            "type": "string",
+            "enum": ["standard", "expedited", "overnight"]
+          }
+        },
+        "required": ["zipCode"]
+      }
+    },
+    {
+      "name": "request_exchange",
+      "description": "Request a size or color exchange for an item in a delivered order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          },
+          "productId": {
+            "type": "string"
+          },
+          "newSize": {
+            "type": "string"
+          },
+          "newColor": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId", "productId"]
+      }
+    },
+    {
+      "name": "get_order_history",
+      "description": "Retrieve recent orders placed by the signed-in customer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "find_similar_items",
+      "description": "Find visually or functionally similar products to a given product ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "get_trending_items",
+      "description": "Get currently trending products in a category.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "search_clearance",
+      "description": "Search final-sale and clearance inventory by keyword and max price.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "maxPrice": {
+            "type": "number"
+          }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "get_product_reviews",
+      "description": "Fetch verified customer reviews and ratings for a product ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "minRating": {
+            "type": "number"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "compare_prices",
+      "description": "Compare historical and current bundle pricing for a product ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "check_warranty_info",
+      "description": "Retrieve manufacturer and extended warranty coverage for a product ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          }
+        },
+        "required": ["productId"]
+      }
+    },
+    {
+      "name": "check_pickup_availability",
+      "description": "Check same-day curbside pickup appointment slots for a product at a store ZIP code.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "zipCode": {
+            "type": "string"
+          }
+        },
+        "required": ["productId", "zipCode"]
+      }
+    },
+    {
+      "name": "check_delivery_slots",
+      "description": "Check scheduled home delivery time windows for a ZIP code.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zipCode": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          }
+        },
+        "required": ["zipCode"]
+      }
+    },
+    {
+      "name": "quick_reorder",
+      "description": "Re-add all items from a previous order ID into the current cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId"]
+      }
+    },
+    {
+      "name": "clear_cart",
+      "description": "Remove all items from the active shopping cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "get_cart_summary",
+      "description": "Get current cart items, subtotal, discounts, and estimated total.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "calculate_tax",
+      "description": "Calculate estimated sales tax for the current cart based on ZIP code.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zipCode": {
+            "type": "string"
+          }
+        },
+        "required": ["zipCode"]
+      }
+    },
+    {
+      "name": "estimate_monthly_payment",
+      "description": "Calculate installment financing options for a given amount.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "months": {
+            "type": "number"
+          }
+        },
+        "required": ["amount"]
+      }
+    },
+    {
+      "name": "remove_promo_code",
+      "description": "Remove an applied promotional code from the cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": ["code"]
+      }
+    },
+    {
+      "name": "check_gift_card_balance",
+      "description": "Check the remaining balance on a gift card.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardNumber": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          }
+        },
+        "required": ["cardNumber"]
+      }
+    },
+    {
+      "name": "get_order_details",
+      "description": "Get line-item details and payment breakdown for an order ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId"]
+      }
+    },
+    {
+      "name": "cancel_order",
+      "description": "Cancel an order that has not yet shipped.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId"]
+      }
+    },
+    {
+      "name": "update_shipping_address",
+      "description": "Update the delivery address on a pending order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          },
+          "zipCode": {
+            "type": "string"
+          },
+          "street": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId", "street", "zipCode"]
+      }
+    },
+    {
+      "name": "get_loyalty_points",
+      "description": "Check current rewards and loyalty points balance.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "redeem_loyalty_points",
+      "description": "Apply loyalty points toward the active cart.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "points": {
+            "type": "number"
+          }
+        },
+        "required": ["points"]
+      }
+    },
+    {
+      "name": "subscribe_restock_alert",
+      "description": "Register an email alert when an out-of-stock product is restocked.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": ["productId", "email"]
+      }
+    },
+    {
+      "name": "find_nearby_stores",
+      "description": "List physical retail store locations near a ZIP code.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zipCode": {
+            "type": "string"
+          },
+          "radiusMiles": {
+            "type": "number"
+          }
+        },
+        "required": ["zipCode"]
+      }
+    },
+    {
+      "name": "lookup_store_hours",
+      "description": "Get opening hours and holiday schedule for a store ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "storeId": {
+            "type": "string"
+          }
+        },
+        "required": ["storeId"]
+      }
+    },
+    {
+      "name": "submit_order_dispute",
+      "description": "File a billing or damaged-item dispute for a specific order ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string"
+          },
+          "issueType": {
+            "type": "string"
+          },
+          "details": {
+            "type": "string"
+          }
+        },
+        "required": ["orderId", "issueType"]
+      }
+    },
+    {
+      "name": "get_return_status",
+      "description": "Check the processing and refund status of an existing return.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "returnId": {
+            "type": "string"
+          }
+        },
+        "required": ["returnId"]
+      }
+    }
+  ]
+}

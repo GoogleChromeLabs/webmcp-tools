@@ -111,10 +111,17 @@ export type AttemptedToolCallMetric = {
   error?: string;
 };
 
+export type TokenUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+};
+
 /** Per case/run metrics. Independent of trajectory-step `passCount`. */
 export type CaseRunMetrics = {
   /** Case wall-clock ms (not the sum of parallel tool durations). */
   durationMs?: number;
+  usage?: TokenUsage;
   toolAttempts: AttemptedToolCallMetric[];
   attempted: number;
   completed: number;
@@ -125,6 +132,8 @@ export type TestResult = {
   test: Eval;
   response: ToolCall | null;
   outcome: "pass" | "fail" | "error";
+  /** Whether the parent eval expected tool calls (`selection`) or no tool call (`abstention`). */
+  caseKind?: "selection" | "abstention";
   /** Why the case could not be evaluated, when `outcome` is `error`. */
   error?: string;
   /** Earlier `functioncall` steps replayed on the live page (`--extension` only). */
@@ -152,6 +161,10 @@ export type CaseMetricsSummary = {
   attempted: number;
   completed: number;
   errors: number;
+  casesWithUsage?: number;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
+  totalTokens?: number;
 };
 
 export type TestResults = {

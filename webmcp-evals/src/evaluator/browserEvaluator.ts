@@ -65,6 +65,10 @@ export function summarizeCaseMetrics(results: TestResult[]): CaseMetricsSummary 
   let attempted = 0;
   let completed = 0;
   let errors = 0;
+  let casesWithUsage = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalTokens = 0;
 
   for (const result of results) {
     if (!result.metrics) continue;
@@ -78,6 +82,18 @@ export function summarizeCaseMetrics(results: TestResult[]): CaseMetricsSummary 
       casesWithDuration += 1;
       totalDurationMs += result.metrics.durationMs;
     }
+    const u = result.metrics.usage;
+    if (
+      u &&
+      (typeof u.inputTokens === "number" ||
+        typeof u.outputTokens === "number" ||
+        typeof u.totalTokens === "number")
+    ) {
+      casesWithUsage += 1;
+      totalInputTokens += u.inputTokens ?? 0;
+      totalOutputTokens += u.outputTokens ?? 0;
+      totalTokens += u.totalTokens ?? (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
+    }
   }
 
   if (caseCount === 0) return undefined;
@@ -88,6 +104,76 @@ export function summarizeCaseMetrics(results: TestResult[]): CaseMetricsSummary 
     attempted,
     completed,
     errors,
+    ...(casesWithUsage > 0
+      ? { casesWithUsage, totalInputTokens, totalOutputTokens, totalTokens }
+      : {}),
+  };
+}
+
+export type SelectionAbstentionSummary = {
+  selection: { pass: number; total: number; errors: number; extraCalls: number; ratePct: string };
+  abstention: { pass: number; total: number; errors: number; ratePct: string };
+};
+
+/**
+ * Separate positive tool-selection steps (`expectedCall` non-empty) from
+ * no-tool abstention steps (`expectedCall` null or empty) and track unexpected
+ * extra calls on positive cases separately so neither masks the other.
+ *
+ * Extra-call steps carry `expectedCall: null` (nothing was expected at that
+ * step), so they can only be told apart from abstention failures by the parent
+ * case's `caseKind`. Every producer of `TestResult` must therefore set
+ * `caseKind`; the `expectedCall` fallback below only covers legacy rows and
+ * cannot detect extra calls.
+ */
+export function summarizeSelectionVsAbstention(results: TestResult[]): SelectionAbstentionSummary {
+  let selPass = 0;
+  let selTotal = 0;
+  let selErrors = 0;
+  let extraCalls = 0;
+  let absPass = 0;
+  let absTotal = 0;
+  let absErrors = 0;
+
+  for (const r of results) {
+    const isAbstention = r.caseKind
+      ? r.caseKind === "abstention"
+      : !r.test.expectedCall || r.test.expectedCall.length === 0;
+    if (isAbstention) {
+      if (r.outcome === "error") {
+        absErrors += 1;
+      } else {
+        absTotal += 1;
+        if (r.outcome === "pass") absPass += 1;
+      }
+    } else {
+      const isExtraCall =
+        r.outcome === "fail" && (!r.test.expectedCall || r.test.expectedCall.length === 0);
+      if (isExtraCall) {
+        extraCalls += 1;
+      } else if (r.outcome === "error") {
+        selErrors += 1;
+      } else {
+        selTotal += 1;
+        if (r.outcome === "pass") selPass += 1;
+      }
+    }
+  }
+
+  return {
+    selection: {
+      pass: selPass,
+      total: selTotal,
+      errors: selErrors,
+      extraCalls,
+      ratePct: selTotal > 0 ? ((selPass / selTotal) * 100).toFixed(1) : "0.0",
+    },
+    abstention: {
+      pass: absPass,
+      total: absTotal,
+      errors: absErrors,
+      ratePct: absTotal > 0 ? ((absPass / absTotal) * 100).toFixed(1) : "0.0",
+    },
   };
 }
 
@@ -225,6 +311,7 @@ async function runSingleBrowserTest(
         test,
         response: null as any,
         outcome: "error",
+        caseKind: caseKindOf(test),
         runIndex,
         stepIndex: 1,
         metrics,
@@ -251,6 +338,11 @@ async function setupBrowserPage(
   return page;
 }
 
+/** Whether the parent eval expects tool calls (`selection`) or none (`abstention`). */
+export function caseKindOf(test: Eval): "selection" | "abstention" {
+  return test.expectedCall && test.expectedCall.length > 0 ? "selection" : "abstention";
+}
+
 export function buildTestResults(
   test: Eval,
   executedCalls: ToolCall[],
@@ -261,6 +353,7 @@ export function buildTestResults(
   metrics?: CaseRunMetrics,
 ): TestResult[] {
   const testResults: TestResult[] = [];
+  const caseKind = caseKindOf(test);
   const trajectories = test.expectedCall
     ? evaluateExecutionTrajectory(test.expectedCall, executedCalls)
     : evaluateExecutionTrajectory([], executedCalls);
@@ -271,6 +364,7 @@ export function buildTestResults(
       test,
       response,
       outcome: "pass",
+      caseKind,
       trajectory,
       ...(browserConsoleErrors.length > 0 ? { browserConsoleErrors } : {}),
       ...(metrics ? { metrics } : {}),
@@ -296,6 +390,7 @@ export function buildTestResults(
         },
         response,
         outcome: traj.outcome,
+        caseKind,
         trajectory,
         ...(currentStepIndex === 1 && browserConsoleErrors.length > 0
           ? { browserConsoleErrors }

@@ -119,7 +119,26 @@ export class VercelBackend implements Backend {
       toolResults: step.toolResults,
     }));
 
-    return { toolCalls, text: aiResult.text, steps };
+    const rawUsage = (aiResult as any).totalUsage ?? (aiResult as any).usage;
+    const usage =
+      rawUsage &&
+      (typeof rawUsage.inputTokens === "number" ||
+        typeof rawUsage.outputTokens === "number" ||
+        typeof rawUsage.totalTokens === "number")
+        ? {
+            ...(typeof rawUsage.inputTokens === "number"
+              ? { inputTokens: rawUsage.inputTokens }
+              : {}),
+            ...(typeof rawUsage.outputTokens === "number"
+              ? { outputTokens: rawUsage.outputTokens }
+              : {}),
+            ...(typeof rawUsage.totalTokens === "number"
+              ? { totalTokens: rawUsage.totalTokens }
+              : {}),
+          }
+        : undefined;
+
+    return { toolCalls, text: aiResult.text, steps, ...(usage ? { usage } : {}) };
   }
 
   async executeInBrowserEval(test: Eval, registry: ToolRegistry): Promise<BrowserEvalResult> {

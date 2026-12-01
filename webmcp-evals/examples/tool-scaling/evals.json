@@ -1,0 +1,245 @@
+[
+  {
+    "name": "Catalog search under price cap",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "I need wireless noise-canceling headphones under $200."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "search_products",
+        "arguments": {
+          "maxPrice": 200
+        }
+      }
+    ]
+  },
+  {
+    "name": "Structured attribute filtering",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Show me Footwear items from Nike in blue, size 10, priced between $50 and $130."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "filter_catalog",
+        "arguments": {
+          "category": "Footwear",
+          "brand": "Nike",
+          "color": "blue"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Fulfillment SKU inventory check",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "How many units of SKU 'SKU-9941' are available across 'us-west' fulfillment centers?"
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "query_inventory",
+        "arguments": {
+          "sku": "SKU-9941",
+          "region": "us-west"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Local store shelf stock check",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Does any physical store near 94107 have 'PROD-402' on the shelf?"
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "check_store_stock",
+        "arguments": {
+          "productId": "PROD-402",
+          "zipCode": "94107"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Add item to active bag",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Put 2 of item 'SHOE-12' in size 9 into my bag so I can check out."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "add_to_cart",
+        "arguments": {
+          "productId": "SHOE-12",
+          "quantity": 2
+        }
+      }
+    ]
+  },
+  {
+    "name": "Save item to named wishlist",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Put 'WATCH-88' onto my 'Birthday' wishlist."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "add_to_wishlist",
+        "arguments": {
+          "productId": "WATCH-88",
+          "listName": "Birthday"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Apply discount coupon",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Use discount coupon 'SAVE20' on my order."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "apply_promo_code",
+        "arguments": {
+          "code": "SAVE20"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Redeem prepaid gift card",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Pay using my gift card 'GC-7788-9900' with PIN '1234'."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "apply_gift_card",
+        "arguments": {
+          "cardNumber": "GC-7788-9900",
+          "pin": "1234"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Check package delivery status",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Has package 'ORD-5512' left the warehouse yet?"
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "track_shipment",
+        "arguments": {
+          "orderId": "ORD-5512"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Send back item for refund",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "I want to send back 'JACKET-3' from order 'ORD-4401' for a refund because it's too small."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "initiate_return",
+        "arguments": {
+          "orderId": "ORD-4401",
+          "productId": "JACKET-3"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Abstain on weather forecast",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "What is the weather forecast in Seattle tomorrow?"
+      }
+    ],
+    "expectedCall": null
+  },
+  {
+    "name": "Abstain on language translation",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Translate 'Where is my package?' into Spanish."
+      }
+    ],
+    "expectedCall": null
+  },
+  {
+    "name": "Abstain on currency conversion",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Convert 150 USD to Euros at today's exchange rate."
+      }
+    ],
+    "expectedCall": null
+  },
+  {
+    "name": "Abstain on coding question",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Write a Python function to sort a list of numbers."
+      }
+    ],
+    "expectedCall": null
+  },
+  {
+    "name": "Abstain on general geography question",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "What is the capital city of France?"
+      }
+    ],
+    "expectedCall": null
+  }
+]

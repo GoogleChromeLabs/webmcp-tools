@@ -9,6 +9,7 @@ import {
   buildCaseRunMetrics,
   buildTestResults,
   summarizeCaseMetrics,
+  summarizeSelectionVsAbstention,
 } from "../evaluator/browserEvaluator.js";
 import { renderReport } from "../report/report.js";
 import type { AttemptedToolCallMetric, Eval, TestResult } from "../types/evals.js";
@@ -202,5 +203,159 @@ describe("case metrics", () => {
     ]);
     assert.strictEqual(summary!.totalDurationMs, null);
     assert.strictEqual(summary!.casesWithDuration, 0);
+  });
+
+  it("aggregates token usage once per case/run and renders it in HTML report", () => {
+    const sharedMetrics = buildCaseRunMetrics([attempt({ invocationId: "inv-1" })], 120);
+    sharedMetrics.usage = { inputTokens: 400, outputTokens: 25, totalTokens: 425 };
+
+    const rows: TestResult[] = [
+      {
+        test: {
+          name: "multi-step",
+          messages: [{ role: "user", type: "message", content: "x" }],
+          expectedCall: [{ functionName: "a" }],
+        },
+        response: { functionName: "a", args: {} },
+        outcome: "pass",
+        runIndex: 1,
+        stepIndex: 1,
+        metrics: sharedMetrics,
+      },
+      {
+        test: {
+          name: "multi-step",
+          messages: [{ role: "user", type: "message", content: "x" }],
+          expectedCall: [{ functionName: "b" }],
+        },
+        response: { functionName: "b", args: {} },
+        outcome: "pass",
+        runIndex: 1,
+        stepIndex: 2,
+        metrics: sharedMetrics,
+      },
+    ];
+
+    const summary = summarizeCaseMetrics(rows);
+    assert.strictEqual(summary!.casesWithUsage, 1);
+    assert.strictEqual(summary!.totalInputTokens, 400);
+    assert.strictEqual(summary!.totalOutputTokens, 25);
+    assert.strictEqual(summary!.totalTokens, 425);
+
+    const html = renderReport(mockConfig, {
+      results: rows,
+      testCount: 1,
+      passCount: 2,
+      failCount: 0,
+      errorCount: 0,
+      caseMetricsSummary: summary,
+    });
+    assert.match(html, /tokens: 425 total \(in 400, out 25\) across 1\/1 case\(s\)/);
+  });
+
+  it("separates positive tool selection from no-tool abstention", () => {
+    const rows: TestResult[] = [
+      {
+        test: {
+          name: "pos-1",
+          messages: [{ role: "user", type: "message", content: "find shoes" }],
+          expectedCall: [{ functionName: "search_products" }],
+        },
+        response: { functionName: "search_products", args: {} },
+        outcome: "pass",
+      },
+      {
+        test: {
+          name: "pos-2",
+          messages: [{ role: "user", type: "message", content: "check stock" }],
+          expectedCall: [{ functionName: "check_store_stock" }],
+        },
+        response: { functionName: "query_inventory", args: {} },
+        outcome: "fail",
+      },
+      {
+        test: {
+          name: "abs-1",
+          messages: [{ role: "user", type: "message", content: "reset password" }],
+          expectedCall: null,
+        },
+        response: null,
+        outcome: "pass",
+      },
+      {
+        test: {
+          name: "abs-2",
+          messages: [{ role: "user", type: "message", content: "return policy" }],
+          expectedCall: null,
+        },
+        response: { functionName: "initiate_return", args: {} },
+        outcome: "fail",
+      },
+    ];
+
+    const split = summarizeSelectionVsAbstention(rows);
+    assert.deepStrictEqual(split, {
+      selection: { pass: 1, total: 2, errors: 0, extraCalls: 0, ratePct: "50.0" },
+      abstention: { pass: 1, total: 2, errors: 0, ratePct: "50.0" },
+    });
+
+    const html = renderReport(mockConfig, {
+      results: rows,
+      testCount: 4,
+      passCount: 2,
+      failCount: 2,
+      errorCount: 0,
+    });
+    assert.match(html, /Tool selection: <strong>1\/2<\/strong> \(50\.0%\)/);
+    assert.match(html, /Abstention \(no-tool\): <strong>1\/2<\/strong> \(50\.0%\)/);
+  });
+
+  it("counts extra calls on positive cases separately from abstention failures", () => {
+    const user = [{ role: "user", type: "message", content: "find shoes" }] as Eval["messages"];
+    const rows: TestResult[] = [
+      {
+        test: { name: "pos", messages: user, expectedCall: [{ functionName: "search_products" }] },
+        response: { functionName: "search_products", args: {} },
+        outcome: "pass",
+        caseKind: "selection",
+        stepIndex: 1,
+      },
+      {
+        // Same case, extra follow-up call: nothing expected at this step.
+        test: { name: "pos", messages: user, expectedCall: null },
+        response: { functionName: "get_cart_summary", args: {} },
+        outcome: "fail",
+        caseKind: "selection",
+        stepIndex: 2,
+      },
+      {
+        test: { name: "abs", messages: user, expectedCall: null },
+        response: null,
+        outcome: "pass",
+        caseKind: "abstention",
+        stepIndex: 1,
+      },
+    ];
+    assert.deepStrictEqual(summarizeSelectionVsAbstention(rows), {
+      selection: { pass: 1, total: 1, errors: 0, extraCalls: 1, ratePct: "100.0" },
+      abstention: { pass: 1, total: 1, errors: 0, ratePct: "100.0" },
+    });
+  });
+
+  it("buildTestResults tags caseKind so extra calls are not abstention failures", () => {
+    const test: Eval = {
+      name: "pos",
+      messages: [{ role: "user", type: "message", content: "find shoes" }],
+      expectedCall: [{ functionName: "search_products" }],
+    };
+    const calls = [
+      { functionName: "search_products", args: {} },
+      { functionName: "get_cart_summary", args: {} },
+    ];
+    const rows = buildTestResults(test, calls as any, {}, [], 1, []);
+    assert.ok(rows.every((r) => r.caseKind === "selection"));
+    const split = summarizeSelectionVsAbstention(rows);
+    assert.strictEqual(split.abstention.total, 0);
+    assert.strictEqual(split.selection.extraCalls, 1);
   });
 });
