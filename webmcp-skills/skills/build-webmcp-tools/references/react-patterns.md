@@ -89,17 +89,20 @@ const { supported, registered, error } = useWebMCP<Args, Result>({
 
 ### Pattern A: Co-locating Tools with State Owners
 
-Place the hook in the component that owns or receives the state the tool modifies. When the component unmounts, the tool unregisters automatically:
+Place the hook in the component that owns the results. It unregisters on unmount. Render the request ID on the list to distinguish searches with the same row count. Check for the commit on a timer so a background tab can complete without an animation frame.
 
 ```tsx
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useWebMCP } from "use-webmcp-tool";
 
-export function FlightSearch() {
-  const [flights, setFlights] = useState([]);
-  const [isLoading, setIsLoading] = useState(false);
+type Flight = { id: string; airline: string };
 
-  const { supported, registered, error } = useWebMCP({
+export function FlightSearch() {
+  const [results, setResults] = useState<{ requestId: number; flights: Flight[] }>();
+  const latestRequest = useRef(0);
+  const resultsList = useRef<HTMLUListElement>(null);
+
+  const { supported, registered } = useWebMCP<{ destination: string; date: string }, string>({
     name: "search_flights",
     description:
       "Finds available flights to a destination. Use when the user wants to see flight options for a trip before choosing one.",
@@ -122,26 +125,35 @@ export function FlightSearch() {
       readOnlyHint: true,
     },
     async execute({ destination, date }, { signal }) {
-      setIsLoading(true);
-      try {
-        // The API resolves city names and relative dates ("next Friday") so the model never computes them
-        const response = await fetch(
-          `/api/flights?dest=${encodeURIComponent(destination)}&date=${encodeURIComponent(date)}`,
-          { signal },
-        );
-        if (!response.ok) {
-          throw new Error(`Flight search failed (${response.status}). Check airport code or date.`);
-        }
-        const data = await response.json();
-
-        // Update local state before returning result to the agent
-        // (Use flushSync(() => setFlights(data.results)) from 'react-dom' if synchronous DOM mutation is strictly required)
-        setFlights(data.results);
-
-        return `Found ${data.results.length} flights to ${destination} on ${date}.`;
-      } finally {
-        setIsLoading(false);
+      const requestId = ++latestRequest.current;
+      // The API resolves city names and relative dates ("next Friday") so the model never computes them
+      const response = await fetch(
+        `/api/flights?dest=${encodeURIComponent(destination)}&date=${encodeURIComponent(date)}`,
+        { signal },
+      );
+      if (!response.ok) {
+        throw new Error(`Flight search failed (${response.status}). Check airport code or date.`);
       }
+      const { results: flights } = await response.json();
+      if (requestId !== latestRequest.current) {
+        throw new Error("A newer flight search started. Check its results.");
+      }
+      setResults({ requestId, flights });
+
+      const deadline = performance.now() + 1000;
+      while (performance.now() < deadline) {
+        signal.throwIfAborted();
+        const list = resultsList.current;
+        if (
+          list?.dataset.requestId === String(requestId) &&
+          list.childElementCount === flights.length &&
+          list.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+        ) {
+          return `Found ${list.childElementCount} flights to ${destination} on ${date}.`;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error("Could not confirm these flight results on screen. Run the search again.");
     },
   });
 
@@ -150,7 +162,16 @@ export function FlightSearch() {
       {supported && (
         <span aria-live="polite">{registered ? "AI Tools Active" : "Connecting..."}</span>
       )}
-      {/* UI Elements */}
+      {results && (
+        <>
+          {results.flights.length === 0 && <p>No flights found.</p>}
+          <ul ref={resultsList} data-request-id={results.requestId} aria-label="Flight results">
+            {results.flights.map((flight) => (
+              <li key={flight.id}>{flight.airline}</li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }
@@ -390,7 +411,7 @@ export function ProjectBoardView() {
 
 ## 7. Deterministic Unit Testing (Vitest + React Testing Library)
 
-Test tool logic, argument validation, and state updates deterministically without invoking an LLM:
+Run this example in Vitest Browser Mode so the result list has browser layout.
 
 ```tsx
 import { render, screen } from "@testing-library/react";
@@ -400,18 +421,20 @@ import { FlightSearch } from "./FlightSearch";
 describe("FlightSearch WebMCP Integration", () => {
   beforeEach(() => {
     // Mock document.modelContext
-    document.modelContext = {
-      registerTool: vi.fn().mockResolvedValue(undefined),
-    } as any;
+    Object.defineProperty(document, "modelContext", {
+      configurable: true,
+      value: { registerTool: vi.fn().mockResolvedValue(undefined) },
+    });
   });
 
   afterEach(() => {
     delete (document as any).modelContext;
+    vi.restoreAllMocks();
   });
 
   it("registers tool on mount and executes successfully", async () => {
     // Mock successful API fetch response
-    vi.spyOn(global, "fetch").mockResolvedValueOnce({
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
       ok: true,
       json: async () => ({ results: [{ id: "1", airline: "SkyAir", price: 299 }] }),
     } as any);
@@ -429,11 +452,12 @@ describe("FlightSearch WebMCP Integration", () => {
     const result = await tool.execute({ destination: "JFK", date: "2026-10-15" }, { signal });
     expect(result).toHaveProperty("content");
     expect(result.isError).toBeFalsy();
+    expect(screen.getByRole("listitem").textContent).toBe("SkyAir");
   });
 
   it("reports actionable errors when execution fails", async () => {
     // Simulate failing fetch
-    vi.spyOn(global, "fetch").mockResolvedValueOnce({ ok: false, status: 404 } as any);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({ ok: false, status: 404 } as any);
 
     render(<FlightSearch />);
     const [tool] = (document.modelContext.registerTool as any).mock.calls[0];
