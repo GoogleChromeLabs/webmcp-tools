@@ -249,4 +249,62 @@ describe("runAgentTurn", () => {
     assert.strictEqual((result.error as Error).message, "budget expired");
     assert.strictEqual(getCurrentToolsCalls, 1, "Should not re-read tools after abort");
   });
+
+  it("reports llmSteps and tokenUsage on completion, progress snapshots, and errors", async (t) => {
+    const snapshots: Array<{ llmSteps?: number; tokenUsage?: unknown }> = [];
+    t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+      this.settings.onStepFinish({
+        text: "",
+        toolCalls: [],
+        toolResults: [],
+        usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+      });
+      this.settings.onStepFinish({
+        text: "Done.",
+        toolCalls: [],
+        toolResults: [],
+        usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150 },
+      });
+      return {
+        steps: [
+          { text: "", toolCalls: [], toolResults: [] },
+          { text: "Done.", toolCalls: [], toolResults: [] },
+        ],
+        text: "Done.",
+        usage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 },
+        response: { messages: [] },
+      };
+    });
+
+    const ok = await runAgentTurn(
+      turn({
+        onProgress: (progress: any) =>
+          snapshots.push({ llmSteps: progress.llmSteps, tokenUsage: progress.tokenUsage }),
+      }),
+    );
+    assert.strictEqual(ok.llmSteps, 2);
+    assert.deepStrictEqual(ok.tokenUsage, { inputTokens: 200, outputTokens: 50, totalTokens: 250 });
+    assert.deepStrictEqual(snapshots, [
+      { llmSteps: 1, tokenUsage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 } },
+      { llmSteps: 2, tokenUsage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 } },
+    ]);
+
+    t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+      this.settings.onStepFinish({
+        text: "Working",
+        toolCalls: [],
+        toolResults: [],
+        usage: { inputTokens: 50, outputTokens: 10 },
+      });
+      throw new Error("boom");
+    });
+
+    const failed = await runAgentTurn(turn());
+    assert.strictEqual(failed.llmSteps, 1);
+    assert.deepStrictEqual(failed.tokenUsage, {
+      inputTokens: 50,
+      outputTokens: 10,
+      totalTokens: 60,
+    });
+  });
 });

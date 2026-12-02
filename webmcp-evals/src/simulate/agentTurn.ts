@@ -20,17 +20,22 @@
  */
 
 import { LanguageModel, ModelMessage, stepCountIs, ToolLoopAgent } from "ai";
-import { BrowserConsoleError, TrajectoryStep } from "../types/evals.js";
+import { BrowserConsoleError, LlmTokenUsage, TrajectoryStep } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { BrowserToolRegistry } from "../evaluator/browser.js";
 import { mapJsonSchemaToVercelTools } from "../evaluator/mappers.js";
 import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
+import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
 
 export type AgentTurnProgress = {
   text: string;
   steps: TrajectoryStep[];
   toolCalls: ToolCall[];
+  /** Number of LLM generation steps completed so far; omitted when not observable (e.g. extension). */
+  llmSteps?: number;
+  /** Aggregated LLM token usage completed so far; omitted when unavailable. */
+  tokenUsage?: LlmTokenUsage;
 };
 
 export type AgentTurnRequest = {
@@ -57,6 +62,10 @@ export type AgentTurnResult = {
   toolCalls: ToolCall[];
   /** Append to `messages` to carry this turn into the next one. */
   responseMessages: ModelMessage[];
+  /** Number of LLM generation steps executed in this turn; omitted when not observable. */
+  llmSteps?: number;
+  /** Aggregated LLM token usage across steps in this turn; omitted when unavailable. */
+  tokenUsage?: LlmTokenUsage;
   browserConsoleErrors?: BrowserConsoleError[];
   /**
    * Set when the turn did not finish. `steps` still holds whatever the agent
@@ -93,6 +102,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
 
   const availableToolsPerStep: Tool[][] = [];
   const stepsHistory: TrajectoryStep[] = [];
+  const stepUsages: RawTokenUsage[] = [];
 
   const consoleErrors = () =>
     registry instanceof BrowserToolRegistry ? registry.getBrowserConsoleErrors() : undefined;
@@ -129,12 +139,16 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       // that will not stop costs real money as well as time.
       stopWhen: stepCountIs(maxSteps),
       onStepFinish: (event: any) => {
+        if (event.usage) {
+          stepUsages.push(event.usage);
+        }
         stepsHistory.push({
           text: event.text,
           reasoningText: event.reasoningText,
           toolCalls: event.toolCalls,
           toolResults: event.toolResults,
         });
+        const progressTokenUsage = extractTokenUsage(undefined, stepUsages);
         onProgress?.({
           text: stepsHistory
             .map((step) => step.text)
@@ -142,6 +156,8 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
             .join("\n"),
           steps: asTrajectory(stepsHistory),
           toolCalls: collectToolCalls(stepsHistory),
+          llmSteps: stepsHistory.length,
+          ...(progressTokenUsage ? { tokenUsage: progressTokenUsage } : {}),
         });
       },
       // WebMCP tools belong to the page, so the set changes as the agent
@@ -166,16 +182,23 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
 
     const rawSteps = generated.steps?.length ? generated.steps : stepsHistory;
     const browserConsoleErrors = consoleErrors();
+    const tokenUsage = extractTokenUsage(
+      generated.usage,
+      stepUsages.length > 0 ? stepUsages : (generated.steps ?? []).map((step) => step.usage),
+    );
 
     return {
       text: generated.text || "",
       steps: asTrajectory(rawSteps),
       toolCalls: collectToolCalls(rawSteps),
       responseMessages: generated.response?.messages ?? [],
+      llmSteps: rawSteps.length,
+      ...(tokenUsage ? { tokenUsage } : {}),
       ...(browserConsoleErrors?.length ? { browserConsoleErrors } : {}),
     };
   } catch (error) {
     const browserConsoleErrors = consoleErrors();
+    const tokenUsage = extractTokenUsage(undefined, stepUsages);
 
     return {
       text: stepsHistory
@@ -185,6 +208,8 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       steps: asTrajectory(stepsHistory),
       toolCalls: collectToolCalls(stepsHistory),
       responseMessages: [],
+      llmSteps: stepsHistory.length,
+      ...(tokenUsage ? { tokenUsage } : {}),
       ...(browserConsoleErrors?.length ? { browserConsoleErrors } : {}),
       error,
     };

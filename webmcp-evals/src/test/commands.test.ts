@@ -6,13 +6,19 @@
 import assert from "node:assert";
 import { describe, it, mock } from "node:test";
 import {
+  formatCaseMetricsReport,
   getProgressBar,
   generateConsoleSummaryTable,
   generateSimulationSummaryTable,
+  printConsoleSummary,
+  printSimulationSummary,
   resolveExtensionCliOptions,
   warnIgnoredExtensionFlags,
 } from "../commands/index.js";
+import { buildCaseRunMetrics, summarizeCaseMetrics } from "../evaluator/caseMetrics.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
+import { caseRunRows } from "../report/caseMetricsFormat.js";
+import type { CaseRunMetrics, TestResult } from "../types/evals.js";
 
 // Helper to remove chalk ansi codes so we can match plain strings
 function cleanAnsi(str: any): string {
@@ -195,6 +201,231 @@ describe("generateConsoleSummaryTable", () => {
       ["-", "No tool called"],
       ["-", "No tool called"],
     ]);
+  });
+});
+
+/** A case that carries its metrics on one result row, as `summarizeCaseMetrics` needs it. */
+function metricsRow(name: string, metrics: CaseRunMetrics, runIndex = 1): TestResult {
+  return {
+    test: { name, messages: [], expectedCall: null },
+    response: null,
+    outcome: "pass",
+    runIndex,
+    stepIndex: 1,
+    metrics,
+  };
+}
+
+const TOKENS = { inputTokens: 100, outputTokens: 40, totalTokens: 140 };
+
+/** What a run against a live page records: two cases, one failed call. */
+function pageRows(): TestResult[] {
+  return [
+    metricsRow(
+      "first case",
+      buildCaseRunMetrics({
+        durationMs: 120,
+        llm: { llmSteps: 2, tokenUsage: TOKENS },
+        toolAttempts: [
+          {
+            invocationId: "inv-1",
+            functionName: "search",
+            arguments: {},
+            outcome: "completed",
+            durationMs: 20,
+          },
+          {
+            invocationId: "inv-2",
+            functionName: "book",
+            arguments: {},
+            outcome: "error",
+            durationMs: 5,
+            error: `Tool execution error: boom\n${"x".repeat(300)}`,
+          },
+        ],
+      }),
+    ),
+    metricsRow(
+      "second case",
+      buildCaseRunMetrics({
+        durationMs: 130,
+        llm: { llmSteps: 1, tokenUsage: { inputTokens: 60, outputTokens: 20, totalTokens: 80 } },
+        toolAttempts: [
+          {
+            invocationId: "inv-1",
+            functionName: "search",
+            arguments: {},
+            outcome: "completed",
+            durationMs: 40,
+          },
+        ],
+      }),
+    ),
+  ];
+}
+
+/** What `local` records: tools are not executed on a live page, so only the call count is known. */
+function localRows(): TestResult[] {
+  return [
+    metricsRow(
+      "local case",
+      buildCaseRunMetrics({
+        durationMs: 80,
+        llm: { llmSteps: 2, tokenUsage: TOKENS },
+        toolCalls: 1,
+      }),
+    ),
+  ];
+}
+
+function reportOf(rows: TestResult[]): string {
+  const summary = summarizeCaseMetrics(rows);
+  assert.ok(summary);
+  return cleanAnsi(
+    formatCaseMetricsReport(
+      summary,
+      caseRunRows(rows, (row) => row.test.name ?? ""),
+    ),
+  );
+}
+
+describe("formatCaseMetricsReport", () => {
+  it("prints the rollup, one row per case run and one row per tool for runs with a page", () => {
+    const report = reportOf(pageRows());
+    const lines = report.split("\n");
+
+    assert.deepStrictEqual(lines.slice(0, 7), [
+      "Case / tool metrics (per case run)",
+      "  case runs: 2",
+      "  case duration: total 250 ms, average 125 ms (2/2 case runs)",
+      "  tool calls: 3 (succeeded 2, errors 1)",
+      "  tool success rate: 66.7% (2 of 3 calls that finished)",
+      "  LLM steps: total 3, average 1.5 (2/2 case runs)",
+      "  tokens: total 220 (in 160 / out 60), average 110 (2/2 case runs)",
+    ]);
+    // Which case is slow or expensive.
+    assert.match(report, /Case.*Run.*Duration.*Tool calls.*LLM steps.*Tokens/);
+    assert.match(
+      report,
+      /first case.*1.*120 ms.*2 \(succeeded 1, errors 1\).*2.*140 \(in 100 \/ out 40\)/,
+    );
+    assert.match(report, /second case.*1.*130 ms.*1 \(succeeded 1, errors 0\).*1.*80 \(in 60/);
+    // Which tool is slow or broken.
+    assert.ok(lines.includes("Tool metrics"));
+    assert.match(report, /Tool.*Calls.*Succeeded.*Errors.*Pending.*Success rate.*Avg duration/);
+    assert.match(report, /book.*1.*0.*0.*1.*0.*0\.0%.*5 ms.*5 ms.*1/);
+    assert.match(report, /search.*2.*2.*0.*0.*0.*100\.0%.*30 ms.*40 ms.*2/);
+  });
+
+  it("keeps a tool's failure example on one line", () => {
+    const lines = reportOf(pageRows()).split("\n");
+    const heading = lines.indexOf("Failed tool calls, one example per tool");
+    assert.notStrictEqual(heading, -1);
+    assert.deepStrictEqual(lines.slice(heading + 1), ["  book: Tool execution error: boom"]);
+
+    const longFailure = pageRows();
+    longFailure[0].metrics!.toolAttempts![1].error = "y".repeat(300);
+    const longLine = reportOf(longFailure).split("\n").at(-1);
+    assert.strictEqual(longLine, `  book: ${"y".repeat(159)}…`);
+  });
+
+  it("prints tool calls without outcomes or durations for local runs", () => {
+    const report = reportOf(localRows());
+    assert.deepStrictEqual(report.split("\n").slice(0, 6), [
+      "Case metrics (per case run)",
+      "  case runs: 1",
+      "  case duration: total 80 ms, average 80 ms (1/1 case runs)",
+      "  tool calls: total 1, average 1.0 (1/1 case runs)",
+      "  LLM steps: total 2, average 2.0 (1/1 case runs)",
+      "  tokens: total 140 (in 100 / out 40), average 140 (1/1 case runs)",
+    ]);
+    assert.match(report, /Case.*Run.*Duration.*Tool calls.*LLM steps.*Tokens/);
+    assert.match(report, /local case.*1.*80 ms.*1.*2.*140 \(in 100 \/ out 40\)/);
+    assert.doesNotMatch(report, /Tool metrics/);
+    assert.doesNotMatch(report, /success rate|succeeded/i);
+  });
+
+  it("lists a case with several step rows once", () => {
+    // What the evaluators build: every step row of a case carries the same metrics object.
+    const metrics = buildCaseRunMetrics({
+      durationMs: 50,
+      llm: { llmSteps: 3 },
+      toolCalls: 2,
+    });
+    const rows = [
+      { ...metricsRow("two steps", metrics), stepIndex: 1 },
+      { ...metricsRow("two steps", metrics), stepIndex: 2 },
+    ];
+
+    const caseRuns = caseRunRows(rows, (row) => row.test.name ?? "");
+    assert.deepStrictEqual(caseRuns, [{ name: "two steps", runIndex: 1, metrics }]);
+
+    const report = reportOf(rows);
+    assert.ok(report.split("\n").includes("  case runs: 1"));
+    assert.strictEqual(report.split("two steps").length - 1, 1, "one table row for the case");
+  });
+
+  it("says the duration is unavailable, and leaves out what no case reported", () => {
+    const report = reportOf([metricsRow("bare case", {})]);
+    assert.deepStrictEqual(report.split("\n").slice(0, 3), [
+      "Case metrics (per case run)",
+      "  case runs: 1",
+      "  case duration: unavailable",
+    ]);
+    assert.doesNotMatch(report, /LLM steps|tokens|tool/i);
+  });
+});
+
+/** Everything the given function writes with `console.log`, without colors. */
+function consoleOutputOf(print: () => void): string {
+  const log = mock.method(console, "log", () => undefined);
+  try {
+    print();
+    return log.mock.calls.map((call) => cleanAnsi(call.arguments[0])).join("\n");
+  } finally {
+    log.mock.restore();
+  }
+}
+
+describe("printConsoleSummary", () => {
+  const resultsOf = (rows: TestResult[]) => ({
+    results: rows,
+    testCount: rows.length,
+    passCount: rows.length,
+    failCount: 0,
+    errorCount: 0,
+    caseMetricsSummary: summarizeCaseMetrics(rows),
+  });
+
+  it("prints case and tool metrics under the step table for runs with a page", () => {
+    const output = consoleOutputOf(() => printConsoleSummary(resultsOf(pageRows())));
+    assert.match(output, /Pass count \(steps\): 2\/2/);
+    assert.match(output, /Case \/ tool metrics \(per case run\)/);
+    assert.match(output, /tool success rate: 66\.7%/);
+    assert.match(output, /Tool metrics/);
+  });
+
+  it("prints case metrics without tool outcomes for local runs", () => {
+    const output = consoleOutputOf(() => printConsoleSummary(resultsOf(localRows())));
+    assert.match(output, /\nCase metrics \(per case run\)\n/);
+    assert.match(output, /tool calls: total 1/);
+    assert.doesNotMatch(output, /Case \/ tool metrics/);
+    assert.doesNotMatch(output, /success rate|succeeded/i);
+  });
+
+  it("prints no metrics section when the results carry none", () => {
+    const rows = [{ ...metricsRow("plain case", {}), metrics: undefined }];
+    const output = consoleOutputOf(() =>
+      printConsoleSummary({
+        results: rows,
+        testCount: 1,
+        passCount: 1,
+        failCount: 0,
+        errorCount: 0,
+      }),
+    );
+    assert.match(output, /Pass count \(steps\): 1\/1/);
+    assert.doesNotMatch(output, /metrics/i);
   });
 });
 
@@ -482,6 +713,7 @@ describe("generateSimulationSummaryTable", () => {
           conversation: {
             turns: [],
             turnsUsed: 3,
+            agentTurnsStarted: 3,
             durationMs: 10,
             endedBy: "error",
           },
@@ -495,5 +727,73 @@ describe("generateSimulationSummaryTable", () => {
 
     assert.strictEqual(runRows[0][2], "3");
     assert.strictEqual(runRows[0][3], "error");
+  });
+
+  it("prints the case metrics of a simulation run in the words every command uses", () => {
+    const failedCall = buildCaseRunMetrics({
+      durationMs: 900,
+      llm: { llmSteps: 3, tokenUsage: TOKENS },
+      toolAttempts: [
+        {
+          invocationId: "inv-1",
+          functionName: "removeFromCart",
+          arguments: {},
+          outcome: "completed",
+          durationMs: 30,
+          reportedFailure: "tool reported failure: Unknown item",
+        },
+        {
+          invocationId: "inv-2",
+          functionName: "removeFromCart",
+          arguments: {},
+          outcome: "completed",
+          durationMs: 20,
+        },
+      ],
+    });
+    const results = [simulationResult({ metrics: failedCall })];
+    const output = consoleOutputOf(() =>
+      printSimulationSummary(
+        {
+          results,
+          simulationCount: 1,
+          passCount: 1,
+          failCount: 0,
+          errorCount: 0,
+          caseMetricsSummary: summarizeCaseMetrics(results, { recovery: true }),
+        },
+        "http://localhost:5173",
+      ),
+    );
+
+    assert.match(output, /Passed: 1\/1 \(100\.0%\) across 1 simulation\(s\)/);
+    assert.match(output, /Case \/ tool metrics \(per case run\)/);
+    assert.match(output, /case duration: total 900 ms, average 900 ms \(1\/1 case runs\)/);
+    assert.match(output, /tool calls: 2 \(succeeded 1, reported a failure 1, errors 0\)/);
+    assert.match(output, /tool success rate: 50\.0% \(1 of 2 calls that finished\)/);
+    assert.match(
+      output,
+      /recovery: 1\/1 case runs with a failed tool call still passed \(100\.0%\)/,
+    );
+    assert.match(output, /LLM steps: total 3, average 3\.0 \(1\/1 case runs\)/);
+    assert.match(output, /Removes the cap.*1.*900 ms.*2 \(succeeded 1, reported a failure 1/);
+    assert.match(output, /removeFromCart: tool reported failure: Unknown item/);
+  });
+
+  it("prints no metrics section when the simulation results carry none", () => {
+    const output = consoleOutputOf(() =>
+      printSimulationSummary(
+        {
+          results: [simulationResult()],
+          simulationCount: 1,
+          passCount: 1,
+          failCount: 0,
+          errorCount: 0,
+        },
+        "http://localhost:5173",
+      ),
+    );
+    assert.match(output, /Passed: 1\/1/);
+    assert.doesNotMatch(output, /metrics/i);
   });
 });

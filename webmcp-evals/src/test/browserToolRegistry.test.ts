@@ -6,6 +6,7 @@
 import * as assert from "node:assert";
 import { EventEmitter, getEventListeners } from "node:events";
 import { describe, it } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { BrowserPage, BrowserToolRegistry, type SettleClock } from "../evaluator/browser.js";
 
 class MockBrowserPage {
@@ -78,7 +79,7 @@ describe("BrowserToolRegistry", () => {
     });
   });
 
-  it("records distinct attempt metrics for duplicate tool names", async () => {
+  it("records the agent's calls as distinct attempts, also for duplicate tool names", async () => {
     const page = new MockBrowserPage();
     let calls = 0;
     page.webmcp = {
@@ -97,18 +98,155 @@ describe("BrowserToolRegistry", () => {
     };
 
     const registry = createRegistry(page);
-    await registry.executeToolChecked("search", { q: "a" });
-    await registry.executeToolChecked("search", { q: "b" });
+    await registry.executeTool("search", { q: "a" });
+    await registry.executeTool("search", { q: "b" });
+    await registry.executeTool("missing", {});
 
     const attempts = registry.getToolAttemptMetrics();
-    assert.strictEqual(attempts.length, 2);
-    assert.strictEqual(attempts[0]!.functionName, "search");
-    assert.strictEqual(attempts[1]!.functionName, "search");
-    assert.notStrictEqual(attempts[0]!.invocationId, attempts[1]!.invocationId);
-    assert.strictEqual(attempts[0]!.outcome, "completed");
-    assert.strictEqual(attempts[1]!.outcome, "error");
-    assert.strictEqual(typeof attempts[0]!.durationMs, "number");
-    assert.strictEqual(typeof attempts[1]!.durationMs, "number");
+    assert.deepStrictEqual(
+      attempts.map(({ durationMs: _durationMs, ...rest }) => rest),
+      [
+        {
+          invocationId: "inv-1",
+          functionName: "search",
+          arguments: { q: "a" },
+          outcome: "completed",
+        },
+        {
+          invocationId: "inv-2",
+          functionName: "search",
+          arguments: { q: "b" },
+          outcome: "error",
+          error: "boom",
+        },
+        {
+          invocationId: "inv-3",
+          functionName: "missing",
+          arguments: {},
+          outcome: "error",
+          error: 'no tool named "missing" was found',
+        },
+      ],
+    );
+    assert.ok(attempts.every((attempt) => typeof attempt.durationMs === "number"));
+  });
+
+  it("measures an attempt from the call to the tool's answer", async () => {
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "slow_search",
+          description: "Search",
+          inputSchema: { type: "object" },
+          execute: async () => {
+            await sleep(40);
+            return { status: "Completed", output: { ok: true } };
+          },
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    await registry.executeTool("slow_search", {});
+
+    const durationMs = registry.getToolAttemptMetrics()[0]?.durationMs;
+    // Timers may fire a little early, so the bound is below the tool's 40 ms.
+    assert.ok(
+      typeof durationMs === "number" && durationMs >= 30,
+      `expected at least the tool's 40 ms, got ${durationMs} ms`,
+    );
+  });
+
+  it("does not record the harness's own calls as the agent's attempts", async () => {
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "addToCart",
+          description: "Add to cart",
+          inputSchema: { type: "object" },
+          execute: async () => ({ status: "Completed", output: { ok: true } }),
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    // What setup calls and `smoke` steps use.
+    await registry.executeToolChecked("addToCart", { id: "p1" });
+    await registry.executeToolChecked("addToCart", { id: "p2" });
+    assert.deepStrictEqual(registry.getToolAttemptMetrics(), []);
+
+    await registry.executeTool("addToCart", { id: "p3" });
+    const attempts = registry.getToolAttemptMetrics();
+    assert.strictEqual(attempts.length, 1);
+    assert.strictEqual(attempts[0]!.invocationId, "inv-1");
+    assert.deepStrictEqual(attempts[0]!.arguments, { id: "p3" });
+  });
+
+  it("keeps an attempt completed and says what failed when the tool's answer reports a failure", async () => {
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "book",
+          description: "Book",
+          inputSchema: { type: "object" },
+          execute: async () => ({
+            status: "Completed",
+            output: { success: false, message: "Sold out" },
+          }),
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    const result = await registry.executeTool("book", {});
+
+    assert.deepStrictEqual(result, { success: false, message: "Sold out" });
+    const [attempt] = registry.getToolAttemptMetrics();
+    assert.strictEqual(attempt!.outcome, "completed");
+    assert.strictEqual(attempt!.reportedFailure, "tool reported failure: Sold out");
+    assert.strictEqual(attempt!.error, undefined);
+  });
+
+  it("records a call when it starts, as pending, and settles it when the tool answers", async () => {
+    const page = new MockBrowserPage();
+    let answer: (response: unknown) => void = () => undefined;
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "checkout",
+          description: "Checkout",
+          inputSchema: { type: "object" },
+          execute: () => new Promise((resolve) => (answer = resolve)),
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    const call = registry.executeTool("checkout", {});
+    // Let the call reach the tool.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // A case that ends now reports the call instead of losing it.
+    assert.deepStrictEqual(registry.getToolAttemptMetrics(), [
+      {
+        invocationId: "inv-1",
+        functionName: "checkout",
+        arguments: {},
+        outcome: "pending",
+        pendingReason: "no-response",
+      },
+    ]);
+
+    answer({ status: "Completed", output: { ok: true } });
+    await call;
+
+    const [attempt] = registry.getToolAttemptMetrics();
+    assert.strictEqual(attempt!.outcome, "completed");
+    assert.strictEqual(typeof attempt!.durationMs, "number");
+    assert.ok(!("pendingReason" in attempt!));
   });
 
   it("should expose successful structured content to deterministic callers", async () => {
@@ -225,6 +363,18 @@ describe("BrowserToolRegistry", () => {
     } finally {
       global.setTimeout = origSetTimeout;
     }
+
+    // The form's handler has not run: the wait above is the registry's own, so the
+    // attempt is pending and has no duration.
+    assert.deepStrictEqual(registry.getToolAttemptMetrics(), [
+      {
+        invocationId: "inv-1",
+        functionName: "book_table",
+        arguments: { guests: 2 },
+        outcome: "pending",
+        pendingReason: "form-submission",
+      },
+    ]);
   });
 
   it("should propagate isError flag on structured MCP response as failure", async () => {

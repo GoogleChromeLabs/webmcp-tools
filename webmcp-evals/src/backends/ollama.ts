@@ -8,6 +8,7 @@ import { Eval, Message } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { Backend, BrowserEvalResult, LocalEvalResult } from "./index.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
+import { normalizeTokenUsage } from "../utils/tokenUsage.js";
 
 export class OllamaBackend implements Backend {
   private ollama: Ollama;
@@ -21,7 +22,12 @@ export class OllamaBackend implements Backend {
   }
 
   async executeLocalEvals(test: Eval, registry: ToolRegistry): Promise<LocalEvalResult> {
-    return this.execute(test.messages, registry.getCurrentTools());
+    try {
+      return await this.execute(test.messages, registry.getCurrentTools());
+    } catch (error) {
+      // The case's only request failed, so no step finished.
+      return { toolCalls: [], llmSteps: 0, error };
+    }
   }
 
   async executeInBrowserEval(_test: Eval, _registry: ToolRegistry): Promise<BrowserEvalResult> {
@@ -98,9 +104,17 @@ export class OllamaBackend implements Backend {
       };
     });
 
+    const tokenUsage = normalizeTokenUsage({
+      inputTokens: response.prompt_eval_count,
+      outputTokens: response.eval_count,
+    });
+
     return {
       toolCalls,
       text: response.message.content || undefined,
+      // One `chat` request per case, and the tools are not run.
+      llmSteps: 1,
+      ...(tokenUsage ? { tokenUsage } : {}),
     };
   }
 }
