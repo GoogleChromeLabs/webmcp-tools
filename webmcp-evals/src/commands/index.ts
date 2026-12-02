@@ -23,6 +23,7 @@ import {
 import { type CaseMetricsSummary, Eval, FunctionCall, type TestResult } from "../types/evals.js";
 import { Tool, ToolsSchema } from "../types/tools.js";
 import {
+  executeCodeModeBrowserEvals,
   executeLocalEvals,
   executeInBrowserEvals,
   executeExtensionBrowserEvals,
@@ -75,6 +76,25 @@ export interface CommandOptions {
   headless?: boolean;
   extensionPanelPath?: string;
   confirmPolicy?: ConfirmPolicy;
+  codemode?: boolean;
+}
+
+export function resolveCodeModeOption(
+  opts: Partial<CommandOptions>,
+  { allowBackendCheck = false }: { allowBackendCheck?: boolean } = {},
+): boolean {
+  if (!opts.codemode) return false;
+  if (opts.extension !== undefined) {
+    throw new Error(
+      "Cannot combine --codemode with --extension. Use --codemode with the built-in agent or --extension to evaluate a Chrome extension.",
+    );
+  }
+  if (allowBackendCheck && opts.backend && opts.backend !== "vercel") {
+    throw new Error(
+      `--codemode requires --backend vercel (got "${opts.backend}"). Use --model with a provider prefix (e.g. google:..., openai:..., anthropic:...) instead.`,
+    );
+  }
+  return true;
 }
 
 export function resolveExtensionCliOptions(opts: Partial<CommandOptions>): ExtensionConfigOptions {
@@ -254,6 +274,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
 
   try {
     const extOptions = resolveExtensionCliOptions(opts);
+    const codemode = resolveCodeModeOption(opts, { allowBackendCheck: true });
     warnIgnoredExtensionFlags(extOptions, command, [
       { key: "model", flag: "--model" },
       { key: "backend", flag: "--backend" },
@@ -266,6 +287,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
       model: extOptions.extension ? `extension:${extOptions.extension}` : opts.model,
       runs: opts.runs,
       maxSteps: opts.maxSteps,
+      ...(codemode ? { codemode: true } : {}),
       timeoutMs: opts.timeout,
       ...(opts.turnTimeout ? { turnTimeoutMs: opts.turnTimeout } : {}),
       verbose: opts.verbose,
@@ -320,7 +342,9 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
 
     const finalResults = config.extension
       ? await executeExtensionBrowserEvals(tests, config, onRunEvent)
-      : await executeInBrowserEvals(tests, createBackend(config), config, onRunEvent);
+      : config.codemode
+        ? await executeCodeModeBrowserEvals(tests, config, onRunEvent)
+        : await executeInBrowserEvals(tests, createBackend(config), config, onRunEvent);
 
     if (useConsole && spinner) {
       const finalBar = getProgressBar(1);
@@ -517,6 +541,7 @@ export async function runSimulateCommand(
 
   try {
     const extOptions = resolveExtensionCliOptions(opts);
+    const codemode = resolveCodeModeOption(opts);
     const config: SimulationConfig = {
       url,
       simulationsFile,
@@ -525,6 +550,7 @@ export async function runSimulateCommand(
       ...(opts.userModel ? { userModel: opts.userModel } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
+      ...(codemode ? { codemode: true } : {}),
       maxDurationMs: opts.maxDuration,
       timeoutMs: opts.timeout,
       verbose: opts.verbose,
