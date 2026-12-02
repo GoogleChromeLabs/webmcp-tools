@@ -174,6 +174,15 @@ export function summarizeCaseMetrics(
   let casesWithFailedAttempts = 0;
   let recoveredCases = 0;
   const byTool = new Map<string, ToolMetricsSummary>();
+  let attemptsWithPageTiming = 0;
+  let eventTimingEntries = 0;
+  let hasEventTiming = false;
+  let maxEventTimingMs: number | null = null;
+  let loafEntries = 0;
+  let hasLoaf = false;
+  let maxLoafDurationMs: number | null = null;
+  let totalLoafBlockingMs = 0;
+  let maxPaintSettleMs: number | null = null;
 
   for (const [metrics, outcome] of caseOutcomes) {
     if (typeof metrics.durationMs === "number") {
@@ -225,6 +234,40 @@ export function summarizeCaseMetrics(
         caseHasFailedAttempt = true;
         tool.sampleFailure ??= attempt.error ?? attempt.reportedFailure;
       }
+      const pt = attempt.pageTiming;
+      if (pt) {
+        attemptsWithPageTiming += 1;
+        if (pt.eventTimingSupported && typeof pt.eventTimingCount === "number") {
+          hasEventTiming = true;
+          eventTimingEntries += pt.eventTimingCount;
+        }
+        if (typeof pt.maxEventTimingMs === "number") {
+          maxEventTimingMs =
+            maxEventTimingMs === null
+              ? pt.maxEventTimingMs
+              : Math.max(maxEventTimingMs, pt.maxEventTimingMs);
+        }
+        if (pt.loafSupported && typeof pt.loafCount === "number") {
+          hasLoaf = true;
+          loafEntries += pt.loafCount;
+        }
+        if (typeof pt.maxLoafDurationMs === "number") {
+          maxLoafDurationMs =
+            maxLoafDurationMs === null
+              ? pt.maxLoafDurationMs
+              : Math.max(maxLoafDurationMs, pt.maxLoafDurationMs);
+        }
+        if (typeof pt.totalLoafBlockingMs === "number") {
+          hasLoaf = true;
+          totalLoafBlockingMs += pt.totalLoafBlockingMs;
+        }
+        if (typeof pt.paintSettleMs === "number") {
+          maxPaintSettleMs =
+            maxPaintSettleMs === null
+              ? pt.paintSettleMs
+              : Math.max(maxPaintSettleMs, pt.paintSettleMs);
+        }
+      }
     }
     for (const tool of toolsCalled) tool.caseCount += 1;
     if (caseHasFailedAttempt && outcome !== "error") {
@@ -261,5 +304,18 @@ export function summarizeCaseMetrics(
       : casesWithToolAttempts > 0
         ? { casesWithToolAttempts, attempted: counts.attempted }
         : {}),
+    ...(attemptsWithPageTiming > 0
+      ? {
+          pageTimingSummary: {
+            attemptsWithPageTiming,
+            eventTimingEntries: hasEventTiming ? eventTimingEntries : null,
+            maxEventTimingMs,
+            loafEntries: hasLoaf ? loafEntries : null,
+            maxLoafDurationMs,
+            totalLoafBlockingMs: hasLoaf ? Math.round(totalLoafBlockingMs * 10) / 10 : null,
+            maxPaintSettleMs,
+          },
+        }
+      : {}),
   };
 }
