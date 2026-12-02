@@ -38,13 +38,8 @@ import {
   launchBrowser,
   PUPPETEER_FLAGS,
 } from "./browser.js";
-import {
-  buildCaseRunMetrics,
-  buildTestResults,
-  type CaseLlmMetrics,
-  DEFAULT_TIMEOUT_MS,
-  summarizeCaseMetrics,
-} from "./browserEvaluator.js";
+import { buildTestResults, DEFAULT_TIMEOUT_MS } from "./browserEvaluator.js";
+import { buildCaseRunMetrics, type CaseLlmMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
 import { mapMessages } from "./mappers.js";
 import { getModel } from "./models.js";
 import type { ToolRegistry } from "./toolRegistry.js";
@@ -192,20 +187,17 @@ async function runSingleCodeModeBrowserTest(
 
     toolAttempts = turnResult.toolAttempts;
     browserConsoleErrors = turnResult.browserConsoleErrors ?? [];
-    llmMetrics = {
-      llmSteps: turnResult.steps.length,
-      ...(turnResult.tokenUsage ? { tokenUsage: turnResult.tokenUsage } : {}),
-    };
+    llmMetrics = turnResult;
 
     if (turnResult.error) {
       throw turnResult.error;
     }
 
-    const metrics = buildCaseRunMetrics(
+    const metrics = buildCaseRunMetrics({
+      durationMs: Math.round(performance.now() - caseStartedAt),
+      llm: llmMetrics,
       toolAttempts,
-      Math.round(performance.now() - caseStartedAt),
-      llmMetrics,
-    );
+    });
     return buildTestResults(
       test,
       turnResult.toolCalls,
@@ -217,11 +209,11 @@ async function runSingleCodeModeBrowserTest(
     );
   } catch (e: unknown) {
     logger.warn("Error running code-mode browser test:", e);
-    const metrics = buildCaseRunMetrics(
+    const metrics = buildCaseRunMetrics({
+      durationMs: Math.round(performance.now() - caseStartedAt),
+      llm: llmMetrics,
       toolAttempts,
-      Math.round(performance.now() - caseStartedAt),
-      llmMetrics,
-    );
+    });
     const message = e instanceof Error ? e.message : String(e);
     return [
       {

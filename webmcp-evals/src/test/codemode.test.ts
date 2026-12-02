@@ -138,9 +138,57 @@ describe("codemode call record mapping", () => {
       },
     );
     assert.deepStrictEqual(
-      mapCallRecordToMetric({ ...base, outcome: "error", error: "boom" }, "cm-2"),
+      mapCallRecordToMetric(
+        { ...base, outcome: "completed", result: { success: false, message: "Sold out" } },
+        "cm-2",
+      ),
       {
         invocationId: "cm-2",
+        functionName: "search_products",
+        arguments: { query: "grinder" },
+        outcome: "completed",
+        reportedFailure: "tool reported failure: Sold out",
+        durationMs: 12,
+      },
+    );
+    assert.deepStrictEqual(
+      mapCallRecordToMetric(
+        { ...base, outcome: "completed", result: { isError: true, error: "Invalid filter" } },
+        "cm-3",
+      ),
+      {
+        invocationId: "cm-3",
+        functionName: "search_products",
+        arguments: { query: "grinder" },
+        outcome: "error",
+        error: "Invalid filter",
+        durationMs: 12,
+      },
+    );
+    assert.deepStrictEqual(
+      mapCallRecordToMetric(
+        { ...base, outcome: "completed", result: PENDING_FORM_RESULT, durationMs: 1005 },
+        "cm-4",
+      ),
+      {
+        invocationId: "cm-4",
+        functionName: "search_products",
+        arguments: { query: "grinder" },
+        outcome: "pending",
+        pendingReason: "form-submission",
+      },
+    );
+    assert.deepStrictEqual(mapCallRecordToMetric({ ...base, outcome: "pending" }, "cm-5"), {
+      invocationId: "cm-5",
+      functionName: "search_products",
+      arguments: { query: "grinder" },
+      outcome: "pending",
+      pendingReason: "no-response",
+    });
+    assert.deepStrictEqual(
+      mapCallRecordToMetric({ ...base, outcome: "error", error: "boom" }, "cm-6"),
+      {
+        invocationId: "cm-6",
         functionName: "search_products",
         arguments: { query: "grinder" },
         outcome: "error",
@@ -552,12 +600,159 @@ describe("executeSimulations with codemode", () => {
       results.results[0].conversation?.turns[0].toolCalls.map((c) => c.functionName),
       ["add_to_cart"],
     );
-    assert.strictEqual(results.results[0].conversation?.agentLlmSteps, 2);
-    assert.deepStrictEqual(results.results[0].conversation?.agentTokenUsage, {
+    assert.strictEqual(results.results[0].conversation?.turns[0].llmSteps, 2);
+    assert.deepStrictEqual(results.results[0].conversation?.turns[0].tokenUsage, {
       inputTokens: 20,
       outputTokens: 10,
       totalTokens: 30,
     });
+    // Setup calls are not the agent's and stay out of toolAttempts.
+    assert.deepStrictEqual(results.results[0].metrics?.toolAttempts, [
+      {
+        invocationId: "cm-1",
+        functionName: "add_to_cart",
+        arguments: { item: "jacket" },
+        outcome: "completed",
+        durationMs: 7,
+      },
+    ]);
+    assert.strictEqual(results.results[0].metrics?.attempted, 1);
+    assert.strictEqual(results.results[0].metrics?.completed, 1);
+    assert.strictEqual(results.results[0].metrics?.llmSteps, 2);
+    assert.deepStrictEqual(results.results[0].metrics?.tokenUsage, {
+      inputTokens: 20,
+      outputTokens: 10,
+      totalTokens: 30,
+    });
+    assert.strictEqual(results.caseMetricsSummary?.caseCount, 1);
+    assert.strictEqual(results.caseMetricsSummary?.attempted, 1);
+    assert.strictEqual(results.caseMetricsSummary?.completed, 1);
+    assert.strictEqual(results.caseMetricsSummary?.toolSuccessRate, 1);
+    assert.strictEqual(results.caseMetricsSummary?.totalLlmSteps, 2);
+    assert.deepStrictEqual(results.caseMetricsSummary?.tokenUsage, {
+      inputTokens: 20,
+      outputTokens: 10,
+      totalTokens: 30,
+    });
+  });
+
+  it("tracks reported failures and recovery metrics across code-mode simulation runs", async () => {
+    const simulation: LoadedSimulation = {
+      name: "Recover after reported failure in code mode",
+      userMessage: "Book the last available room.",
+      maxTurns: 1,
+      assertions: [{ type: "dom", selector: ".booking-status", expect: { text: "confirmed" } }],
+    };
+
+    const fakePage: any = { goto: async () => undefined };
+    const fakeContext: any = {
+      newPage: async () => fakePage,
+      close: async () => undefined,
+    };
+    const fakeBrowser: any = {
+      createBrowserContext: async () => fakeContext,
+      close: async () => undefined,
+    };
+    const fakeRegistry: any = {
+      getCurrentTools: () => [{ functionName: "book_room", description: "Book", parameters: {} }],
+      executeTool: async () => ({ ok: true }),
+      executeToolChecked: async () => ({ success: true as const, result: { ok: true } }),
+      waitForToolsToSettle: async () => undefined,
+    };
+    const fakeSession: CodeModeSession = {
+      declarations: () =>
+        "declare const tools: { book_room(args: { room: string }): Promise<unknown>; };",
+      execute: async () => ({
+        ok: true,
+        result: { booked: true },
+        logs: [],
+        calls: [
+          {
+            name: "book_room",
+            args: { room: "deluxe" },
+            url: "https://hotel.example/",
+            startedAt: 100,
+            durationMs: 8,
+            outcome: "completed",
+            result: { success: false, message: "Sold out" },
+          },
+          {
+            name: "book_room",
+            args: { room: "standard" },
+            url: "https://hotel.example/",
+            startedAt: 120,
+            durationMs: 6,
+            outcome: "completed",
+            result: { success: true },
+          },
+        ],
+        url: { before: "https://hotel.example/", after: "https://hotel.example/" },
+        tools: { before: ["book_room"], after: ["book_room"], added: [], removed: [], changed: [] },
+        durationMs: 20,
+      }),
+    };
+
+    const agentModel = makeModelWithSteps([
+      {
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "tc-rec-1",
+            toolName: "webmcp_execute",
+            input: JSON.stringify({
+              code: 'await tools.book_room({ room: "deluxe" }); return await tools.book_room({ room: "standard" });',
+            }),
+          },
+        ],
+        finishReason: "tool-calls",
+      },
+      {
+        content: [{ type: "text", text: "Booked the standard room instead." }],
+        finishReason: "stop",
+      },
+    ]);
+
+    const results = await executeSimulations(
+      [simulation],
+      {
+        url: "https://hotel.example/",
+        simulationsFile: "simulations.json",
+        model: "google:gemini-3.5-flash",
+        codemode: true,
+        runs: 1,
+      },
+      undefined,
+      {
+        launchBrowser: async () => fakeBrowser,
+        createRegistry: () => fakeRegistry,
+        createCodeModeSession: async () => ({
+          session: fakeSession,
+          module: { formatResult: mockFormatResult, toolDefinitions: mockToolDefinitions },
+        }),
+        evaluateDomAssertions: async () => [
+          {
+            assertion: simulation.assertions![0],
+            outcome: "pass",
+            expected: "confirmed",
+            actual: "confirmed",
+          },
+        ],
+        models: { agent: agentModel },
+      },
+    );
+
+    assert.strictEqual(results.passCount, 1);
+    assert.strictEqual(results.caseMetricsSummary?.attempted, 2);
+    assert.strictEqual(results.caseMetricsSummary?.completed, 2);
+    assert.strictEqual(results.caseMetricsSummary?.reportedFailures, 1);
+    assert.strictEqual(results.caseMetricsSummary?.toolSuccessRate, 0.5);
+    assert.strictEqual(results.caseMetricsSummary?.casesWithFailedAttempts, 1);
+    assert.strictEqual(results.caseMetricsSummary?.recoveredCases, 1);
+    assert.strictEqual(results.caseMetricsSummary?.recoveryRate, 1);
+    assert.strictEqual(
+      results.caseMetricsSummary?.toolBreakdown?.[0]?.sampleFailure,
+      "tool reported failure: Sold out",
+    );
   });
 });
 

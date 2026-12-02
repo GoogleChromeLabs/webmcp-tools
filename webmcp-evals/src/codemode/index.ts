@@ -40,8 +40,10 @@ import type {
 } from "@swissspidy/webmcp-codemode";
 import type { ConsoleMessage } from "puppeteer-core";
 import {
+  attemptOutcomeOf,
   type BrowserPage,
   consoleErrorFromMessage,
+  interpretToolOutput,
   PENDING_FORM_RESULT,
 } from "../evaluator/browser.js";
 import { sanitizeSchema } from "../evaluator/mappers.js";
@@ -454,19 +456,39 @@ export function mapCallRecordToToolCall(call: CodeModeCallRecord): ToolCall {
 
 /**
  * Maps one sandbox `CallRecord` into the `AttemptedToolCallMetric` shape used
- * by `CaseRunMetrics`.
+ * by `CaseRunMetrics`, following the same outcome rules as `BrowserToolRegistry`
+ * and `PageToolCallRecorder`.
  */
 export function mapCallRecordToMetric(
   call: CodeModeCallRecord,
   invocationId: string,
 ): AttemptedToolCallMetric {
-  const succeeded = call.outcome === "completed" || call.outcome === "navigated";
-  if (succeeded) {
+  if (call.outcome === "pending") {
     return {
       invocationId,
       functionName: call.name,
       arguments: call.args ?? {},
-      outcome: "completed",
+      outcome: "pending",
+      pendingReason: "no-response",
+    };
+  }
+  if (call.outcome === "completed" && call.result === PENDING_FORM_RESULT) {
+    // A declarative form that waits to be submitted has not run its handler. The time
+    // until the wrapper answered for it is the wrapper's own wait, not the tool's.
+    return {
+      invocationId,
+      functionName: call.name,
+      arguments: call.args ?? {},
+      outcome: "pending",
+      pendingReason: "form-submission",
+    };
+  }
+  if (call.outcome === "completed" || call.outcome === "navigated") {
+    return {
+      invocationId,
+      functionName: call.name,
+      arguments: call.args ?? {},
+      ...attemptOutcomeOf(interpretToolOutput(call.result)),
       durationMs: Math.round(call.durationMs),
     };
   }
@@ -523,6 +545,8 @@ export interface CodeModeTurnRequest {
   page?: BrowserPage;
   abortSignal?: AbortSignal;
   onProgress?: (progress: AgentTurnProgress) => void;
+  /** Invoked as each underlying page tool call finishes, so callers preserve partial attempts on timeout. */
+  onToolAttempt?: (attempt: AttemptedToolCallMetric) => void;
   /** Optional shared counter so invocation IDs remain unique across multi-turn sessions. */
   nextInvocationSeq?: () => number;
 }
@@ -547,7 +571,17 @@ export async function runCodeModeTurn(
   request: CodeModeTurnRequest,
   dependencies: CodeModeTurnDependencies,
 ): Promise<CodeModeTurnResult> {
-  const { messages, session, model, maxSteps, registry, page, abortSignal, onProgress } = request;
+  const {
+    messages,
+    session,
+    model,
+    maxSteps,
+    registry,
+    page,
+    abortSignal,
+    onProgress,
+    onToolAttempt,
+  } = request;
 
   let localSeq = 1;
   const nextSeq = request.nextInvocationSeq ?? (() => localSeq++);
@@ -603,9 +637,11 @@ export async function runCodeModeTurn(
           const pageCalls: ToolCall[] = [];
           for (const call of result.calls) {
             const mappedCall = mapCallRecordToToolCall(call);
+            const mappedAttempt = mapCallRecordToMetric(call, `cm-${nextSeq()}`);
             pageCalls.push(mappedCall);
             recordedToolCalls.push(mappedCall);
-            recordedAttempts.push(mapCallRecordToMetric(call, `cm-${nextSeq()}`));
+            recordedAttempts.push(mappedAttempt);
+            onToolAttempt?.(mappedAttempt);
           }
           // Attribute captured browser console errors to the page calls that ran,
           // falling back to the script invocation when none were dispatched.
@@ -677,8 +713,8 @@ export async function runCodeModeTurn(
 
     const rawSteps = generated.steps?.length ? generated.steps : stepsHistory;
     const tokenUsage = extractTokenUsage(
-      (generated as any).totalUsage ?? (generated as any).usage,
-      stepUsages.length > 0 ? stepUsages : (generated.steps ?? []).map((step: any) => step.usage),
+      generated.usage,
+      stepUsages.length > 0 ? stepUsages : (generated.steps ?? []).map((step) => step.usage),
     );
 
     return {

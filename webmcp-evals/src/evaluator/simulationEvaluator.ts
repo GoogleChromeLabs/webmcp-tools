@@ -402,6 +402,8 @@ type CaseSession = {
   registry?: SimulationRegistry;
   /** Records the extension's tool calls on the page; attached once setup is done. */
   recorder?: PageToolCallRecorder;
+  /** Records the agent's page tool calls in code mode (`--codemode` only). */
+  codemodeToolAttempts?: AttemptedToolCallMetric[];
 };
 
 /**
@@ -411,11 +413,16 @@ type CaseSession = {
 function agentToolAttemptsOf(
   session: CaseSession,
   runtime: SimulationTargetRuntime,
+  config: SimulationConfig,
 ): readonly AttemptedToolCallMetric[] | undefined {
   if (runtime.kind === "extension") {
     // An extension calls the page's tools itself, so only the page recorder sees them.
     // It attaches after setup: until then the agent has made no calls.
     return session.recorder?.getToolAttemptMetrics() ?? [];
+  }
+  if (config.codemode) {
+    // In code mode the agent calls tools through CodeMode rather than the registry.
+    return session.codemodeToolAttempts ?? [];
   }
   // The built-in agent calls tools through the registry, which records the agent's
   // calls and not setup calls. Without a registry the page never opened.
@@ -469,7 +476,7 @@ async function runOneSimulation(
       metrics: buildCaseRunMetrics({
         durationMs: Math.round(performance.now() - caseStartedAt),
         llm: agentLlmMetricsOf(result.conversation, runtime),
-        toolAttempts: agentToolAttemptsOf(session, runtime),
+        toolAttempts: agentToolAttemptsOf(session, runtime, config),
       }),
     };
   } finally {
@@ -606,18 +613,21 @@ async function runSimulationCase(
       const openCodeMode = dependencies.createCodeModeSession || createCodeModeSession;
       // Attach AFTER setup so CodeMode sees the post-setup page and tools, and reuse one
       // session across turns so knownPages() carries over across the conversation.
-      const { session, module } = await openCodeMode(page, config.url, {
+      const { session: codeModeSession, module } = await openCodeMode(page, config.url, {
         toolTimeoutMs: timeoutMs,
       });
+      const codemodeToolAttempts: AttemptedToolCallMetric[] = [];
+      session.codemodeToolAttempts = codemodeToolAttempts;
       let invocationSeq = 1;
       codeModeTurnRunner = async (turnRequest: AgentTurnInput): Promise<AgentTurnResult> => {
         const turn = await runCodeModeTurn(
           {
             ...turnRequest,
-            session,
+            session: codeModeSession,
             model: agentModel,
             page,
             nextInvocationSeq: () => invocationSeq++,
+            onToolAttempt: (attempt) => codemodeToolAttempts.push(attempt),
           },
           {
             formatResult: module.formatResult,
