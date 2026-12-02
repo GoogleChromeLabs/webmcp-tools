@@ -6,9 +6,7 @@
 import chalk from "chalk";
 import { WebmcpConfig } from "../types/config.js";
 import {
-  AttemptedToolCallMetric,
   BrowserConsoleError,
-  CaseMetricsSummary,
   CaseRunMetrics,
   Eval,
   TestResult,
@@ -25,71 +23,8 @@ import {
   launchBrowser,
   PUPPETEER_FLAGS,
 } from "./browser.js";
+import { buildCaseRunMetrics, type CaseLlmMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
 import { logger } from "../utils/logger.js";
-
-/** Build case metrics from registry attempts + optional case wall-clock. */
-export function buildCaseRunMetrics(
-  toolAttempts: readonly AttemptedToolCallMetric[],
-  durationMs?: number,
-): CaseRunMetrics {
-  let completed = 0;
-  let errors = 0;
-  for (const attempt of toolAttempts) {
-    if (attempt.outcome === "completed") completed += 1;
-    else errors += 1;
-  }
-  return {
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    toolAttempts: toolAttempts.map((a) => ({ ...a })),
-    attempted: toolAttempts.length,
-    completed,
-    errors,
-  };
-}
-
-/**
- * Aggregate metrics once per case/run (first step row that carries metrics).
- * Never use trajectory-step `passCount` as a case-success numerator.
- *
- * A case/run is recognized by the identity of its `CaseRunMetrics` object,
- * which all of its step rows share. `Eval.name` cannot be the key: it is
- * optional and need not be unique. Rows parsed back from JSON, or deep-copied
- * one row at a time, no longer share the object, and each step row then
- * counts as a case/run: pass the rows as they were built.
- */
-export function summarizeCaseMetrics(results: TestResult[]): CaseMetricsSummary | undefined {
-  const seen = new Set<CaseRunMetrics>();
-  let caseCount = 0;
-  let casesWithDuration = 0;
-  let totalDurationMs = 0;
-  let attempted = 0;
-  let completed = 0;
-  let errors = 0;
-
-  for (const result of results) {
-    if (!result.metrics) continue;
-    if (seen.has(result.metrics)) continue;
-    seen.add(result.metrics);
-    caseCount += 1;
-    attempted += result.metrics.attempted;
-    completed += result.metrics.completed;
-    errors += result.metrics.errors;
-    if (typeof result.metrics.durationMs === "number") {
-      casesWithDuration += 1;
-      totalDurationMs += result.metrics.durationMs;
-    }
-  }
-
-  if (caseCount === 0) return undefined;
-  return {
-    caseCount,
-    casesWithDuration,
-    totalDurationMs: casesWithDuration > 0 ? totalDurationMs : null,
-    attempted,
-    completed,
-    errors,
-  };
-}
 
 /**
  * Default `--timeout` for `browser` and `simulate`: the limit for each page navigation,
@@ -173,6 +108,7 @@ async function runSingleBrowserTest(
   let page: BrowserPage | null = null;
   let registry: BrowserToolRegistry | undefined;
   let browserConsoleErrors: BrowserConsoleError[] = [];
+  let llm: CaseLlmMetrics | undefined;
   const caseStartedAt = performance.now();
   try {
     if (config.verbose) {
@@ -194,15 +130,17 @@ async function runSingleBrowserTest(
 
     const evalResult = await backend.executeInBrowserEval(test, registry);
     browserConsoleErrors = evalResult.browserConsoleErrors || [];
+    llm = evalResult;
 
     if (evalResult.error) {
       throw evalResult.error;
     }
 
-    const metrics = buildCaseRunMetrics(
-      registry.getToolAttemptMetrics(),
-      Math.round(performance.now() - caseStartedAt),
-    );
+    const metrics = buildCaseRunMetrics({
+      durationMs: Math.round(performance.now() - caseStartedAt),
+      llm,
+      toolAttempts: registry.getToolAttemptMetrics(),
+    });
 
     return buildTestResults(
       test,
@@ -216,10 +154,12 @@ async function runSingleBrowserTest(
   } catch (e: any) {
     browserConsoleErrors = registry?.getBrowserConsoleErrors() || browserConsoleErrors;
     logger.warn("Error running browser test:", e);
-    const metrics = buildCaseRunMetrics(
-      registry?.getToolAttemptMetrics() ?? [],
-      Math.round(performance.now() - caseStartedAt),
-    );
+    const metrics = buildCaseRunMetrics({
+      durationMs: Math.round(performance.now() - caseStartedAt),
+      llm,
+      // Without a registry the page never opened, so the agent made no calls.
+      toolAttempts: registry?.getToolAttemptMetrics() ?? [],
+    });
     return [
       {
         test,

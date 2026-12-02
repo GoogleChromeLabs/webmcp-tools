@@ -6,6 +6,7 @@
 import { Config, WebmcpConfig } from "../types/config.js";
 import {
   BrowserConsoleError,
+  CaseMetricsSummary,
   CaseRunMetrics,
   FunctionCall,
   Message,
@@ -16,6 +17,16 @@ import {
 import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/contract.js";
 import { matchesArgument } from "../matcher.js";
 import { sortObjectKeys } from "../utils.js";
+import {
+  caseMetricsHeading,
+  caseMetricsNotes,
+  caseMetricsSummaryItems,
+  caseRunMetricsItems,
+  formatToolAttemptOutcome,
+  type MetricsTable,
+  toolFailureExamples,
+  toolMetricsTable,
+} from "./caseMetricsFormat.js";
 
 export function escapeHtml(str: string | null | undefined): string {
   if (str === null || str === undefined) return "";
@@ -138,30 +149,61 @@ function renderEvalsSummary(testResults: TestResults): string {
                 <span class="text-2xl font-bold text-blue-700">${passRate}%</span>
             </div>            
         </div>
-        ${renderCaseMetricsSummary(testResults)}`;
+        ${renderCaseMetricsSummary(testResults.caseMetricsSummary, {
+          extensionAgent: Boolean(testResults.extension),
+        })}`;
 }
 
-function renderCaseMetricsSummary(testResults: TestResults): string {
-  const summary = testResults.caseMetricsSummary;
+function renderMetricsTable(table: MetricsTable): string {
+  const cell = (tag: "th" | "td", text: string) =>
+    `<${tag} class="px-2 py-1 text-left border-b border-slate-100">${escapeHtml(text)}</${tag}>`;
+  return `
+          <div class="overflow-x-auto">
+            <table class="text-xs text-slate-600 font-mono">
+              <thead><tr>${table.headers.map((header) => cell("th", header)).join("")}</tr></thead>
+              <tbody>
+                ${table.rows.map((row) => `<tr>${row.map((text) => cell("td", text)).join("")}</tr>`).join("\n                ")}
+              </tbody>
+            </table>
+          </div>`;
+}
+
+/**
+ * The case metrics rollup, shared by every report. Which items and tables it
+ * shows depends on what the run measured, not on the command.
+ */
+export function renderCaseMetricsSummary(
+  summary: CaseMetricsSummary | undefined,
+  options: { extensionAgent?: boolean } = {},
+): string {
   if (!summary) return "";
-  const durationLabel =
-    summary.totalDurationMs === null
-      ? "unavailable"
-      : `${summary.totalDurationMs} ms across ${summary.casesWithDuration}/${summary.caseCount} case(s)`;
+  const items = caseMetricsSummaryItems(summary)
+    .map((item) => `<li>${escapeHtml(`${item.label}: ${item.value}`)}</li>`)
+    .join("\n            ");
+  const toolTable = toolMetricsTable(summary);
+  const failures = toolFailureExamples(summary);
+  const toolMetrics =
+    toolTable.rows.length > 0
+      ? `
+          <h4 class="text-xs font-semibold text-slate-700 mt-4 mb-2">Tool metrics</h4>${renderMetricsTable(toolTable)}`
+      : "";
+  const failureExamples =
+    failures.length > 0
+      ? `
+          <h4 class="text-xs font-semibold text-slate-700 mt-4 mb-2">Failed tool calls, one example per tool</h4>
+          <ul class="text-xs text-slate-600 space-y-1 list-disc list-inside font-mono">
+            ${failures.map((item) => `<li>${escapeHtml(`${item.label}: ${item.value}`)}</li>`).join("\n            ")}
+          </ul>`
+      : "";
   return `
         <div class="mt-6 border-t border-slate-100 pt-4">
-          <h3 class="text-sm font-semibold text-slate-700 mb-2">Case / tool metrics</h3>
+          <h3 class="text-sm font-semibold text-slate-700 mb-2">${caseMetricsHeading(summary)}</h3>
           <p class="text-xs text-slate-500 mb-2">
-            Case denominators are independent of trajectory-step pass counts
-            (one case with two matching calls is still one case).
-            Attempt outcomes are protocol completion, not business success.
-            Missing measurements are shown as unavailable, not zero.
+            ${escapeHtml(caseMetricsNotes(summary, options).join(" "))}
           </p>
           <ul class="text-xs text-slate-600 space-y-1 list-disc list-inside font-mono">
-            <li>cases with metrics: ${summary.caseCount}</li>
-            <li>case duration total: ${escapeHtml(durationLabel)}</li>
-            <li>tool attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})</li>
-          </ul>
+            ${items}
+          </ul>${toolMetrics}${failureExamples}
         </div>`;
 }
 
@@ -191,7 +233,11 @@ interface TestRun {
   browserConsoleErrors?: BrowserConsoleError[];
   error?: string;
   setupCalls?: ToolCallOutcome[];
-  metrics?: CaseRunMetrics;
+  /**
+   * One entry per case/run. Runs are grouped by case name, which need not be
+   * unique, so a run can hold the metrics of more than one case.
+   */
+  metrics: CaseRunMetrics[];
 }
 
 interface TestCase {
@@ -236,6 +282,7 @@ function renderDetails(testResults: Array<TestResult>): string {
         messages: result.test.messages,
         trajectory: result.trajectory,
         browserConsoleErrors: result.browserConsoleErrors,
+        metrics: [],
       };
       group.runs.push(run);
     }
@@ -249,8 +296,9 @@ function renderDetails(testResults: Array<TestResult>): string {
     if (result.setupCalls?.length) {
       run.setupCalls = result.setupCalls;
     }
-    if (result.metrics && !run.metrics) {
-      run.metrics = result.metrics;
+    // The step rows of one case share one metrics object.
+    if (result.metrics && !run.metrics.includes(result.metrics)) {
+      run.metrics.push(result.metrics);
     }
 
     run.steps.push({
@@ -402,7 +450,7 @@ function renderRunIteration(run: TestRun, totalRuns: number): string {
 
           ${renderSetupCalls(run.setupCalls)}
 
-          ${renderRunMetrics(run.metrics)}
+          ${run.metrics.map((metrics) => renderRunMetrics(metrics)).join("")}
 
           <div class="space-y-4">
             <h4 class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Steps Evaluation</h4>
@@ -418,25 +466,32 @@ function renderRunIteration(run: TestRun, totalRuns: number): string {
   `;
 }
 
-function renderRunMetrics(metrics?: CaseRunMetrics): string {
+/**
+ * The metrics of one case/run, shared by every report. Tool attempts are
+ * listed only when the run observed a page; `local` has none to list.
+ */
+export function renderRunMetrics(metrics?: CaseRunMetrics): string {
   if (!metrics) return "";
-  const duration =
-    typeof metrics.durationMs === "number" ? `${metrics.durationMs} ms` : "unavailable";
-  const attemptRows =
-    metrics.toolAttempts.length === 0
-      ? `<li class="text-slate-500">no tool attempts recorded</li>`
-      : metrics.toolAttempts
-          .map((a) => {
-            const ms = typeof a.durationMs === "number" ? `${a.durationMs} ms` : "unavailable";
-            const err = a.error ? ` — ${escapeHtml(a.error)}` : "";
-            return `<li><span class="font-semibold">${escapeHtml(a.invocationId)}</span> ${escapeHtml(a.functionName)}: ${a.outcome} (${ms})${err}</li>`;
-          })
-          .join("");
+  const line = caseRunMetricsItems(metrics)
+    .map((item) => `${item.label}: ${item.value}`)
+    .join(" · ");
+  let attemptList = "";
+  if (metrics.toolAttempts) {
+    const attemptRows =
+      metrics.toolAttempts.length === 0
+        ? `<li class="text-slate-500">no tool calls recorded</li>`
+        : metrics.toolAttempts
+            .map(
+              (a) =>
+                `<li><span class="font-semibold">${escapeHtml(a.invocationId)}</span> ${escapeHtml(a.functionName)}: ${escapeHtml(formatToolAttemptOutcome(a))}</li>`,
+            )
+            .join("");
+    attemptList = `\n      <ul class="list-disc list-inside font-mono space-y-0.5">${attemptRows}</ul>`;
+  }
   return `
     <div class="bg-white rounded-lg border border-slate-200 p-3 text-xs text-slate-700 space-y-2">
       <h4 class="font-semibold text-slate-600 uppercase tracking-wider text-[10px]">Case metrics</h4>
-      <p class="font-mono">duration: ${escapeHtml(duration)} · attempts ${metrics.attempted} (completed ${metrics.completed}, errors ${metrics.errors})</p>
-      <ul class="list-disc list-inside font-mono space-y-0.5">${attemptRows}</ul>
+      <p class="font-mono">${escapeHtml(line)}</p>${attemptList}
     </div>`;
 }
 

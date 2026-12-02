@@ -6,6 +6,7 @@
 import * as assert from "node:assert";
 import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "puppeteer-core";
 import { prepareExtensionEvalPrompt } from "../evaluator/extensionBrowserEvaluator.js";
 import { executeExtensionBrowserEvals, executeSimulations } from "../evaluator/index.js";
@@ -51,6 +52,11 @@ class MockWebMcpPage extends EventEmitter {
     input: Record<string, unknown>,
     output: unknown,
   ) {
+    this.emitToolCall(id, name, input, output);
+  }
+
+  /** The page events of one answered tool call, whoever made it. */
+  emitToolCall(id: string, name: string, input: Record<string, unknown>, output: unknown) {
     this.webmcpEmitter.emit("toolinvoked", { id, tool: { name }, input });
     this.state[name] = input;
     this.webmcpEmitter.emit("toolresponded", {
@@ -108,13 +114,16 @@ type FailedCall = { success: false; error: string };
 
 /**
  * A registry with the page's tools. Every call succeeds with `{ ok: true }` unless
- * `onCall` returns a failure.
+ * `onCall` returns a failure. Given the `page`, the harness's own calls show up on it
+ * as tool calls, as they do in Chrome, where the page reports every call.
  */
 function registry(
   tools: Array<keyof typeof TOOL_DESCRIPTIONS>,
   onCall?: (name: string, args?: Record<string, unknown>) => FailedCall | void,
   onSettle?: () => void,
+  page?: Page,
 ) {
+  let harnessCalls = 0;
   return {
     getCurrentTools: () =>
       tools.map((name) => ({
@@ -126,8 +135,16 @@ function registry(
       const failure = onCall?.(name, args);
       return failure ? { error: failure.error } : { ok: true };
     },
-    executeToolChecked: async (name: string, args?: Record<string, unknown>) =>
-      onCall?.(name, args) || { success: true as const, result: { ok: true } },
+    executeToolChecked: async (name: string, args?: Record<string, unknown>) => {
+      const failure = onCall?.(name, args);
+      (page as unknown as MockWebMcpPage | undefined)?.emitToolCall(
+        `harness-${++harnessCalls}`,
+        name,
+        args ?? {},
+        failure ? { error: failure.error } : { ok: true },
+      );
+      return failure || { success: true as const, result: { ok: true } };
+    },
     waitForToolsToSettle: async () => {
       onSettle?.();
     },
@@ -186,6 +203,8 @@ describe("executeExtensionBrowserEvals", () => {
         { topping: "pepperoni" },
         { added: "pepperoni" },
       );
+      // The extension takes a moment to answer, which the case duration has to show.
+      await sleep(40);
       return { responseText: "Added pepperoni to your thin crust pizza!" };
     });
 
@@ -228,7 +247,7 @@ describe("executeExtensionBrowserEvals", () => {
 
     const results = await executeExtensionBrowserEvals(tests, config, undefined, {
       connectExtensionController: async () => controller,
-      createRegistry: () =>
+      createRegistry: (page) =>
         registry(
           ["setCrust", "addTopping"],
           (name, args) => {
@@ -238,6 +257,7 @@ describe("executeExtensionBrowserEvals", () => {
           () => {
             lifecycleEvents.push("settle");
           },
+          page,
         ),
     });
 
@@ -259,6 +279,94 @@ describe("executeExtensionBrowserEvals", () => {
     assert.strictEqual(controller.promptsSeen[0]?.options?.timeoutMs, 45_000);
     assert.strictEqual(controller.closedCount, 1);
     assert.strictEqual(controller.disposed, true);
+
+    // Case metrics hold the extension's call only. The replayed setCrust is the harness's:
+    // the page reported it too, but before the recorder was listening.
+    const metrics = results.results[0]?.metrics;
+    assert.ok(metrics);
+    // Timers may fire a little early, so the bound is below the turn's 40 ms.
+    assert.ok(
+      typeof metrics.durationMs === "number" && metrics.durationMs >= 30,
+      `expected at least the turn's 40 ms, got ${metrics.durationMs} ms`,
+    );
+    assert.deepStrictEqual(
+      metrics.toolAttempts?.map((attempt) => [
+        attempt.invocationId,
+        attempt.functionName,
+        attempt.arguments,
+        attempt.outcome,
+        typeof attempt.durationMs,
+      ]),
+      [["ext-1", "addTopping", { topping: "pepperoni" }, "completed", "number"]],
+    );
+    assert.strictEqual(metrics.attempted, 1);
+    // The extension uses its own model, which the harness cannot observe.
+    assert.ok(!("llmSteps" in metrics));
+    assert.ok(!("tokenUsage" in metrics));
+
+    const summary = results.caseMetricsSummary;
+    assert.ok(summary);
+    assert.strictEqual(summary.caseCount, 1);
+    assert.strictEqual(summary.totalDurationMs, metrics.durationMs);
+    assert.strictEqual(summary.attempted, 1);
+    assert.strictEqual(summary.toolSuccessRate, 1);
+    assert.deepStrictEqual(
+      summary.toolBreakdown?.map((tool) => tool.functionName),
+      ["addTopping"],
+    );
+    assert.ok(!("totalLlmSteps" in summary));
+    // A pass here is a trajectory match, so recovery is not reported.
+    assert.ok(!("recoveryRate" in summary));
+
+    const html = renderWebmcpReport(config, results);
+    assert.match(html, /tool calls: 1 \(succeeded 1, errors 0\)/);
+    assert.match(html, /ext-1<\/span> addTopping: completed \(\d+ ms\)/);
+    assert.match(html, /The extension uses its own model/);
+  });
+
+  it("reports a call the page's tool never answered as pending, not as a success or a failure", async () => {
+    const controller = new MockExtensionController(async (_prompt, page) => {
+      page.simulateExtensionToolCall("ext-1", "setCrust", { crust: "thin" }, { ok: true });
+      // The extension calls a tool that does not answer before the turn ends.
+      page.webmcpEmitter.emit("toolinvoked", {
+        id: "ext-2",
+        tool: { name: "addTopping" },
+        input: { topping: "basil" },
+      });
+      return { responseText: "Still adding basil." };
+    });
+
+    const results = await executeExtensionBrowserEvals(
+      [
+        {
+          name: "Hanging topping",
+          messages: [{ role: "user", type: "message", content: "Thin crust with basil" }],
+          expectedCall: [{ functionName: "setCrust", arguments: { crust: "thin" } }],
+        },
+      ],
+      browserConfig(),
+      undefined,
+      {
+        connectExtensionController: async () => controller,
+        createRegistry: () => registry(["setCrust", "addTopping"]),
+      },
+    );
+
+    const metrics = results.results[0]?.metrics;
+    assert.deepStrictEqual(metrics?.toolAttempts?.[1], {
+      invocationId: "ext-2",
+      functionName: "addTopping",
+      arguments: { topping: "basil" },
+      outcome: "pending",
+      pendingReason: "no-response",
+    });
+    assert.strictEqual(metrics?.attempted, 2);
+    assert.strictEqual(metrics?.completed, 1);
+    assert.strictEqual(metrics?.pending, 1);
+    assert.strictEqual(metrics?.unanswered, 1);
+    // One call finished, and it succeeded: the pending one is in neither number.
+    assert.strictEqual(results.caseMetricsSummary?.toolSuccessRate, 1);
+    assert.strictEqual(results.caseMetricsSummary?.unanswered, 1);
   });
 
   it("reports a failed setup replay as an error and does not send the prompt", async () => {
@@ -293,6 +401,11 @@ describe("executeExtensionBrowserEvals", () => {
     assert.strictEqual(results.results[0]?.setupCalls?.[0]?.outcome, "error");
     assert.strictEqual(controller.promptsSeen.length, 0);
     assert.match(renderWebmcpReport(config, results), /Could not evaluate/);
+    // The case still has its duration, and the agent made no calls: setup is not the agent's.
+    assert.strictEqual(typeof results.results[0]?.metrics?.durationMs, "number");
+    assert.deepStrictEqual(results.results[0]?.metrics?.toolAttempts, []);
+    assert.strictEqual(results.results[0]?.metrics?.attempted, 0);
+    assert.strictEqual(results.caseMetricsSummary?.toolSuccessRate, null);
   });
 
   it("scores tool calls made before an extension error, and errors when no tool was called", async () => {
@@ -359,6 +472,10 @@ describe("executeExtensionBrowserEvals", () => {
       ["addTopping"],
     );
     assert.strictEqual(controller.closedCount, 1);
+    // The error row keeps what the extension did before the turn timed out.
+    assert.strictEqual(run?.metrics?.attempted, 1);
+    assert.strictEqual(run?.metrics?.completed, 1);
+    assert.strictEqual(typeof run?.metrics?.durationMs, "number");
   });
 
   it("reports a case without a message as an error, before opening a tab or sending anything", async () => {
@@ -602,10 +719,15 @@ describe("executeSimulations with extension agent", () => {
 
     const results = await executeSimulations(simulations, config, undefined, {
       connectExtensionController: async () => controller,
-      createRegistry: () =>
-        registry(["setCrust", "addTopping"], (name) => {
-          setupCallsSeen.push(name);
-        }),
+      createRegistry: (page) =>
+        registry(
+          ["setCrust", "addTopping"],
+          (name) => {
+            setupCallsSeen.push(name);
+          },
+          undefined,
+          page,
+        ),
       evaluateDomAssertions: domAssertionsFromState("addTopping", "topping", "mushrooms"),
     });
 
@@ -621,7 +743,26 @@ describe("executeSimulations with extension agent", () => {
     assert.strictEqual(controller.closedCount, 1);
     assert.strictEqual(controller.disposed, true);
 
+    // Case metrics hold the extension's call only, and no LLM steps or tokens.
+    const metrics = results.results[0]?.metrics;
+    assert.ok(metrics);
+    assert.strictEqual(typeof metrics.durationMs, "number");
+    assert.deepStrictEqual(
+      metrics.toolAttempts?.map((attempt) => [attempt.functionName, attempt.outcome]),
+      [["addTopping", "completed"]],
+    );
+    assert.ok(!("llmSteps" in metrics));
+    assert.ok(!("tokenUsage" in metrics));
+    const summary = results.caseMetricsSummary;
+    assert.strictEqual(summary?.attempted, 1);
+    assert.strictEqual(summary?.toolSuccessRate, 1);
+    // Goal-oriented, so recovery is reported; no attempt failed, so there is no rate.
+    assert.strictEqual(summary?.casesWithFailedAttempts, 0);
+    assert.strictEqual(summary?.recoveryRate, null);
+
     const html = renderSimulationReport(config, results);
+    assert.match(html, /tool calls: 1 \(succeeded 1, errors 0\)/);
+    assert.match(html, /The extension uses its own model/);
     assert.match(html, />Agent extension</);
     assert.match(html, /WebMCP Agent \(a{32}\)/);
     assert.match(html, />Browser</);

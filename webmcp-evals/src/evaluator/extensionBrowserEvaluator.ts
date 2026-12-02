@@ -39,6 +39,7 @@ import type {
 import { logger } from "../utils/logger.js";
 import { type BrowserPage, BrowserToolRegistry, DEFAULT_SETTLE_TIMEOUT_MS } from "./browser.js";
 import { buildTestResults, DEFAULT_TIMEOUT_MS } from "./browserEvaluator.js";
+import { buildCaseRunMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
 import type { SettleToolsOptions } from "./toolRegistry.js";
 
 type ExtensionBrowserRegistry = ToolSequenceRegistry & {
@@ -182,6 +183,7 @@ export async function executeExtensionBrowserEvals(
       }
     }
 
+    const caseMetricsSummary = summarizeCaseMetrics(results);
     return {
       results,
       testCount,
@@ -189,6 +191,7 @@ export async function executeExtensionBrowserEvals(
       failCount: results.filter((result) => result.outcome === "fail").length,
       errorCount: results.filter((result) => result.outcome === "error").length,
       extension: { id: controller.extensionId, name: controller.extensionName },
+      ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
     };
   } finally {
     await controller.dispose();
@@ -208,6 +211,15 @@ async function runSingleExtensionBrowserTest(
   const trajectory: TrajectoryStep[] = [];
   const stepTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const turnTimeoutMs = config.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+  const caseStartedAt = performance.now();
+  // The recorder attaches after setup, so these are the agent's calls only: until then the
+  // agent has made none. The extension uses its own model, so its LLM steps and token usage
+  // cannot be observed and stay absent.
+  const caseMetrics = () =>
+    buildCaseRunMetrics({
+      durationMs: Math.round(performance.now() - caseStartedAt),
+      toolAttempts: recorder?.getToolAttemptMetrics() ?? [],
+    });
   const consoleErrors = (): BrowserConsoleError[] => [
     ...(registry?.getBrowserConsoleErrors?.() || []),
     ...(recorder?.getBrowserConsoleErrors() || []),
@@ -288,6 +300,7 @@ async function runSingleExtensionBrowserTest(
       trajectory,
       runIndex,
       consoleErrors(),
+      caseMetrics(),
     );
     if (setupCalls && results[0]) {
       results[0] = { ...results[0], setupCalls };
@@ -313,6 +326,7 @@ async function runSingleExtensionBrowserTest(
             : message,
         ...(setupCalls ? { setupCalls } : {}),
         ...(trajectory.length > 0 ? { trajectory } : {}),
+        metrics: caseMetrics(),
         runIndex,
         stepIndex: 1,
         ...(browserConsoleErrors.length > 0 ? { browserConsoleErrors } : {}),
