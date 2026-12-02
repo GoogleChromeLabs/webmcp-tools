@@ -8,7 +8,6 @@ import { LlmTokenUsage, TrajectoryStep } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
 import { SimulationEndReason } from "../types/simulations.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
-import { sumTokenUsages } from "../utils/tokenUsage.js";
 import { AgentTurnProgress, AgentTurnRequest, AgentTurnResult, runAgentTurn } from "./agentTurn.js";
 import {
   simulateUserTurn,
@@ -61,11 +60,13 @@ export type ConversationResult = {
   /** The user's parting line, when the user is what ended the conversation. */
   closingMessage?: string;
   turnsUsed: number;
+  /**
+   * How many turns the agent was asked for. It can be one more than `turnsUsed`: a turn
+   * that was cut off before the agent finished a step is not kept in `turns`.
+   */
+  agentTurnsStarted: number;
+  /** Wall-clock ms of the conversation alone; the case's `metrics.durationMs` covers the whole run. */
   durationMs: number;
-  /** Total agent LLM generation steps across turns that reported them; omitted when unavailable. */
-  agentLlmSteps?: number;
-  /** Summed agent LLM token usage across turns; omitted when unavailable. */
-  agentTokenUsage?: LlmTokenUsage;
   endedBy: SimulationEndReason;
   /** Set only when `endedBy` is `error`. */
   error?: unknown;
@@ -133,6 +134,7 @@ export async function runConversation(
   const turns: ConversationTurn[] = [];
   const history: ModelMessage[] = [];
   let closingMessage: string | undefined;
+  let agentTurnsStarted = 0;
   let endedBy: SimulationEndReason = "maxTurns";
   let error: unknown;
 
@@ -187,6 +189,7 @@ export async function runConversation(
       let agentResult: AgentTurnResult;
       let agentProgress: AgentTurnProgress | undefined;
       try {
+        agentTurnsStarted++;
         agentResult = await withTimeout(
           agentTurn({
             messages: [...history, { role: "user", content: userReply.message }],
@@ -264,23 +267,12 @@ export async function runConversation(
     }
   }
 
-  let agentLlmStepsSum = 0;
-  let hasAgentLlmSteps = false;
-  for (const turn of turns) {
-    if (typeof turn.llmSteps === "number" && Number.isFinite(turn.llmSteps) && turn.llmSteps >= 0) {
-      agentLlmStepsSum += turn.llmSteps;
-      hasAgentLlmSteps = true;
-    }
-  }
-  const agentTokenUsage = sumTokenUsages(turns.map((turn) => turn.tokenUsage));
-
   return {
     turns,
     ...(closingMessage ? { closingMessage } : {}),
     turnsUsed: turns.length,
+    agentTurnsStarted,
     durationMs: Date.now() - startedAt,
-    ...(hasAgentLlmSteps ? { agentLlmSteps: agentLlmStepsSum } : {}),
-    ...(agentTokenUsage ? { agentTokenUsage } : {}),
     endedBy,
     ...(error !== undefined ? { error } : {}),
   };

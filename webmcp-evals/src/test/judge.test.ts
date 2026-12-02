@@ -29,6 +29,7 @@ function conversation(overrides: Partial<ConversationResult> = {}): Conversation
   return {
     turns: [turn()],
     turnsUsed: 1,
+    agentTurnsStarted: 1,
     durationMs: 4_200,
     endedBy: "user",
     ...overrides,

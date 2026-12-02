@@ -271,7 +271,7 @@ describe("runAgentTurn", () => {
           { text: "Done.", toolCalls: [], toolResults: [] },
         ],
         text: "Done.",
-        totalUsage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 },
+        usage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 },
         response: { messages: [] },
       };
     });

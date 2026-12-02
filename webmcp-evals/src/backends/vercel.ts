@@ -43,12 +43,13 @@ export class VercelBackend implements Backend {
 
   async executeLocalEvals(test: Eval, registry: ToolRegistry): Promise<LocalEvalResult> {
     const aiMessages = mapMessages(test.messages);
+    const stepUsages: RawTokenUsage[] = [];
 
     const executableTools = mapJsonSchemaToVercelTools(registry.getCurrentTools(), (fnName, args) =>
       registry.executeTool(fnName, args),
     );
 
-    const aiResult = await generateText({
+    const pendingResult = generateText({
       model: this.aiModel,
       system: SYSTEM_PROMPT,
       messages: aiMessages,
@@ -82,8 +83,23 @@ export class VercelBackend implements Backend {
         this.logger.debug(
           `[DEBUG] Step ${event.stepNumber} finished (${event.finishReason}). Total Tokens: ${event.usage.totalTokens}`,
         );
+        stepUsages.push(event.usage);
       },
     });
+
+    let aiResult: Awaited<typeof pendingResult>;
+    try {
+      aiResult = await pendingResult;
+    } catch (error) {
+      // The steps that finished before the failure still used tokens.
+      const tokenUsage = extractTokenUsage(undefined, stepUsages);
+      return {
+        toolCalls: [],
+        llmSteps: stepUsages.length,
+        ...(tokenUsage ? { tokenUsage } : {}),
+        error,
+      };
+    }
 
     // Gather every tool call from every step in trajectory order. Previously
     // only aiResult.toolCalls[0] was surfaced, which both dropped subsequent
@@ -120,7 +136,15 @@ export class VercelBackend implements Backend {
       toolResults: step.toolResults,
     }));
 
-    return { toolCalls, text: aiResult.text, steps };
+    const tokenUsage = extractTokenUsage(aiResult.usage, stepUsages);
+
+    return {
+      toolCalls,
+      text: aiResult.text,
+      steps,
+      llmSteps: steps.length,
+      ...(tokenUsage ? { tokenUsage } : {}),
+    };
   }
 
   async executeInBrowserEval(test: Eval, registry: ToolRegistry): Promise<BrowserEvalResult> {
@@ -254,25 +278,26 @@ export class VercelBackend implements Backend {
       }));
 
       const tokenUsage = extractTokenUsage(
-        (resultPayload as any).totalUsage ?? (resultPayload as any).usage,
-        stepUsages.length > 0
-          ? stepUsages
-          : (resultPayload.steps ?? []).map((step: any) => step.usage),
+        resultPayload.usage,
+        stepUsages.length > 0 ? stepUsages : (resultPayload.steps ?? []).map((step) => step.usage),
       );
 
       return {
         toolCalls: executedCalls,
         text: resultPayload.text,
         steps,
+        llmSteps: steps.length,
         ...(tokenUsage ? { tokenUsage } : {}),
         browserConsoleErrors: getBrowserConsoleErrors(),
       };
-    } catch (e: any) {
+    } catch (e: unknown) {
       this.logger.warn("Error running test in browser:", e);
+      // The steps that finished before the failure still used tokens.
       const tokenUsage = extractTokenUsage(undefined, stepUsages);
       return {
         toolCalls: [],
         steps: buildErrorTrajectory(),
+        llmSteps: stepsHistory.length,
         ...(tokenUsage ? { tokenUsage } : {}),
         browserConsoleErrors: getBrowserConsoleErrors(),
         error: e,

@@ -3,11 +3,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Content, FunctionDeclaration, GoogleGenAI } from "@google/genai";
-import { Eval, Message } from "../types/evals.js";
+import { Content, FunctionDeclaration, GenerateContentResponse, GoogleGenAI } from "@google/genai";
+import { Eval, LlmTokenUsage, Message } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { Backend, BrowserEvalResult, LocalEvalResult } from "./index.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
+import { normalizeTokenUsage } from "../utils/tokenUsage.js";
+
+/** Adds two counts that may each be missing. The sum is unknown only when both are. */
+function addKnown(a: number | undefined, b: number | undefined): number | undefined {
+  return a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
+}
+
+/**
+ * Maps Gemini usage metadata to the counts the `vercel` backend reports for
+ * Google models, so that runs with either backend can be compared: tool-use
+ * prompt tokens count as input, and thinking tokens count as output.
+ */
+function tokenUsageOf(usage: GenerateContentResponse["usageMetadata"]): LlmTokenUsage | undefined {
+  if (!usage) return undefined;
+  return normalizeTokenUsage({
+    inputTokens: addKnown(usage.promptTokenCount, usage.toolUsePromptTokenCount),
+    outputTokens: addKnown(usage.candidatesTokenCount, usage.thoughtsTokenCount),
+    totalTokens: usage.totalTokenCount,
+  });
+}
 
 export class GeminiBackend implements Backend {
   private googleGenAI: GoogleGenAI;
@@ -21,7 +41,12 @@ export class GeminiBackend implements Backend {
   }
 
   async executeLocalEvals(test: Eval, registry: ToolRegistry): Promise<LocalEvalResult> {
-    return this.execute(test.messages, registry.getCurrentTools());
+    try {
+      return await this.execute(test.messages, registry.getCurrentTools());
+    } catch (error) {
+      // The case's only request failed, so no step finished.
+      return { toolCalls: [], llmSteps: 0, error };
+    }
   }
 
   async executeInBrowserEval(_test: Eval, _registry: ToolRegistry): Promise<BrowserEvalResult> {
@@ -102,9 +127,14 @@ export class GeminiBackend implements Backend {
       .filter((t): t is string => Boolean(t))
       .join("");
 
+    const tokenUsage = tokenUsageOf(response.usageMetadata);
+
     return {
       toolCalls,
       text: textParts || undefined,
+      // One `generateContent` request per case, and the tools are not run.
+      llmSteps: 1,
+      ...(tokenUsage ? { tokenUsage } : {}),
     };
   }
 }

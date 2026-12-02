@@ -37,52 +37,70 @@ export function normalizeTokenUsage(raw?: RawTokenUsage | null): LlmTokenUsage |
   };
 }
 
-/** Sums multiple token usage snapshots, preserving absent fields instead of coercing to 0. */
+const TOKEN_COUNTS = ["inputTokens", "outputTokens", "totalTokens"] as const;
+
+/**
+ * Sums token usage snapshots. An entry that is `null` or `undefined` was not
+ * measured and is skipped. A count is in the sum only when every measured entry
+ * has it: adding up a count that some entries lack would give a number that
+ * looks complete and is not, such as a total smaller than its input and
+ * output.
+ */
 export function sumTokenUsages(
   usages: Iterable<RawTokenUsage | null | undefined>,
 ): LlmTokenUsage | undefined {
-  let inputTokens = 0;
-  let hasInput = false;
-  let outputTokens = 0;
-  let hasOutput = false;
-  let totalTokens = 0;
-  let hasTotal = false;
+  const sums = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  const incomplete = new Set<(typeof TOKEN_COUNTS)[number]>();
+  let measured = 0;
 
   for (const raw of usages) {
-    const u = normalizeTokenUsage(raw);
-    if (!u) continue;
-    if (u.inputTokens !== undefined) {
-      inputTokens += u.inputTokens;
-      hasInput = true;
-    }
-    if (u.outputTokens !== undefined) {
-      outputTokens += u.outputTokens;
-      hasOutput = true;
-    }
-    if (u.totalTokens !== undefined) {
-      totalTokens += u.totalTokens;
-      hasTotal = true;
+    if (raw === null || raw === undefined) continue;
+    measured += 1;
+    const usage = normalizeTokenUsage(raw) ?? {};
+    for (const count of TOKEN_COUNTS) {
+      const value = usage[count];
+      if (value === undefined) {
+        incomplete.add(count);
+      } else {
+        sums[count] += value;
+      }
     }
   }
 
-  if (!hasInput && !hasOutput && !hasTotal) return undefined;
-  return {
-    ...(hasInput ? { inputTokens } : {}),
-    ...(hasOutput ? { outputTokens } : {}),
-    ...(hasTotal
-      ? { totalTokens }
-      : hasInput && hasOutput
-        ? { totalTokens: inputTokens + outputTokens }
-        : {}),
-  };
+  if (measured === 0 || incomplete.size === TOKEN_COUNTS.length) return undefined;
+  const sum: LlmTokenUsage = {};
+  for (const count of TOKEN_COUNTS) {
+    if (!incomplete.has(count)) sum[count] = sums[count];
+  }
+  return sum;
 }
 
-/** Prefers SDK `totalUsage`, falling back to summing per-step usages when unavailable. */
+/**
+ * The input and output counts of a usage the AI SDK reports. The SDK derives
+ * `totalTokens` itself and counts a missing count as zero, so that total is
+ * not read: the total is computed here, and only when both counts are known.
+ */
+function reportedCounts(usage: RawTokenUsage): RawTokenUsage {
+  return { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens };
+}
+
+/**
+ * The token usage of one model run of the AI SDK: the usages of its steps
+ * added up, so that a step that did not report a count makes that count
+ * unknown instead of adding zero to it. The usage the SDK reports for the whole
+ * run counts such a step as zero, so it is used only when no step usage was
+ * collected.
+ */
 export function extractTokenUsage(
   totalUsage?: RawTokenUsage | null,
   stepUsages?: Iterable<RawTokenUsage | null | undefined>,
 ): LlmTokenUsage | undefined {
-  return normalizeTokenUsage(totalUsage) ?? (stepUsages ? sumTokenUsages(stepUsages) : undefined);
+  const collected: RawTokenUsage[] = [];
+  for (const usage of stepUsages ?? []) {
+    if (usage !== null && usage !== undefined) collected.push(reportedCounts(usage));
+  }
+  if (collected.length > 0) return sumTokenUsages(collected);
+  return totalUsage ? normalizeTokenUsage(reportedCounts(totalUsage)) : undefined;
 }
 
 /** Formats token usage for reports and console summaries, omitting missing counts. */

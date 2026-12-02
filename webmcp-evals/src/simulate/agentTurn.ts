@@ -183,8 +183,8 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
     const rawSteps = generated.steps?.length ? generated.steps : stepsHistory;
     const browserConsoleErrors = consoleErrors();
     const tokenUsage = extractTokenUsage(
-      (generated as any).totalUsage ?? (generated as any).usage,
-      stepUsages.length > 0 ? stepUsages : (generated.steps ?? []).map((step: any) => step.usage),
+      generated.usage,
+      stepUsages.length > 0 ? stepUsages : (generated.steps ?? []).map((step) => step.usage),
     );
 
     return {

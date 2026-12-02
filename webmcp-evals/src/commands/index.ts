@@ -20,7 +20,7 @@ import {
   SimulationConfig,
   WebmcpConfig,
 } from "../types/config.js";
-import { Eval, FunctionCall } from "../types/evals.js";
+import { type CaseMetricsSummary, Eval, FunctionCall, type TestResult } from "../types/evals.js";
 import { Tool, ToolsSchema } from "../types/tools.js";
 import {
   executeLocalEvals,
@@ -32,14 +32,20 @@ import {
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
 import { loadSimulations } from "../simulate/loadSimulations.js";
 import { renderReport, renderWebmcpReport } from "../report/report.js";
+import { renderSimulationReport } from "../report/simulationReport.js";
 import {
-  renderSimulationReport,
-  summarizeSimulationLlmMetrics,
-} from "../report/simulationReport.js";
+  caseMetricsHeading,
+  caseMetricsSummaryItems,
+  caseRunMetricsTable,
+  caseRunRows,
+  type CaseRunRow,
+  type MetricsTable,
+  toolFailureExamples,
+  toolMetricsTable,
+} from "../report/caseMetricsFormat.js";
 import { createBackend, type RunEvent } from "../backends/index.js";
 import { analyzeEvalReport, ANALYZER_MODEL_DEFAULT, formatShortTitle } from "../analyzer/index.js";
 import { DEFAULT_CONFIRM_POLICY } from "../extension/index.js";
-import { formatTokenUsage } from "../utils/tokenUsage.js";
 
 export interface CommandOptions {
   model: string;
@@ -475,7 +481,7 @@ export function generateSimulationSummaryTable(results: SimulationResults): Tabl
   return table;
 }
 
-function printSimulationSummary(results: SimulationResults, url: string): void {
+export function printSimulationSummary(results: SimulationResults, url: string): void {
   console.log("\n" + chalk.bold.underline("Simulation summary") + ` for ${url}` + "\n");
   console.log(generateSimulationSummaryTable(results).toString());
 
@@ -490,25 +496,14 @@ function printSimulationSummary(results: SimulationResults, url: string): void {
       "\n",
   );
 
-  const llmSummary = summarizeSimulationLlmMetrics(results.results);
-  if (llmSummary) {
-    const parts: string[] = [];
-    if (llmSummary.totalLlmSteps !== undefined && llmSummary.runsWithLlmSteps !== undefined) {
-      parts.push(
-        `LLM steps: ${llmSummary.totalLlmSteps} (${llmSummary.runsWithLlmSteps}/${llmSummary.runCount} runs)`,
-      );
-    }
-    const tokenLabel = formatTokenUsage(llmSummary.tokenUsage);
-    if (tokenLabel && llmSummary.runsWithTokenUsage !== undefined) {
-      parts.push(
-        `tokens: ${tokenLabel} (${llmSummary.runsWithTokenUsage}/${llmSummary.runCount} runs)`,
-      );
-    }
-    if (parts.length > 0) {
-      console.log(chalk.bold("Agent LLM metrics"));
-      console.log(chalk.dim(`  ${parts.join(" · ")}`));
-      console.log("");
-    }
+  if (results.caseMetricsSummary) {
+    console.log(
+      formatCaseMetricsReport(
+        results.caseMetricsSummary,
+        caseRunRows(results.results, (result) => result.simulation.name),
+      ),
+    );
+    console.log("");
   }
 }
 
@@ -674,7 +669,54 @@ export function generateConsoleSummaryTable(finalResults: any): Table.Table {
   return table;
 }
 
-function printConsoleSummary(finalResults: any): void {
+/** Keeps one tool failure on one console line. */
+const FAILURE_PREVIEW_LENGTH = 160;
+
+function toConsoleTable(table: MetricsTable): string {
+  const consoleTable = new Table({
+    head: table.headers,
+    style: { head: ["whiteBright"], border: ["grey"] },
+  });
+  consoleTable.push(...table.rows);
+  return consoleTable.toString();
+}
+
+/**
+ * The case metrics printed under a summary table: the rollup, one row per case
+ * run, and one row per tool. Each part appears only when the run measured it,
+ * so `local`, which has no page, prints no tool table.
+ */
+export function formatCaseMetricsReport(
+  summary: CaseMetricsSummary,
+  caseRuns: readonly CaseRunRow[],
+): string {
+  const lines = [
+    `${chalk.bold(caseMetricsHeading(summary))} (per case run)`,
+    ...caseMetricsSummaryItems(summary).map((item) => chalk.dim(`  ${item.label}: ${item.value}`)),
+  ];
+  if (caseRuns.length > 0) {
+    lines.push("", toConsoleTable(caseRunMetricsTable(caseRuns)));
+  }
+  const toolTable = toolMetricsTable(summary);
+  if (toolTable.rows.length > 0) {
+    lines.push("", chalk.bold("Tool metrics"), toConsoleTable(toolTable));
+  }
+  const failures = toolFailureExamples(summary);
+  if (failures.length > 0) {
+    lines.push("", chalk.bold("Failed tool calls, one example per tool"));
+    for (const { label, value } of failures) {
+      const firstLine = value.split("\n")[0].trim();
+      const preview =
+        firstLine.length > FAILURE_PREVIEW_LENGTH
+          ? `${firstLine.slice(0, FAILURE_PREVIEW_LENGTH - 1)}…`
+          : firstLine;
+      lines.push(chalk.dim(`  ${label}: ${preview}`));
+    }
+  }
+  return lines.join("\n");
+}
+
+export function printConsoleSummary(finalResults: any): void {
   console.log("\n" + chalk.bold.underline("Evaluation summary") + "\n");
   const table = generateConsoleSummaryTable(finalResults);
   console.log(table.toString());
@@ -692,31 +734,13 @@ function printConsoleSummary(finalResults: any): void {
     `\nPass count (steps): ${color(`${finalResults.passCount}/${totalSteps}`)} (${passRate}%)\n`,
   );
 
-  const summary = finalResults.caseMetricsSummary;
+  const summary: CaseMetricsSummary | undefined = finalResults.caseMetricsSummary;
   if (summary) {
-    const duration =
-      summary.totalDurationMs === null
-        ? "unavailable"
-        : `${summary.totalDurationMs} ms (${summary.casesWithDuration}/${summary.caseCount} cases)`;
-    const extras: string[] = [];
-    if (summary.totalLlmSteps !== undefined && summary.casesWithLlmSteps !== undefined) {
-      extras.push(
-        `LLM steps: ${summary.totalLlmSteps} (${summary.casesWithLlmSteps}/${summary.caseCount} cases)`,
-      );
-    }
-    const tokenLabel = formatTokenUsage(summary.tokenUsage);
-    if (tokenLabel && summary.casesWithTokenUsage !== undefined) {
-      extras.push(
-        `tokens: ${tokenLabel} (${summary.casesWithTokenUsage}/${summary.caseCount} cases)`,
-      );
-    }
-    const extraSuffix = extras.length > 0 ? ` · ${extras.join(" · ")}` : "";
-    console.log(chalk.bold("Case / tool metrics") + " (not step pass counts)");
-    console.log(
-      chalk.dim(
-        `  cases: ${summary.caseCount} · duration: ${duration} · attempts: ${summary.attempted} (completed ${summary.completed}, errors ${summary.errors})${extraSuffix}`,
-      ),
+    const caseRuns = caseRunRows(
+      finalResults.results as TestResult[],
+      (result) => result.test.name || "Unnamed Test",
     );
+    console.log(formatCaseMetricsReport(summary, caseRuns));
     console.log("");
   }
 }

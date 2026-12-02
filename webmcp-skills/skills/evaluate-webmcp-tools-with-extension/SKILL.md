@@ -174,6 +174,9 @@ npx webmcp-evals browser \
 - In `browser`, earlier `functioncall` steps of a case run on the live page before the prompt is sent (listed under "World state before the conversation"). Earlier messages are sent as context in the prompt.
 - If the extension shows an error after it made tool calls, those calls are still scored, and the error text is added to the response.
 - If the extension shows an error and made no tool calls, the case is reported as an error.
+- Reports include case metrics: the duration of each case, every tool call the extension made on the page with its outcome and duration, the tool success rate, and a per-tool breakdown. `simulate` also reports how many cases with a failed tool call still passed.
+- A tool call the page had not answered when the case ended is reported as pending and is left out of the success rate.
+- The extension uses its own model, so reports have no LLM steps and no token usage. The case duration includes the 2.5 seconds of idle time that end each turn.
 
 ---
 

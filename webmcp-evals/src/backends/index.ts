@@ -28,20 +28,39 @@ export type { BrowserPage } from "../evaluator/browser.js";
  * `steps` is the per-step trajectory — the model's own text, reasoning, tool
  * calls and tool results for each agent-loop step. Optional so a backend that
  * cannot expose it still satisfies the interface.
+ *
+ * `llmSteps` is the number of LLM steps that finished. A step is one request
+ * to the model and the tool calls it asked for. It is 0 when the first request
+ * failed.
+ *
+ * `tokenUsage` is the token usage summed over those steps. It is omitted
+ * when the provider reports none, and never filled with zeros.
+ *
+ * `error` is set, instead of throwing, when the model run failed, so that the
+ * `llmSteps` and `tokenUsage` of the steps that finished are not lost. The
+ * evaluator reports the case as an error.
  */
 export type LocalEvalResult = {
   toolCalls: ToolCall[];
   text?: string;
   steps?: TrajectoryStep[];
+  llmSteps: number;
+  tokenUsage?: LlmTokenUsage;
+  error?: unknown;
 };
 
+/**
+ * Result of running a single test against a live page. `llmSteps`,
+ * `tokenUsage` and `error` mean what they mean in `LocalEvalResult`.
+ */
 export type BrowserEvalResult = {
   toolCalls: ToolCall[];
   text?: string;
   steps?: TrajectoryStep[];
+  llmSteps: number;
   tokenUsage?: LlmTokenUsage;
   browserConsoleErrors?: BrowserConsoleError[];
-  error?: any;
+  error?: unknown;
 };
 
 export interface Backend {

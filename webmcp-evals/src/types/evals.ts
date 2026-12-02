@@ -96,19 +96,57 @@ export type ToolCallOutcome = {
 };
 
 /**
- * One agent-driven page tool invocation (built-in browser path).
- * `outcome` is protocol completion, not business success — `{ok:false}` may
- * still be `completed`. Missing measurements stay absent (never coerced to 0).
+ * One tool call the agent made on the page.
+ *
+ * `outcome` is about the protocol, not about business success:
+ * - `completed`: the tool answered. If its answer says it failed, for example
+ *   `{ success: false }` or text that starts with "Error:", `reportedFailure`
+ *   holds what it said and the attempt is not counted as a success.
+ * - `error`: the call failed at the protocol level, for example an `Error`
+ *   status, a thrown exception, `isError`, or a tool the page does not have.
+ * - `pending`: the call had not finished when the case ended. It has no
+ *   duration and is left out of the success rate. `pendingReason` says why.
+ *
+ * Missing measurements stay absent (never coerced to 0).
  */
 export type AttemptedToolCallMetric = {
-  /** Distinct per registry instance; two calls with the same tool name stay separate. */
+  /** Distinct within a case/run; two calls with the same tool name stay separate. */
   invocationId: string;
   functionName: string;
   arguments: Record<string, unknown>;
-  outcome: "completed" | "error";
-  /** Wall-clock ms for this attempt; omitted when unavailable. */
+  outcome: "completed" | "error" | "pending";
+  /** Wall-clock ms from the call to the tool's answer; omitted when unavailable. */
   durationMs?: number;
   error?: string;
+  /** What a `completed` attempt's answer said went wrong. */
+  reportedFailure?: string;
+  /**
+   * Why a `pending` attempt had not finished. `form-submission`: a declarative
+   * form tool filled in its form and waits for a person to submit it, which is
+   * how such a tool works. `no-response`: the tool had not answered, which can
+   * mean that it hangs.
+   */
+  pendingReason?: "form-submission" | "no-response";
+};
+
+/**
+ * Tool call counts. `attempted` is recorded in every mode (`local`, `browser`,
+ * `simulate`). The outcome fields (`completed`, `errors`, `reportedFailures`,
+ * `pending`, `unanswered`) are present when tools ran on a live page, where
+ * `attempted` = `completed` + `errors` + `pending`, and omitted in `local` runs.
+ */
+export type ToolAttemptCounts = {
+  attempted: number;
+  /** Calls the tool answered, including those whose answer reported a failure. */
+  completed: number;
+  /** Calls that failed at the protocol level. */
+  errors: number;
+  /** Of `completed`, the calls whose answer reported a failure. */
+  reportedFailures: number;
+  /** Calls that had not finished when the case ended. */
+  pending: number;
+  /** Of `pending`, the calls the tool had not answered. */
+  unanswered: number;
 };
 
 /** Aggregated LLM token counts for one case or summary. Missing counts stay absent. */
@@ -122,15 +160,20 @@ export type LlmTokenUsage = {
 export type CaseRunMetrics = {
   /** Case wall-clock ms (not the sum of parallel tool durations). */
   durationMs?: number;
-  /** Number of LLM generation steps executed for this case; omitted when unavailable. */
+  /**
+   * LLM steps that finished. A step is one request to the agent's model and
+   * the tool calls it asked for. Omitted when unavailable.
+   */
   llmSteps?: number;
-  /** Aggregated LLM token usage across steps; omitted when unavailable. */
+  /** Token usage summed over those steps; omitted when unavailable. */
   tokenUsage?: LlmTokenUsage;
-  toolAttempts: AttemptedToolCallMetric[];
-  attempted: number;
-  completed: number;
-  errors: number;
-};
+  /**
+   * Tool calls the agent made on the page, in call order. Omitted, together
+   * with the outcome fields of `ToolAttemptCounts`, when the run has no page
+   * to observe (`local`, which still records `attempted`).
+   */
+  toolAttempts?: AttemptedToolCallMetric[];
+} & Partial<ToolAttemptCounts>;
 
 export type TestResult = {
   test: Eval;
@@ -154,7 +197,33 @@ export type TestResult = {
   metrics?: CaseRunMetrics;
 };
 
-/** Rollup across cases (one entry per case/run, not per trajectory step). */
+/** One tool's page attempts across every case/run. */
+export type ToolMetricsSummary = { functionName: string } & ToolAttemptCounts & {
+    /**
+     * Share of the attempts that finished (`completed` + `errors`) that
+     * succeeded, from 0 to 1; null when none finished.
+     */
+    successRate: number | null;
+    /** Number of cases in which the agent called this tool. */
+    caseCount: number;
+    /** Number of attempts with a known duration. */
+    attemptsWithDuration: number;
+    /** Sum of known attempt durations only; null when no attempt reported one. */
+    totalDurationMs: number | null;
+    /** Longest known attempt duration; null when no attempt reported one. */
+    maxDurationMs: number | null;
+    /** What one failed attempt said: its error, or the failure its answer reported. */
+    sampleFailure?: string;
+  };
+
+/**
+ * Rollup across cases (one entry per case/run, not per trajectory step).
+ *
+ * A group of fields that no case reported is left out, because the command
+ * cannot measure it: `local` has no page tool attempts, and `--extension` runs
+ * have no LLM steps or tokens. Inside a group that is present, a value that
+ * could not be computed is `null`.
+ */
 export type CaseMetricsSummary = {
   caseCount: number;
   casesWithDuration: number;
@@ -166,12 +235,36 @@ export type CaseMetricsSummary = {
   totalLlmSteps?: number;
   /** Number of cases that reported token usage; omitted when none did. */
   casesWithTokenUsage?: number;
-  /** Summed token usage across cases that reported usage; omitted when none did. */
+  /**
+   * Token usage summed across the cases that reported usage; omitted when none
+   * did. A count is present only when every one of those cases reported it.
+   */
   tokenUsage?: LlmTokenUsage;
-  attempted: number;
-  completed: number;
-  errors: number;
-};
+  /**
+   * Number of cases that reported tool calls (`attempted`). In `local` runs
+   * only `casesWithToolAttempts` and `attempted` are populated; the outcome
+   * fields, `toolSuccessRate`, `toolBreakdown`, and recovery fields are
+   * omitted because tools are not executed on a real page.
+   */
+  casesWithToolAttempts?: number;
+  /**
+   * Share of the attempts that finished (`completed` + `errors`) that
+   * succeeded, from 0 to 1; null when none finished.
+   */
+  toolSuccessRate?: number | null;
+  /** Per-tool breakdown of the attempts, sorted by tool name. */
+  toolBreakdown?: ToolMetricsSummary[];
+  /**
+   * Recovery, for goal-oriented runs only (`simulate`), where a pass means the
+   * goal was reached: the cases that got a verdict and had at least one tool
+   * attempt that ended in an error or reported a failure.
+   */
+  casesWithFailedAttempts?: number;
+  /** Of `casesWithFailedAttempts`, the cases that still passed. */
+  recoveredCases?: number;
+  /** `recoveredCases / casesWithFailedAttempts`, from 0 to 1; null when no case qualified. */
+  recoveryRate?: number | null;
+} & Partial<ToolAttemptCounts>;
 
 export type TestResults = {
   results: Array<TestResult>;
@@ -181,6 +274,6 @@ export type TestResults = {
   failCount: number;
   /** The extension the evals ran against (`--extension` only). */
   extension?: { id: string; name: string };
-  /** Built-in browser metrics rollup; omitted when no case metrics were recorded. */
+  /** Case metrics rollup; omitted when no case metrics were recorded. */
   caseMetricsSummary?: CaseMetricsSummary;
 };

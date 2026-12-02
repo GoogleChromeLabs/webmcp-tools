@@ -4,12 +4,13 @@
  */
 
 import { Config, WebmcpConfig } from "../types/config.js";
-import { Eval, TestResult, TestResults } from "../types/evals.js";
+import { CaseRunMetrics, Eval, TestResult, TestResults } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
 import { countExpectedCalls, evaluateExecutionTrajectory } from "../utils.js";
 import { Backend, RunEvent } from "../backends/index.js";
 
 import { Tool } from "../types/tools.js";
+import { buildCaseRunMetrics, type CaseLlmMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
 import { MockResolver } from "./mockResolver.js";
 import { LocalToolRegistry } from "./toolRegistry.js";
 
@@ -39,11 +40,31 @@ export async function executeLocalEvals(
   for (let r = 0; r < runs; r++) {
     for (const test of tests) {
       testCount++;
+      const caseStartedAt = performance.now();
+      let llm: CaseLlmMetrics | undefined;
+      let toolCalls: number | undefined;
+      let metrics: CaseRunMetrics | undefined;
+      // Built once: every row of this case shares one object, so the rollup counts the
+      // case once, also when an error row follows its step rows. `local` does not
+      // execute tools on a real page, so there are no tool outcomes or durations.
+      const caseMetrics = () =>
+        (metrics ??= buildCaseRunMetrics({
+          durationMs: Math.round(performance.now() - caseStartedAt),
+          llm,
+          toolCalls,
+        }));
       try {
         const resolver = new MockResolver(test.expectedCall);
         const registry = new LocalToolRegistry(tools, resolver);
         const response = await backend.executeLocalEvals(test, registry);
+        llm = response;
+
+        if (response.error) {
+          throw response.error;
+        }
+
         const executedCalls: ToolCall[] = response.toolCalls;
+        toolCalls = executedCalls.length;
 
         const trajectories = test.expectedCall
           ? evaluateExecutionTrajectory(test.expectedCall, executedCalls)
@@ -55,6 +76,7 @@ export async function executeLocalEvals(
             response: null,
             outcome: "pass",
             trajectory: response.steps,
+            metrics: caseMetrics(),
             runIndex: r + 1,
             stepIndex: 1,
           };
@@ -75,6 +97,7 @@ export async function executeLocalEvals(
               response: traj.actual,
               outcome: traj.outcome,
               trajectory: response.steps,
+              metrics: caseMetrics(),
               runIndex: r + 1,
               stepIndex: stepIndex++,
             };
@@ -103,6 +126,7 @@ export async function executeLocalEvals(
           test,
           response: null as any,
           outcome: "error",
+          metrics: caseMetrics(),
           runIndex: r + 1,
           stepIndex: 1,
         };
@@ -114,11 +138,13 @@ export async function executeLocalEvals(
     }
   }
 
+  const caseMetricsSummary = summarizeCaseMetrics(testResults);
   return {
     results: testResults,
     testCount,
     passCount,
     failCount,
     errorCount,
+    ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
   };
 }

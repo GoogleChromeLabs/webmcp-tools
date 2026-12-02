@@ -65,6 +65,7 @@ describe("runConversation", () => {
 
     assert.strictEqual(result.endedBy, "user");
     assert.strictEqual(result.turnsUsed, 1);
+    assert.strictEqual(result.agentTurnsStarted, 1);
     assert.strictEqual(result.closingMessage, "Perfect, thanks.");
     assert.strictEqual(result.turns[0].agentText, "Added a leather jacket to your cart.");
   });
@@ -114,6 +115,9 @@ describe("runConversation", () => {
     assert.strictEqual(result.endedBy, "timeout");
     assert.ok(Date.now() - startedAt < 2_000, "the budget must not be waited out");
     assert.strictEqual(result.error, undefined, "a timeout is not an error");
+    // The turn left no trace, so only this count says that the agent was asked.
+    assert.strictEqual(result.turnsUsed, 0);
+    assert.strictEqual(result.agentTurnsStarted, 1);
   });
 
   it("keeps the turns completed before the clock ran out", async () => {
@@ -228,6 +232,7 @@ describe("runConversation", () => {
     assert.strictEqual(result.endedBy, "error");
     assert.match((result.error as Error).message, /empty message/i);
     assert.strictEqual(agent.seen.length, 0);
+    assert.strictEqual(result.agentTurnsStarted, 0);
   });
 
   it("carries the agent's own tool traffic into the next turn", async () => {
@@ -279,7 +284,7 @@ describe("runConversation", () => {
     assert.strictEqual(result.endedBy, "user");
   });
 
-  it("sums agentLlmSteps and agentTokenUsage across turns and preserves partial timeout metrics", async () => {
+  it("records each turn's LLM steps and token usage, also for a turn the budget cut off", async () => {
     const user = scriptedUser([
       { message: "Find a jacket.", done: false },
       { message: "Add it to cart.", done: false },
@@ -308,18 +313,14 @@ describe("runConversation", () => {
     };
 
     const result = await runConversation(request(), deps(user.fn, agent));
-    assert.strictEqual(result.agentLlmSteps, 3);
-    assert.deepStrictEqual(result.agentTokenUsage, {
-      inputTokens: 240,
-      outputTokens: 50,
-      totalTokens: 290,
-    });
-    assert.strictEqual(result.turns[0].llmSteps, 2);
-    assert.deepStrictEqual(result.turns[1].tokenUsage, {
-      inputTokens: 140,
-      outputTokens: 20,
-      totalTokens: 160,
-    });
+    assert.deepStrictEqual(
+      result.turns.map((turn) => [turn.llmSteps, turn.tokenUsage]),
+      [
+        [2, { inputTokens: 100, outputTokens: 30, totalTokens: 130 }],
+        [1, { inputTokens: 140, outputTokens: 20, totalTokens: 160 }],
+      ],
+    );
+    assert.strictEqual(result.agentTurnsStarted, 2);
 
     const timeoutUser = scriptedUser([{ message: "Do something slow.", done: false }]);
     const slowAgent = async (turnRequest: AgentTurnRequest): Promise<AgentTurnResult> => {
@@ -338,15 +339,16 @@ describe("runConversation", () => {
       deps(timeoutUser.fn, slowAgent),
     );
     assert.strictEqual(timedOut.endedBy, "timeout");
-    assert.strictEqual(timedOut.agentLlmSteps, 1);
-    assert.deepStrictEqual(timedOut.agentTokenUsage, {
+    assert.strictEqual(timedOut.turns.length, 1);
+    assert.strictEqual(timedOut.turns[0].llmSteps, 1);
+    assert.deepStrictEqual(timedOut.turns[0].tokenUsage, {
       inputTokens: 70,
       outputTokens: 12,
       totalTokens: 82,
     });
   });
 
-  it("omits agentLlmSteps and agentTokenUsage when turns do not report them (e.g. extension runs)", async () => {
+  it("leaves LLM steps and token usage out of turns that do not report them (e.g. extension runs)", async () => {
     const user = scriptedUser([
       { message: "Remove the hat.", done: false },
       { message: "Done.", done: true },
@@ -356,9 +358,7 @@ describe("runConversation", () => {
     });
 
     const result = await runConversation(request(), deps(user.fn, extensionLikeAgent.fn));
-    assert.strictEqual(result.agentLlmSteps, undefined);
-    assert.strictEqual(result.agentTokenUsage, undefined);
-    assert.strictEqual(result.turns[0].llmSteps, undefined);
-    assert.strictEqual(result.turns[0].tokenUsage, undefined);
+    assert.ok(!("llmSteps" in result.turns[0]));
+    assert.ok(!("tokenUsage" in result.turns[0]));
   });
 });

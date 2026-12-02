@@ -18,6 +18,7 @@ import { MockResolver } from "../evaluator/mockResolver.js";
 
 // Mock the AI module since we don't want to actually hit the LLM during unit tests
 import * as ai from "ai";
+import { MockLanguageModelV3 } from "ai/test";
 
 describe("VercelBackend", () => {
   describe("executeLocalEvals prompt generation", () => {
@@ -97,6 +98,151 @@ describe("VercelBackend", () => {
       // Final user message
       assert.strictEqual(capturedPayload.messages[3].role, "user");
       assert.strictEqual(capturedPayload.messages[3].content, "Remove it.");
+    });
+  });
+
+  describe("executeLocalEvals LLM metrics", () => {
+    const toppingTool: Tool = {
+      functionName: "add_topping",
+      description: "Adds a topping",
+      parameters: { type: "object", properties: { topping: { type: "string" } } },
+    };
+    const evalCase: Eval = {
+      name: "Local usage tracking",
+      messages: [{ role: "user", type: "message", content: "Add onion" }],
+      expectedCall: [{ functionName: "add_topping" }],
+    };
+    const usage = (input: number, output: number) => ({
+      inputTokens: { total: input, noCache: input, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: output, text: output, reasoning: 0 },
+    });
+
+    /** What a provider sends when it reports no token counts for a request. */
+    const noUsage = {
+      inputTokens: {
+        total: undefined,
+        noCache: undefined,
+        cacheRead: undefined,
+        cacheWrite: undefined,
+      },
+      outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+    };
+
+    /**
+     * A backend whose model calls `add_topping` first, and then answers or fails.
+     * With `firstStep: "fails"`, its first request fails.
+     */
+    function backendWithTwoStepModel(
+      secondStep: "answers" | "answers without usage" | "fails",
+      firstStep: "calls the tool" | "fails" = "calls the tool",
+    ): VercelBackend {
+      let requests = 0;
+      const backend = new VercelBackend({ model: "gemini-3-flash-preview" } as any);
+      (backend as any).aiModel = new MockLanguageModelV3({
+        doGenerate: async () => {
+          requests += 1;
+          if (firstStep === "fails") {
+            throw new Error("invalid API key");
+          }
+          if (requests === 1) {
+            return {
+              content: [
+                {
+                  type: "tool-call",
+                  toolCallId: "call-1",
+                  toolName: "add_topping",
+                  input: JSON.stringify({ topping: "onion" }),
+                },
+              ],
+              finishReason: { unified: "tool-calls", raw: "tool_calls" },
+              usage: usage(100, 20),
+              warnings: [],
+            };
+          }
+          if (secondStep === "fails") {
+            throw new Error("provider failure");
+          }
+          return {
+            content: [{ type: "text", text: "Added." }],
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: secondStep === "answers" ? usage(150, 30) : noUsage,
+            warnings: [],
+          };
+        },
+      });
+      return backend;
+    }
+
+    it("reports the steps and the token total of a multi-step run", async () => {
+      const registry = new LocalToolRegistry(
+        [toppingTool],
+        new MockResolver(evalCase.expectedCall),
+      );
+      const result = await backendWithTwoStepModel("answers").executeLocalEvals(evalCase, registry);
+
+      assert.strictEqual(result.error, undefined);
+      assert.deepStrictEqual(
+        result.toolCalls.map((call) => call.functionName),
+        ["add_topping"],
+      );
+      assert.strictEqual(result.steps?.length, 2);
+      assert.strictEqual(result.llmSteps, 2);
+      assert.deepStrictEqual(result.tokenUsage, {
+        inputTokens: 250,
+        outputTokens: 50,
+        totalTokens: 300,
+      });
+    });
+
+    it("returns the steps and tokens of the steps that finished when a later request fails", async () => {
+      const registry = new LocalToolRegistry(
+        [toppingTool],
+        new MockResolver(evalCase.expectedCall),
+      );
+      const result = await backendWithTwoStepModel("fails").executeLocalEvals(evalCase, registry);
+
+      assert.ok(result.error instanceof Error);
+      assert.strictEqual(result.error.message, "provider failure");
+      assert.deepStrictEqual(result.toolCalls, []);
+      assert.strictEqual(result.llmSteps, 1);
+      assert.deepStrictEqual(result.tokenUsage, {
+        inputTokens: 100,
+        outputTokens: 20,
+        totalTokens: 120,
+      });
+    });
+
+    it("reports no token usage when a step finished without any, not a total that leaves it out", async () => {
+      const registry = new LocalToolRegistry(
+        [toppingTool],
+        new MockResolver(evalCase.expectedCall),
+      );
+      const result = await backendWithTwoStepModel("answers without usage").executeLocalEvals(
+        evalCase,
+        registry,
+      );
+
+      assert.strictEqual(result.error, undefined);
+      assert.strictEqual(result.llmSteps, 2);
+      // The first step used 120 tokens. Reporting 120 would look like the total of both.
+      assert.ok(!("tokenUsage" in result));
+    });
+
+    it("returns zero steps and no token usage when the first request fails", async () => {
+      const registry = new LocalToolRegistry(
+        [toppingTool],
+        new MockResolver(evalCase.expectedCall),
+      );
+      const result = await backendWithTwoStepModel("answers", "fails").executeLocalEvals(
+        evalCase,
+        registry,
+      );
+
+      assert.ok(result.error instanceof Error);
+      assert.deepStrictEqual(result.toolCalls, []);
+      // No step finished: a real zero, and the same for every backend.
+      assert.strictEqual(result.llmSteps, 0);
+      assert.ok(!("tokenUsage" in result));
     });
   });
 
@@ -426,7 +572,7 @@ describe("VercelBackend", () => {
       ]);
     });
 
-    it("records tokenUsage from totalUsage and preserves partial step usage on error", async (t) => {
+    it("adds up the token usage of the steps, and keeps the steps that finished on error", async (t) => {
       const dummyRegistry: ToolRegistry = {
         getCurrentTools: () => [],
         executeTool: async () => ({}),
@@ -441,28 +587,48 @@ describe("VercelBackend", () => {
         url: "http://localhost:3000",
       } as any);
 
-      t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
-        this.settings.onStepFinish({
-          stepNumber: 1,
-          finishReason: "tool-calls",
-          text: "",
-          toolCalls: [],
-          toolResults: [],
-          usage: { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
+      const step = { text: "Done", toolCalls: [], toolResults: [] };
+      /** A run whose steps report the given usages, and whose SDK total is `total`. */
+      const runWith = (stepUsages: unknown[], total: unknown) =>
+        t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+          stepUsages.forEach((usage, index) =>
+            this.settings.onStepFinish({
+              stepNumber: index,
+              finishReason: "tool-calls",
+              ...step,
+              usage,
+            }),
+          );
+          return { steps: stepUsages.map(() => step), text: "Done", usage: total };
         });
-        return {
-          steps: [{ text: "Done", toolCalls: [], toolResults: [] }],
-          text: "Done",
-          totalUsage: { inputTokens: 220, outputTokens: 60, totalTokens: 280 },
-        };
-      });
 
+      runWith(
+        [
+          { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
+          { inputTokens: 120, outputTokens: 35, totalTokens: 155 },
+        ],
+        // Not the sum of the steps, to show which of the two is reported.
+        { inputTokens: 999, outputTokens: 999, totalTokens: 1998 },
+      );
       const okResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      assert.strictEqual(okResult.llmSteps, 2);
       assert.deepStrictEqual(okResult.tokenUsage, {
         inputTokens: 220,
         outputTokens: 60,
         totalTokens: 280,
       });
+
+      // A step that reports no usage: the SDK total counts it as zero, the result does not.
+      runWith(
+        [
+          { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
+          { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined },
+        ],
+        { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
+      );
+      const partial = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      assert.strictEqual(partial.llmSteps, 2);
+      assert.ok(!("tokenUsage" in partial));
 
       t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
         this.settings.onStepFinish({
@@ -478,11 +644,21 @@ describe("VercelBackend", () => {
 
       const errResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
       assert.ok(errResult.error instanceof Error);
+      assert.strictEqual(errResult.llmSteps, 1);
       assert.deepStrictEqual(errResult.tokenUsage, {
         inputTokens: 90,
         outputTokens: 15,
         totalTokens: 105,
       });
+
+      t.mock.method(ai.ToolLoopAgent.prototype, "generate", async () => {
+        throw new Error("invalid API key");
+      });
+
+      const failedAtOnce = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      assert.ok(failedAtOnce.error instanceof Error);
+      assert.strictEqual(failedAtOnce.llmSteps, 0);
+      assert.ok(!("tokenUsage" in failedAtOnce));
     });
   });
 });

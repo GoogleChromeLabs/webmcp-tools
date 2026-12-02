@@ -6,6 +6,7 @@
 import * as assert from "node:assert";
 import { describe, it } from "node:test";
 import { renderSimulationReport } from "../report/simulationReport.js";
+import { buildCaseRunMetrics, summarizeCaseMetrics } from "../evaluator/caseMetrics.js";
 import { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
 import { SimulationConfig } from "../types/config.js";
 
@@ -48,6 +49,7 @@ function result(overrides: Partial<SimulationResult> = {}): SimulationResult {
       ],
       closingMessage: "Great, thanks.",
       turnsUsed: 1,
+      agentTurnsStarted: 1,
       durationMs: 800,
       endedBy: "user",
     },
@@ -213,6 +215,7 @@ describe("renderSimulationReport", () => {
               },
             ],
             turnsUsed: 1,
+            agentTurnsStarted: 1,
             durationMs: 100,
             endedBy: "singleTurn",
           },
@@ -362,32 +365,109 @@ describe("renderSimulationReport", () => {
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   });
 
-  it("renders per-run and aggregate agent LLM steps and token usage when present, and omits them when absent", () => {
+  it("renders case metrics per run and in the summary, in the words every report uses", () => {
     const withoutMetrics = renderSimulationReport(config, resultsOf([result()]));
-    assert.ok(!withoutMetrics.includes("Agent LLM metrics"));
-    assert.ok(!withoutMetrics.includes("LLM step"));
+    assert.doesNotMatch(withoutMetrics, /Case metrics|Case \/ tool metrics|LLM steps/);
 
     const r1 = result({
       runIndex: 1,
-      conversation: {
-        ...result().conversation!,
-        agentLlmSteps: 3,
-        agentTokenUsage: { inputTokens: 300, outputTokens: 80, totalTokens: 380 },
-      },
+      metrics: buildCaseRunMetrics({
+        durationMs: 1200,
+        llm: {
+          llmSteps: 3,
+          tokenUsage: { inputTokens: 300, outputTokens: 80, totalTokens: 380 },
+        },
+        toolAttempts: [
+          {
+            invocationId: "inv-1",
+            functionName: "removeFromCart",
+            arguments: { productId: "p9" },
+            outcome: "completed",
+            durationMs: 15,
+            reportedFailure: "tool reported failure: Unknown item",
+          },
+          {
+            invocationId: "inv-2",
+            functionName: "removeFromCart",
+            arguments: { productId: "p4" },
+            outcome: "completed",
+            durationMs: 25,
+          },
+        ],
+      }),
     });
     const r2 = result({
       runIndex: 2,
-      conversation: {
-        ...result().conversation!,
-        agentLlmSteps: 1,
-      },
+      outcome: "fail",
+      metrics: buildCaseRunMetrics({
+        durationMs: 800,
+        llm: { llmSteps: 1 },
+        toolAttempts: [
+          {
+            invocationId: "inv-1",
+            functionName: "checkout",
+            arguments: {},
+            outcome: "pending",
+            pendingReason: "no-response",
+          },
+        ],
+      }),
     });
-    const withMetrics = renderSimulationReport(config, resultsOf([r1, r2]));
-    assert.match(withMetrics, /3 LLM steps/);
-    assert.match(withMetrics, /1 LLM step</);
-    assert.match(withMetrics, /tokens: 380 \(in 300 \/ out 80\)/);
-    assert.match(withMetrics, /Agent LLM metrics/);
-    assert.match(withMetrics, /LLM steps: 4 across 2\/2 run\(s\)/);
-    assert.match(withMetrics, /tokens: 380 \(in 300 \/ out 80\) across 1\/2 run\(s\)/);
+    const results = [r1, r2];
+    const withMetrics = renderSimulationReport(config, {
+      ...resultsOf(results),
+      caseMetricsSummary: summarizeCaseMetrics(results, { recovery: true }),
+    });
+
+    // Per run.
+    assert.match(
+      withMetrics,
+      /duration: 1200 ms · tool calls: 2 \(succeeded 1, reported a failure 1, errors 0\) · LLM steps: 3 · tokens: 380 \(in 300 \/ out 80\)/,
+    );
+    assert.match(
+      withMetrics,
+      /inv-1<\/span> removeFromCart: completed \(15 ms\) — tool reported failure: Unknown item/,
+    );
+    assert.match(
+      withMetrics,
+      /duration: 800 ms · tool calls: 1 \(succeeded 0, errors 0, pending 1\) · LLM steps: 1</,
+    );
+    assert.match(
+      withMetrics,
+      /inv-1<\/span> checkout: pending — no response before the case run ended/,
+    );
+
+    // Across runs.
+    assert.match(withMetrics, /<h3[^>]*>Case \/ tool metrics<\/h3>/);
+    assert.match(withMetrics, /case runs: 2</);
+    assert.match(withMetrics, /case duration: total 2000 ms, average 1000 ms \(2\/2 case runs\)/);
+    assert.match(withMetrics, /tool success rate: 50\.0% \(1 of 2 calls that finished\)/);
+    assert.match(withMetrics, /tool calls without a response: 1 /);
+    assert.match(
+      withMetrics,
+      /recovery: 1\/1 case runs with a failed tool call still passed \(100\.0%\)/,
+    );
+    assert.match(withMetrics, /LLM steps: total 4, average 2\.0 \(2\/2 case runs\)/);
+    assert.match(
+      withMetrics,
+      /tokens: total 380 \(in 300 \/ out 80\), average 380 \(1\/2 case runs\)/,
+    );
+    assert.match(withMetrics, />Tool metrics<\/h4>/);
+  });
+
+  it("says that an extension's LLM steps and tokens cannot be observed", () => {
+    const run = result({
+      metrics: buildCaseRunMetrics({ durationMs: 500, toolAttempts: [] }),
+    });
+    const html = renderSimulationReport(config, {
+      ...resultsOf([run]),
+      extension: { id: "a".repeat(32), name: "WebMCP Extension" },
+      caseMetricsSummary: summarizeCaseMetrics([run], { recovery: true }),
+    });
+    assert.match(html, /The extension uses its own model/);
+    assert.match(html, /tool calls: 0 \(succeeded 0, errors 0\)/);
+    assert.match(html, /tool success rate: unavailable \(no call finished\)/);
+    assert.match(html, /no tool calls recorded/);
+    assert.doesNotMatch(html, /recovery:/);
   });
 });
