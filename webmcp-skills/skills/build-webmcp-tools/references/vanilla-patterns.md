@@ -235,7 +235,7 @@ document.modelContext.addEventListener("toolchange", async () => {
 
 ## 6. Store Integration Pattern (Vue Pinia, Svelte Stores)
 
-When connecting tools to reactive stores outside of React, wrap registration in a lifecycle hook:
+Register the tool in a component lifecycle hook. Here `addItem()` returns the count after this add. The store's synchronous `refreshVisibleCart(count)` dispatches that count to the header, which renders it in `<span data-cart-count>`.
 
 ```javascript
 // Example: Vue 3 Composable or Svelte onMount
@@ -258,8 +258,17 @@ export function useWebMcpCart(cartStore) {
         },
         async execute({ itemId, quantity = 1 }) {
           try {
-            await cartStore.addItem(itemId, quantity);
-            return `Added ${quantity} of ${itemId} to cart. Total items: ${cartStore.count}.`;
+            const count = await cartStore.addItem(itemId, quantity);
+            const confirmed = await refreshCartBadge(cartStore, count).catch(() => false);
+            if (!confirmed) {
+              return {
+                error:
+                  "Item added, but the cart badge is unconfirmed. Refresh the cart before adding again.",
+                code: "CART_UI_UNCONFIRMED",
+                retryable: true,
+              };
+            }
+            return `Added ${quantity} of ${itemId} to cart. Total items: ${count}.`;
           } catch (err) {
             // Resolve a structured error: an unhandled throw reaches the agent only as OperationError
             return {
@@ -276,5 +285,21 @@ export function useWebMcpCart(cartStore) {
 
   // Teardown
   return () => controller.abort();
+}
+
+async function refreshCartBadge(cartStore, count) {
+  cartStore.refreshVisibleCart(count);
+  const deadline = performance.now() + 1000;
+  while (performance.now() < deadline) {
+    const badge = document.querySelector("[data-cart-count]");
+    if (
+      badge?.textContent.trim() === String(count) &&
+      badge.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    ) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
 }
 ```
