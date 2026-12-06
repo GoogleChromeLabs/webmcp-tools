@@ -127,7 +127,8 @@ A curated list of awesome WebMCP demos, libraries, and tools.
   - **Example Prompt:** "Build a monthly budget for a family of four with totals and a chart."
 - [BrickifyMe](https://www.brickifyme.com/) - Turns a photo of a person into a digital LEGO-style minifigure portrait. Every page registers four WebMCP tools through `document.modelContext`: `find_figure_ideas` (idea pages by profession, gift occasion or avatar platform), `get_pricing`, `check_my_credits` and `start_checkout`. The first three only read data. `start_checkout` opens Stripe Checkout, where the person confirms the payment.
   - **Example Prompt:** "I want a LEGO-style figure of my sister as a retirement gift. Which page fits, and what does it cost?"
-
+- [Try WebMCP by MergeSafe](https://mergesafe.dev/try-webmcp/) - An interactive hotel booking playground with six imperative WebMCP tools, an integrated Inspector, native and polyfill support, and human confirmation for simulated reservations.
+  - Example Prompt: "Find hotels in Paris for two guests under $250 per night, check room availability, and book a room after my approval."
 ## Libraries & Tools
 
 - [webmcp-types](https://www.npmjs.com/package/webmcp-types) - TypeScript type definitions for WebMCP.
