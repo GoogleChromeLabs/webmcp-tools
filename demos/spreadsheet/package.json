@@ -12,13 +12,13 @@
     "format": "oxfmt --write"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "eslint-plugin-license-header": "^0.9.0",
-    "oxfmt": "^0.75.0",
-    "oxlint": "^1.90.0",
-    "puppeteer-core": "^25.16.0",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "puppeteer-core": "^25.19.0",
     "typescript": "~6.0.3",
-    "vite": "^8.3.5",
-    "webmcp-types": "^0.1.10"
+    "vite": "^8.4.0",
+    "webmcp-types": "^0.2.1"
   }
 }
