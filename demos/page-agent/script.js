@@ -36,10 +36,14 @@ async function syncExecuteBatchTool() {
   if (codeModeCheckbox.checked) {
     codeModeAbortController = new AbortController();
     const { registerExecuteBatchTool } = await import('../shared/webmcp-batch.js');
-    await registerExecuteBatchTool({
-      signal: codeModeAbortController.signal,
-      fromOrigins: [new URL(iframe.src).origin],
-    });
+    try {
+      await registerExecuteBatchTool({
+        signal: codeModeAbortController.signal,
+        fromOrigins: [new URL(iframe.src).origin],
+      });
+    } catch (err) {
+      if (err?.name !== 'AbortError') console.error(err);
+    }
   }
 }
 
