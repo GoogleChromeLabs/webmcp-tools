@@ -25,19 +25,7 @@ const call = (name, args = {}) =>
       const mc = document.modelContext;
       const t = (await mc.getTools()).find((t) => t.name === name);
       if (!t) return { MISSING: name };
-      let raw;
-      try {
-        raw = await mc.executeTool(t, args);
-      } // Chrome 155+: plain object input
-      catch (e) {
-        if (!String(e?.message).startsWith("Failed to parse input")) throw e;
-        raw = await mc.executeTool(t, JSON.stringify(args));
-      }
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return raw;
-      }
+      return JSON.parse(await mc.executeTool(t, args));
     },
     name,
     args,

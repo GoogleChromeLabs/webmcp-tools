@@ -30,15 +30,23 @@ async function logExposedTools() {
   );
 }
 
-codeModeCheckbox.addEventListener('change', async () => {
-  chat = null;
-
+async function syncExecuteBatchTool() {
   codeModeAbortController?.abort();
+  codeModeAbortController = null;
   if (codeModeCheckbox.checked) {
     codeModeAbortController = new AbortController();
     const { registerExecuteBatchTool } = await import('../shared/webmcp-batch.js');
-    await registerExecuteBatchTool({ signal: codeModeAbortController.signal });
+    await registerExecuteBatchTool({
+      signal: codeModeAbortController.signal,
+      fromOrigins: [new URL(iframe.src).origin],
+    });
   }
+}
+
+codeModeCheckbox.addEventListener('change', async () => {
+  chat = null;
+
+  await syncExecuteBatchTool();
 
   appendMessage(
     'System',
@@ -124,6 +132,7 @@ function loadUrl() {
   chat = null;
   iframe.allow = `tools ${new URL(url).origin}`;
   iframe.src = url;
+  syncExecuteBatchTool();
   urlInput.blur();
 }
 
@@ -192,8 +201,8 @@ async function handleUserSubmit() {
             const tool = tools.find((t) => t.name == name);
             const result = await document.modelContext.executeTool(tool, args);
 
-            if (codeModeCheckbox.checked && name === 'execute_batch' && result && Array.isArray(result.outputs)) {
-              for (const out of result.outputs) {
+            if (codeModeCheckbox.checked && name === 'execute_batch' && result) {
+              for (const out of JSON.parse(result)?.outputs ?? []) {
                 if (out.success) {
                   appendMessage(
                     'Console',
