@@ -124,6 +124,11 @@ addExtensionOptions(
     .requiredOption("-u, --url <url>", "Target web page URL")
     .requiredOption("-e, --evals <path>", "Path to evals test suite JSON file")
     .option(
+      "--codemode",
+      "Run the built-in agent in code mode via @swissspidy/webmcp-codemode (QuickJS sandbox calling WebMCP tools across navigations)",
+      false,
+    )
+    .option(
       "--timeout <milliseconds>",
       "Timeout per page navigation, extension panel readiness, or setup step",
       positiveInteger,
@@ -158,6 +163,11 @@ addExtensionOptions(
     )
     .requiredOption("-u, --url <url>", "Target web page URL")
     .requiredOption("-s, --simulations <path>", "Path to simulations JSON file")
+    .option(
+      "--codemode",
+      "Run the built-in agent in code mode via @swissspidy/webmcp-codemode (QuickJS sandbox calling WebMCP tools across navigations)",
+      false,
+    )
     .option(
       "--judge-model <model>",
       "Model identifier for the judge (defaults to the analyzer model, so the agent does not grade itself)",
