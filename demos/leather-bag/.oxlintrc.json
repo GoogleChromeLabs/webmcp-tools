@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "jsPlugins": [
+    {
+      "name": "webmcp",
+      "specifier": "@swissspidy/eslint-plugin-webmcp"
+    }
+  ],
+  "rules": {
+    "webmcp/tool-name-valid": "error",
+    "webmcp/description-missing": "error",
+    "webmcp/description-injection": "error",
+    "webmcp/schema-shape": "error",
+    "webmcp/schema-no-null-literals": "error",
+    "webmcp/exposed-to-secure-origins": "error",
+    "webmcp/declarative-description": "error",
+    "webmcp/declarative-autosubmit-sensitive": "error",
+    "webmcp/valid-event-name": "error",
+    "webmcp/no-interpolated-text": "warn",
+    "webmcp/navigation-consequential": "off",
+    "webmcp/consequential-abort-signal": "warn",
+    "webmcp/description-length": "warn",
+    "webmcp/param-description-missing": "warn",
+    "webmcp/param-description-length": "warn",
+    "webmcp/schema-depth": "warn",
+    "webmcp/schema-unsupported-keywords": "warn",
+    "webmcp/sensitive-params": "warn",
+    "webmcp/exposed-to-origin-only": "warn",
+    "webmcp/declarative-field-description": "warn"
+  },
+  "ignorePatterns": ["**/*.d.ts", "dist/**", ".angular/**"]
+}

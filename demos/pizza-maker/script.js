@@ -246,7 +246,11 @@ if (document.modelContext) {
     inputSchema: {
       type: 'object',
       properties: {
-        style: { type: 'string', enum: ['Classic', 'Bianca', 'BBQ', 'Pesto', 'Wales'] },
+        style: {
+          type: 'string',
+          enum: ['Classic', 'Bianca', 'BBQ', 'Pesto', 'Wales'],
+          description: 'Pizza color theme/style preset to apply.',
+        },
       },
       required: ['style'],
     },
@@ -265,8 +269,16 @@ if (document.modelContext) {
     inputSchema: {
       type: 'object',
       properties: {
-        layer: { type: 'string', enum: VALID_LAYERS },
-        action: { type: 'string', enum: ['add', 'remove', 'toggle'] },
+        layer: {
+          type: 'string',
+          enum: VALID_LAYERS,
+          description: 'Base pizza layer to modify (sauce or cheese).',
+        },
+        action: {
+          type: 'string',
+          enum: ['add', 'remove', 'toggle'],
+          description: 'Operation to perform on the layer; defaults to toggle.',
+        },
       },
       required: ['layer'],
     },
@@ -288,8 +300,13 @@ if (document.modelContext) {
         topping: {
           type: 'string',
           enum: VALID_TOPPINGS,
+          description: 'Name of the topping to add to the pizza.',
         },
-        size: { type: 'string', enum: ['Small', 'Medium', 'Large', 'Extra Large'] },
+        size: {
+          type: 'string',
+          enum: ['Small', 'Medium', 'Large', 'Extra Large'],
+          description: 'Portion size for the added toppings; defaults to Medium.',
+        },
         count: {
           type: 'integer',
           minimum: 1,
@@ -321,6 +338,7 @@ if (document.modelContext) {
         topping: {
           type: 'string',
           enum: VALID_TOPPINGS,
+          description: 'Name of the topping to remove from the pizza.',
         },
         all: {
           type: 'boolean',
@@ -343,11 +361,15 @@ if (document.modelContext) {
 
   document.modelContext.registerTool({
     name: 'manage_pizza',
-    description: 'Manage pizza state',
+    description: 'Remove the last added topping or reset the pizza to its default state.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['remove_last', 'reset'] },
+        action: {
+          type: 'string',
+          enum: ['remove_last', 'reset'],
+          description: 'State action to perform: undo the last topping or reset the pizza.',
+        },
       },
       required: ['action'],
     },

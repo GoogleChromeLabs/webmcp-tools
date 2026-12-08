@@ -29,9 +29,12 @@ export default function HotelDetails() {
     const amenity = searchParams.get('amenity');
     if (amenity) {
       policiesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      setIsHighlighted(true);
+      const frame = requestAnimationFrame(() => setIsHighlighted(true));
       const timer = setTimeout(() => setIsHighlighted(false), 3000);
-      return () => clearTimeout(timer);
+      return () => {
+        cancelAnimationFrame(frame);
+        clearTimeout(timer);
+      };
     }
   }, [location.search]);
 

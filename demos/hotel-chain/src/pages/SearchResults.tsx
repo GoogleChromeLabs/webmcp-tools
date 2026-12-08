@@ -42,7 +42,7 @@ export default function SearchResults() {
         amenities: { type: 'array', items: { type: 'string', enum: AVAILABLE_AMENITIES }, description: 'Required amenities' }
       }
     },
-    execute: (input: any) => {
+    execute: (input: { max_price?: number; amenities?: string[] }) => {
       if (input.max_price !== undefined) setMaxPrice(input.max_price);
       if (input.amenities) setRequiredAmenities(input.amenities);
       return { success: true, message: 'Filtered results on page' };
