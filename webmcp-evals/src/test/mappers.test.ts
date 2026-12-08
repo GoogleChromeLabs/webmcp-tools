@@ -334,5 +334,22 @@ describe("mappers", () => {
         ["alpha", "book"],
       );
     });
+
+    it("includes top-level schemaProjections from local evals without trajectory tools", () => {
+      const fromResults = collectSchemaProjectionsFromResults({
+        results: [{ trajectory: [{ availableTools: [] }] }],
+        schemaProjections: [
+          {
+            functionName: "read_palette",
+            strippedOneOfPaths: ["properties.ink"],
+            strippedAnyOfPaths: ["properties.label"],
+          },
+        ],
+      });
+      assert.strictEqual(fromResults.length, 1);
+      assert.strictEqual(fromResults[0]!.functionName, "read_palette");
+      assert.deepStrictEqual(fromResults[0]!.strippedOneOfPaths, ["properties.ink"]);
+      assert.deepStrictEqual(fromResults[0]!.strippedAnyOfPaths, ["properties.label"]);
+    });
   });
 });

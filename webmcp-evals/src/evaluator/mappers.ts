@@ -173,15 +173,35 @@ export function formatSchemaProjectionReport(summaries: SchemaProjectionSummary[
   });
 }
 
-/** Gather projection summaries from every `availableTools` entry in result trajectories. */
+/**
+ * Gather projection summaries from:
+ * 1. Top-level `schemaProjections` on TestResults (local/static path — tools are
+ *    mapped without attaching them to trajectory.availableTools), then
+ * 2. Every `availableTools` entry in result trajectories (browser path).
+ *
+ * First non-empty finding per tool name wins. Missing field / empty arrays mean
+ * no recorded strips — never invent losses for other backends.
+ */
 export function collectSchemaProjectionsFromResults(results: {
   results?: Array<{ trajectory?: Array<{ availableTools?: Tool[] }> }>;
+  schemaProjections?: SchemaProjectionSummary[];
 }): SchemaProjectionSummary[] {
   const byName = new Map<string, SchemaProjectionSummary>();
+  for (const summary of results.schemaProjections ?? []) {
+    if (summary.strippedOneOfPaths.length === 0 && summary.strippedAnyOfPaths.length === 0) {
+      continue;
+    }
+    if (!byName.has(summary.functionName)) {
+      byName.set(summary.functionName, {
+        functionName: summary.functionName,
+        strippedOneOfPaths: [...summary.strippedOneOfPaths],
+        strippedAnyOfPaths: [...summary.strippedAnyOfPaths],
+      });
+    }
+  }
   for (const result of results.results ?? []) {
     for (const step of result.trajectory ?? []) {
       for (const summary of collectSchemaProjectionSummaries(step.availableTools ?? [])) {
-        // First non-empty projection per tool name wins (deterministic).
         if (!byName.has(summary.functionName)) {
           byName.set(summary.functionName, summary);
         }

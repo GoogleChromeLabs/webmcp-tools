@@ -11,6 +11,7 @@ import { Backend, RunEvent } from "../backends/index.js";
 
 import { Tool } from "../types/tools.js";
 import { buildCaseRunMetrics, type CaseLlmMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
+import { collectSchemaProjectionSummaries } from "./mappers.js";
 import { MockResolver } from "./mockResolver.js";
 import { LocalToolRegistry } from "./toolRegistry.js";
 
@@ -139,6 +140,10 @@ export async function executeLocalEvals(
   }
 
   const caseMetricsSummary = summarizeCaseMetrics(testResults);
+  // Vercel (and similar) mapping mutates these Tool objects with schemaProjection.
+  // Local evals do not put tools on trajectory.availableTools, so reporters need
+  // an explicit top-level carry — only what was actually stripped.
+  const schemaProjections = collectSchemaProjectionSummaries(tools);
   return {
     results: testResults,
     testCount,
@@ -146,5 +151,6 @@ export async function executeLocalEvals(
     failCount,
     errorCount,
     ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
+    ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
   };
 }

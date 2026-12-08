@@ -8,11 +8,19 @@ import { describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import type { Backend, LocalEvalResult, RunEvent } from "../backends/index.js";
+import { VercelBackend } from "../backends/vercel.js";
 import { formatCaseMetricsReport } from "../commands/index.js";
 import { executeLocalEvals } from "../evaluator/localEvaluator.js";
+import {
+  collectSchemaProjectionsFromResults,
+  formatSchemaProjectionReport,
+} from "../evaluator/mappers.js";
 import { caseRunRows } from "../report/caseMetricsFormat.js";
+import { renderReport } from "../report/report.js";
 import type { Config } from "../types/config.js";
 import type { Eval } from "../types/evals.js";
+import type { Tool } from "../types/tools.js";
+import { mockModelReplying } from "./mockModel.js";
 
 const config: Config = {
   toolSchemaFile: "tools.json",
@@ -307,5 +315,72 @@ describe("executeLocalEvals case metrics", () => {
     assert.ok(lines.includes("  tokens: total 110 (in 100 / out 10), average 110 (1/1 case runs)"));
     assert.match(report, /one call.*1.*\d+ ms.*1.*2.*110 \(in 100 \/ out 10\)/);
     assert.doesNotMatch(report, /Tool metrics|success rate|succeeded/i);
+  });
+});
+
+describe("executeLocalEvals schema projection reporting", () => {
+  it("surfaces stripped oneOf/anyOf from a mock-model local eval in results and HTML", async () => {
+    const tools: Tool[] = [
+      {
+        functionName: "read_palette",
+        description: "Read a sample",
+        parameters: {
+          type: "object",
+          properties: {
+            ink: { oneOf: [{ const: "ochre" }, { const: "teal" }] },
+            label: { anyOf: [{ type: "string" }, { type: "null" }] },
+          },
+        },
+        outputSchema: {
+          type: "object",
+          properties: { label: { type: "string" } },
+          required: ["label"],
+        },
+      },
+      {
+        functionName: "plain",
+        description: "No unions",
+        parameters: {
+          type: "object",
+          properties: { q: { type: "string" } },
+        },
+      },
+    ];
+    const backend = new VercelBackend({
+      ...config,
+      model: "gemini-3-flash-preview",
+    });
+    (backend as any).aiModel = mockModelReplying("Done");
+
+    const results = await executeLocalEvals(
+      [
+        {
+          name: "static palette",
+          messages: [{ role: "user", type: "message", content: "Read the sample." }],
+          expectedCall: [],
+        },
+      ],
+      backend,
+      tools,
+      config,
+    );
+
+    assert.strictEqual(results.errorCount, 0);
+    assert.ok(results.schemaProjections);
+    assert.strictEqual(results.schemaProjections!.length, 1);
+    assert.strictEqual(results.schemaProjections![0]!.functionName, "read_palette");
+    assert.ok(results.schemaProjections![0]!.strippedOneOfPaths.some((p) => p.includes("ink")));
+    assert.ok(results.schemaProjections![0]!.strippedAnyOfPaths.some((p) => p.includes("label")));
+
+    const reportSummaries = collectSchemaProjectionsFromResults(results);
+    assert.strictEqual(reportSummaries.length, 1);
+    const lines = formatSchemaProjectionReport(reportSummaries);
+    assert.match(lines[0]!, /read_palette: stripped/);
+
+    const html = renderReport(config, results);
+    assert.match(html, /Schema projection diagnostics/);
+    assert.match(html, /read_palette/);
+    assert.match(html, /oneOf@/);
+    assert.match(html, /anyOf@/);
   });
 });
