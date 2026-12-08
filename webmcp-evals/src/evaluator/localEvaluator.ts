@@ -15,6 +15,7 @@ import {
   scoreTrajectoryMetrics,
   summarizeCaseMetrics,
 } from "./caseMetrics.js";
+import { collectSchemaProjectionSummaries } from "./mappers.js";
 import { MockResolver } from "./mockResolver.js";
 import { getModel } from "./models.js";
 import { LocalToolRegistry, type ToolRegistry } from "./toolRegistry.js";
@@ -257,6 +258,10 @@ export async function executeLocalEvals(
   }
 
   const caseMetricsSummary = summarizeCaseMetrics(testResults);
+  // AI SDK tool mapping attaches `schemaProjection` on these Tool objects.
+  // Local evals do not put tools on trajectory.availableTools, so reporters need
+  // an explicit top-level carry — only what was actually stripped.
+  const schemaProjections = collectSchemaProjectionSummaries(tools);
   return {
     results: testResults,
     testCount: jobs.length,
@@ -264,5 +269,6 @@ export async function executeLocalEvals(
     failCount,
     errorCount,
     ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
+    ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
   };
 }
