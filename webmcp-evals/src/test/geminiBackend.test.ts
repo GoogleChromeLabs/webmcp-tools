@@ -84,6 +84,7 @@ describe("GeminiBackend", () => {
         },
       ],
       text: undefined,
+      llmSteps: 1,
     });
   });
 
@@ -116,7 +117,82 @@ describe("GeminiBackend", () => {
     const resolver = new MockResolver(testEval.expectedCall);
     const registry = new LocalToolRegistry(sampleTools, resolver);
     const result = await backend.executeLocalEvals(testEval, registry);
-    assert.deepStrictEqual(result, { toolCalls: [], text: "No tool calls generated." });
+    assert.deepStrictEqual(result, {
+      toolCalls: [],
+      text: "No tool calls generated.",
+      llmSteps: 1,
+    });
+  });
+
+  it("reports one LLM step, and counts tool-use prompt tokens as input and thinking tokens as output", async () => {
+    const backend = new GeminiBackend("dummy-api-key", "gemini-3.5-flash", "System prompt");
+    const respondWith = (usageMetadata: unknown) => {
+      (backend as any).googleGenAI = {
+        models: {
+          generateContent: async () => ({
+            functionCalls: null,
+            candidates: [{ content: { parts: [{ text: "Done." }] } }],
+            ...(usageMetadata !== undefined ? { usageMetadata } : {}),
+          }),
+        },
+      };
+    };
+    const testEval: Eval = {
+      name: "Usage test",
+      messages: [{ role: "user", type: "message", content: "Hello" }],
+      expectedCall: null,
+    };
+    const registry = new LocalToolRegistry(sampleTools, new MockResolver(testEval.expectedCall));
+
+    // Tool-use prompt tokens count as input, and thinking tokens count as output.
+    respondWith({
+      promptTokenCount: 120,
+      toolUsePromptTokenCount: 30,
+      candidatesTokenCount: 15,
+      thoughtsTokenCount: 5,
+      totalTokenCount: 170,
+    });
+    const full = await backend.executeLocalEvals(testEval, registry);
+    assert.strictEqual(full.llmSteps, 1);
+    assert.deepStrictEqual(full.tokenUsage, {
+      inputTokens: 150,
+      outputTokens: 20,
+      totalTokens: 170,
+    });
+
+    // A count the API leaves out stays out: it is not reported as zero.
+    respondWith({ promptTokenCount: 80 });
+    const partial = await backend.executeLocalEvals(testEval, registry);
+    assert.deepStrictEqual(partial.tokenUsage, { inputTokens: 80 });
+
+    respondWith(undefined);
+    const none = await backend.executeLocalEvals(testEval, registry);
+    assert.strictEqual("tokenUsage" in none, false);
+  });
+
+  it("returns the error with zero LLM steps when the request fails", async () => {
+    const backend = new GeminiBackend("dummy-api-key", "gemini-3.5-flash", "System prompt");
+    const failure = new Error("API key not valid");
+    (backend as any).googleGenAI = {
+      models: {
+        generateContent: async () => {
+          throw failure;
+        },
+      },
+    };
+    const testEval: Eval = {
+      name: "Failing request",
+      messages: [{ role: "user", type: "message", content: "Hello" }],
+      expectedCall: null,
+    };
+    const registry = new LocalToolRegistry(sampleTools, new MockResolver(testEval.expectedCall));
+
+    // The case's only request failed, so no step finished: zero, as the other backends report.
+    assert.deepStrictEqual(await backend.executeLocalEvals(testEval, registry), {
+      toolCalls: [],
+      llmSteps: 0,
+      error: failure,
+    });
   });
 
   it("should map multi-turn messages correctly during API execution", async () => {

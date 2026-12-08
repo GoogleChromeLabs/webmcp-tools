@@ -5,6 +5,7 @@
 
 import * as assert from "node:assert";
 import { describe, it } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   executeSimulations,
   resolveSimulationModels,
@@ -12,7 +13,7 @@ import {
   SimulationRegistry,
   SimulationRunEvent,
 } from "../evaluator/simulationEvaluator.js";
-import { type Browser, type BrowserPage } from "../evaluator/browser.js";
+import { type Browser, type BrowserPage, BrowserToolRegistry } from "../evaluator/browser.js";
 import { ConversationRequest, ConversationResult } from "../simulate/conversation.js";
 import { SimulationConfig } from "../types/config.js";
 import { LoadedSimulation, SimulationVerdict } from "../types/simulations.js";
@@ -146,6 +147,7 @@ const conversationResult = (overrides: Partial<ConversationResult> = {}): Conver
     },
   ],
   turnsUsed: 1,
+  agentTurnsStarted: 1,
   durationMs: 500,
   endedBy: "user",
   ...overrides,
@@ -763,6 +765,317 @@ describe("executeSimulations", () => {
       /at least one simulation/i,
     );
     assert.strictEqual(launched, false);
+  });
+});
+
+type ToolHandler = (input: unknown) => Promise<unknown>;
+
+const answering =
+  (output: unknown): ToolHandler =>
+  async () => ({ status: "Completed", output });
+
+/**
+ * Gives the page real tool handlers behind a real `BrowserToolRegistry`, so the
+ * case metrics hold what the registry itself recorded.
+ */
+function registryOver(handlers: Record<string, ToolHandler>) {
+  return (page: BrowserPage): SimulationRegistry => {
+    (page as unknown as FakePage).webmcp = {
+      tools: () =>
+        Object.entries(handlers).map(([name, execute]) => ({
+          name,
+          description: `${name} description`,
+          inputSchema: { type: "object" },
+          execute,
+        })),
+    };
+    return new BrowserToolRegistry(page);
+  };
+}
+
+describe("executeSimulations case metrics", () => {
+  it("measures the whole case and counts the agent's tool calls, not the setup calls", async () => {
+    const results = await executeSimulations(
+      [simulation({ setup: [{ functionName: "addToCart", arguments: { productId: "p3" } }] })],
+      config(),
+      undefined,
+      deps({
+        launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+        createRegistry: registryOver({
+          addToCart: answering({ ok: true }),
+          removeFromCart: answering({ ok: true }),
+        }),
+        runConversation: async (request) => {
+          // The agent's call, made the way the built-in agent makes it.
+          await request.registry.executeTool("removeFromCart", { productId: "p4" });
+          return conversationResult({
+            turns: [
+              {
+                index: 1,
+                userMessage: "Drop the hat.",
+                agentText: "Which one?",
+                steps: [],
+                toolCalls: [],
+                llmSteps: 1,
+                tokenUsage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+              },
+              {
+                index: 2,
+                userMessage: "The cap.",
+                agentText: "Removed.",
+                steps: [],
+                toolCalls: [],
+                llmSteps: 2,
+                tokenUsage: { inputTokens: 250, outputTokens: 30, totalTokens: 280 },
+              },
+            ],
+            turnsUsed: 2,
+            agentTurnsStarted: 2,
+          });
+        },
+        judgeSimulation: async () => {
+          await sleep(60);
+          return verdict();
+        },
+      }),
+    );
+
+    const [result] = results.results;
+    assert.strictEqual(result.outcome, "pass");
+    assert.deepStrictEqual(
+      result.setupCalls?.map((call) => call.functionName),
+      ["addToCart"],
+    );
+    const metrics = result.metrics;
+    assert.ok(metrics);
+    assert.deepStrictEqual(
+      metrics.toolAttempts?.map((attempt) => [
+        attempt.invocationId,
+        attempt.functionName,
+        attempt.arguments,
+        attempt.outcome,
+      ]),
+      [["inv-1", "removeFromCart", { productId: "p4" }, "completed"]],
+    );
+    assert.strictEqual(metrics.attempted, 1);
+    // The agent's turns added up. The simulated user and the judge are not included.
+    assert.strictEqual(metrics.llmSteps, 3);
+    assert.deepStrictEqual(metrics.tokenUsage, {
+      inputTokens: 350,
+      outputTokens: 40,
+      totalTokens: 390,
+    });
+    // The whole case, judge included: the conversation alone reports its own duration.
+    assert.ok(
+      typeof metrics.durationMs === "number" && metrics.durationMs >= 50,
+      `expected at least the judge's 60 ms, got ${metrics.durationMs} ms`,
+    );
+    assert.strictEqual(result.conversation?.durationMs, 500);
+
+    const summary = results.caseMetricsSummary;
+    assert.ok(summary);
+    assert.strictEqual(summary.caseCount, 1);
+    assert.strictEqual(summary.totalDurationMs, metrics.durationMs);
+    assert.strictEqual(summary.totalLlmSteps, 3);
+    assert.strictEqual(summary.tokenUsage?.totalTokens, 390);
+    assert.strictEqual(summary.attempted, 1);
+    assert.strictEqual(summary.toolSuccessRate, 1);
+    assert.deepStrictEqual(
+      summary.toolBreakdown?.map((tool) => [tool.functionName, tool.attempted]),
+      [["removeFromCart", 1]],
+    );
+  });
+
+  it("reports a tool call that was still running when the conversation ended as pending", async () => {
+    const results = await executeSimulations(
+      [simulation()],
+      config(),
+      undefined,
+      deps({
+        launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+        createRegistry: registryOver({ checkout: () => new Promise(() => {}) }),
+        runConversation: async (request) => {
+          void request.registry.executeTool("checkout", {});
+          await new Promise((resolve) => setImmediate(resolve));
+          // The budget ran out while the tool had not answered.
+          return conversationResult({ endedBy: "timeout" });
+        },
+      }),
+    );
+
+    const metrics = results.results[0].metrics;
+    assert.deepStrictEqual(metrics?.toolAttempts, [
+      {
+        invocationId: "inv-1",
+        functionName: "checkout",
+        arguments: {},
+        outcome: "pending",
+        pendingReason: "no-response",
+      },
+    ]);
+    assert.strictEqual(metrics?.pending, 1);
+    assert.strictEqual(metrics?.unanswered, 1);
+    assert.strictEqual(results.caseMetricsSummary?.unanswered, 1);
+    // Nothing finished, so there is no rate.
+    assert.strictEqual(results.caseMetricsSummary?.toolSuccessRate, null);
+  });
+
+  it("says how many of the cases with a failed tool call still reached their goal", async () => {
+    const results = await executeSimulations(
+      [
+        simulation({ name: "recovers", successCriteria: "pass" }),
+        simulation({ name: "does not recover", successCriteria: "fail" }),
+        simulation({ name: "nothing fails", userScenario: "search only", successCriteria: "pass" }),
+      ],
+      config(),
+      undefined,
+      deps({
+        launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+        createRegistry: registryOver({
+          book: answering({ success: false, message: "Sold out" }),
+          search: answering({ ok: true }),
+        }),
+        runConversation: async (request) => {
+          if (request.userScenario !== "search only") {
+            await request.registry.executeTool("book", {});
+          }
+          await request.registry.executeTool("search", {});
+          return conversationResult();
+        },
+        judgeSimulation: async (request) => verdict({ passed: request.successCriteria === "pass" }),
+      }),
+    );
+
+    assert.deepStrictEqual(
+      results.results.map((result) => result.outcome),
+      ["pass", "fail", "pass"],
+    );
+    const summary = results.caseMetricsSummary;
+    assert.ok(summary);
+    assert.strictEqual(summary.attempted, 5);
+    assert.strictEqual(summary.completed, 5);
+    assert.strictEqual(summary.reportedFailures, 2);
+    assert.strictEqual(summary.toolSuccessRate, 0.6);
+    assert.strictEqual(summary.casesWithFailedAttempts, 2);
+    assert.strictEqual(summary.recoveredCases, 1);
+    assert.strictEqual(summary.recoveryRate, 0.5);
+    const book = summary.toolBreakdown?.find((tool) => tool.functionName === "book");
+    assert.strictEqual(book?.successRate, 0);
+    assert.strictEqual(book?.caseCount, 2);
+    assert.strictEqual(book?.sampleFailure, "tool reported failure: Sold out");
+  });
+
+  it("keeps the metrics of a case that never reached the agent", async () => {
+    const brokenContext = new FakeBrowserContext();
+    brokenContext.newPage = async () => {
+      throw new Error("page creation failed");
+    };
+    const browser = new FakeBrowser();
+    const createContext = browser.createBrowserContext.bind(browser);
+    let contexts = 0;
+    browser.createBrowserContext = async () => (++contexts === 1 ? brokenContext : createContext());
+
+    const results = await executeSimulations(
+      [
+        simulation({ name: "page never opens" }),
+        simulation({
+          name: "setup breaks",
+          setup: [{ functionName: "addToCart", arguments: { productId: "p3" } }],
+        }),
+      ],
+      config(),
+      undefined,
+      deps({
+        launchBrowser: async () => browser as unknown as Browser,
+        createRegistry: registryOver({
+          addToCart: async () => ({ status: "Error", errorText: "out of stock" }),
+        }),
+      }),
+    );
+
+    assert.deepStrictEqual(
+      results.results.map((result) => result.outcome),
+      ["error", "error"],
+    );
+    for (const result of results.results) {
+      assert.ok(result.metrics, result.simulation.name);
+      assert.strictEqual(typeof result.metrics.durationMs, "number");
+      // The agent made no calls. The failed setup call is the harness's, not the agent's.
+      assert.deepStrictEqual(result.metrics.toolAttempts, []);
+      assert.strictEqual(result.metrics.attempted, 0);
+      assert.ok(!("llmSteps" in result.metrics));
+    }
+    assert.strictEqual(results.caseMetricsSummary?.caseCount, 2);
+    // A case without a verdict is not part of recovery.
+    assert.strictEqual(results.caseMetricsSummary?.casesWithFailedAttempts, 0);
+  });
+
+  it("leaves tool attempts out, not zero, when the registry cannot report them", async () => {
+    const results = await executeSimulations(
+      [simulation()],
+      config(),
+      undefined,
+      deps({ launchBrowser: async () => new FakeBrowser() as unknown as Browser }),
+    );
+
+    const metrics = results.results[0].metrics;
+    assert.ok(metrics);
+    assert.deepStrictEqual(Object.keys(metrics), ["durationMs", "llmSteps"]);
+    assert.ok(!("attempted" in metrics));
+    assert.deepStrictEqual(results.caseMetricsSummary, {
+      caseCount: 1,
+      casesWithDuration: 1,
+      totalDurationMs: metrics.durationMs,
+      casesWithLlmSteps: 1,
+      totalLlmSteps: 0,
+    });
+  });
+
+  it("reports zero LLM steps, not a missing value, when the budget cut off the agent's first step", async () => {
+    const results = await executeSimulations(
+      [simulation()],
+      config(),
+      undefined,
+      deps({
+        launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+        // The agent was asked, but no step finished, so the conversation kept no turn.
+        runConversation: async () =>
+          conversationResult({
+            turns: [],
+            turnsUsed: 0,
+            agentTurnsStarted: 1,
+            endedBy: "timeout",
+          }),
+      }),
+    );
+
+    const metrics = results.results[0].metrics;
+    assert.strictEqual(metrics?.llmSteps, 0);
+    // No step finished, so there is no usage to report: absent, not zero.
+    assert.ok(metrics && !("tokenUsage" in metrics));
+    assert.strictEqual(results.caseMetricsSummary?.casesWithLlmSteps, 1);
+    assert.strictEqual(results.caseMetricsSummary?.totalLlmSteps, 0);
+    assert.ok(!("tokenUsage" in (results.caseMetricsSummary ?? {})));
+  });
+
+  it("leaves LLM steps out when the agent was never asked for a turn", async () => {
+    const results = await executeSimulations(
+      [simulation()],
+      config(),
+      undefined,
+      deps({
+        launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+        // The simulated user ended the conversation before the agent got a turn.
+        runConversation: async () =>
+          conversationResult({ turns: [], turnsUsed: 0, agentTurnsStarted: 0 }),
+      }),
+    );
+
+    const metrics = results.results[0].metrics;
+    assert.ok(metrics);
+    // The agent did not run, so nothing was measured: absent, not zero.
+    assert.ok(!("llmSteps" in metrics));
+    assert.ok(!("totalLlmSteps" in (results.caseMetricsSummary ?? {})));
   });
 });
 

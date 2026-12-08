@@ -107,6 +107,8 @@ npx webmcp-evals local -b gemini -m gemini-3.5-flash -t examples/pizza-maker/sch
 | `-e, --evals <path>`      | Yes      | —        | Path to evals test suite JSON file                  |
 | `--analyze`               | No       | `false`  | Automatically run LLM report analysis on completion |
 
+Reports include [case metrics](#case-metrics): case duration, tool calls, LLM steps, and token usage.
+
 ---
 
 ### Command: `browser`
@@ -135,7 +137,7 @@ npx webmcp-evals browser -u https://example.com/demo -e examples/pizza-maker/eva
 
 Like `simulate`, `browser` exits with code 1 when any case fails or errors, so CI jobs and scripts can check the exit code.
 
-Built-in `browser` reports also include optional **case / tool metrics** (case wall-clock duration, per-attempt tool duration, attempted/completed/error counts). These use a **case/run denominator**, not trajectory-step `passCount` (one case with two matching expected calls is still one case). Attempt outcomes mean protocol completion, not business success. Missing measurements are shown as unavailable, not zero. Token usage and extension-agent metrics are not included in this slice.
+Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, LLM steps, and token usage.
 
 ---
 
@@ -218,6 +220,8 @@ directly to the agent and use no user model. A third model is used only for case
 driven by `userScenario` remain non-deterministic, so keep `smoke` as the fully deterministic,
 API-key-free CI signal. `simulate` complements it rather than replacing it.
 
+Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, how many cases recovered from a failed tool call, LLM steps, and token usage.
+
 ---
 
 ### Command: `analyze`
@@ -233,6 +237,64 @@ npx webmcp-evals analyze .evals/report-1784621327799.json --open
 | `<report-path>`       | Yes      | —                  | Path to the JSON or HTML report file (e.g. `.evals/report-*.json`) |
 | `-m, --model <model>` | No       | `gemini-3.5-flash` | Model identifier to run the report analysis                        |
 | `--open`              | No       | `false`            | Automatically open the analysis markdown report in the browser     |
+
+---
+
+### Case Metrics
+
+Reports also show what each case cost, to help you spot slow tool handlers, tool calls that fail, and tool definitions that are expensive to send to the model. A **case run** is one eval or simulation in one run. A case with two matching expected calls is still one case run (the trajectory-step `passCount` counts it twice).
+
+| Metric                               | `local`           | `browser` | `browser --extension` | `simulate` | `simulate --extension` |
+| ------------------------------------ | ----------------- | --------- | --------------------- | ---------- | ---------------------- |
+| Case duration                        | Yes               | Yes       | Yes                   | Yes        | Yes                    |
+| Tool calls                           | Yes               | Yes       | Yes                   | Yes        | Yes                    |
+| Tool outcomes and tool success rate  | No (no live page) | Yes       | Yes                   | Yes        | Yes                    |
+| Per-tool breakdown and tool duration | No (no live page) | Yes       | Yes                   | Yes        | Yes                    |
+| Recovery                             | No                | No        | No                    | Yes        | Yes                    |
+| LLM steps                            | Yes               | Yes       | No                    | Yes        | No                     |
+| Token usage                          | Yes               | Yes       | No                    | Yes        | No                     |
+
+`smoke` reports no case metrics. It calls the tools itself without a model, writes no report files, and stays the plain pass-or-fail signal for CI.
+
+**Case duration** is the wall-clock time of the whole case run, from just before the page is opened until the case has its result:
+
+- `local` has no page, so this is the time the model took to answer.
+- `browser` includes loading the page, the model requests, the tool calls, and the short wait for the page's tools to settle after each round of tool calls.
+- `simulate` also includes the setup calls, the simulated user, the DOM assertions, and the judge. The JSON report has the duration of the conversation alone as `conversation.durationMs`.
+- With `--extension`, it also includes replaying earlier steps on the page, and the wait of about 2.5 seconds that confirms the extension has finished a turn.
+
+**Tool calls** are the tool calls the agent made. In `local` runs, tools are not executed on a real page, so calls are counted (`attempted`) with no outcomes or durations. When tools run on a live page (`browser` and `simulate`), each call ends in one of four ways:
+
+- **Succeeded**: the tool answered, and its answer does not report a failure.
+- **Reported a failure**: the tool answered, but its answer says that it failed. This is recognised when the answer is an object (or JSON text) with `success: false` or a non-empty `error` string, or text that starts with `Error` followed by a colon or whitespace (in any letter case), for example `Error: not found`. An answer that describes a failure in any other shape, such as `{ "ok": false, "message": "…" }` or `{ "status": "error" }`, counts as succeeded. This is the check `smoke` and setup calls use.
+- **Error**: the call failed at the protocol level. The tool threw, returned an `Error` status or `isError`, or is not on the page.
+- **Pending**: the call had not finished when the case run ended. Either a declarative form tool without `autosubmit` filled in its form and waits for a person to submit it, which is how such a tool works, or the tool had not answered, which can mean that it hangs. Reports count the second kind separately. A pending call has no duration.
+
+The **tool success rate** is `succeeded / (succeeded + reported a failure + error)`. Pending calls are left out, because nobody knows how they would have ended.
+
+Reports list every live-page call of a case run with its outcome and duration. The **per-tool breakdown** adds them up for each tool across all case runs: calls by outcome, success rate, average and longest duration, the number of case runs that called the tool, and what one failed call said.
+
+Two kinds of calls are not counted as agent tool calls. Calls that `webmcp-evals` makes itself are not the agent's: the `setup` calls of a simulation, and the earlier steps replayed for an extension. A call that the built-in agent's model makes to a tool it was not offered is rejected before it reaches the page, and stays visible in the trajectory.
+
+**Recovery** is reported by `simulate` only. Of the case runs that got a verdict and had at least one tool call that reported a failure or ended in an error, it is the share that still passed. `browser` does not report it: there a pass means that the calls matched the expected trajectory, and a retry after a failed call changes that match, so the number would describe the matcher instead of the tools.
+
+**LLM steps** are the steps of the agent's model that finished. A step is one request to the model and the tool calls it asked for. A request that fails is not a step, and neither is a step that was cut off while one of its tool calls was still running. A case run in which the agent ran but no step finished reports 0.
+
+**Token usage** is the input, output, and total tokens of those steps, as the model provider reports them. In `simulate`, LLM steps and token usage cover the agent only, not the simulated user or the judge.
+
+Where to find them:
+
+- **HTML report**: the summary shows the totals and the per-tool breakdown, and every run has a "Case metrics" box, which lists the run's tool calls when there is a page.
+- **Console**: the totals, then one row per case run, then one row per tool.
+- **JSON report**: each entry of `results.results` has `metrics`, and `results.caseMetricsSummary` has the totals.
+  - `metrics` has `durationMs`, `llmSteps`, `tokenUsage`, `attempted`, and — when tools ran on a live page — the `toolAttempts` list and the outcome counts `completed`, `errors`, `reportedFailures`, `pending`, and `unanswered`. `completed` counts every call the tool answered, so succeeded is `completed - reportedFailures`. `unanswered` counts the pending calls that are not a form waiting to be submitted.
+  - In `local` and `browser` reports, `results.results` has one entry for each step of a case, and every entry of a case repeats the same `metrics`. Count a case once, or read `caseMetricsSummary`.
+  - `caseMetricsSummary` has `caseCount`, `totalDurationMs`, `totalLlmSteps`, `tokenUsage`, `attempted`, and — when tools ran on a live page — the outcome counts, `toolSuccessRate`, and `toolBreakdown`. Each total comes with the number of case runs it covers, for example `casesWithDuration` or `casesWithToolAttempts`. `simulate` reports add `casesWithFailedAttempts`, `recoveredCases`, and `recoveryRate`.
+  - In `simulate` reports, `conversation.turns` also has the `llmSteps` and `tokenUsage` of each turn.
+
+A measurement that is not available is left out or shown as unavailable. It is never shown as zero. When case runs are added up, a token count is included only if every case run that reported token usage reported that count. A case that fails part-way keeps what was measured until then.
+
+With `--extension`, the extension is the agent and uses its own model, so `webmcp-evals` cannot see its LLM steps or token usage.
 
 ---
 

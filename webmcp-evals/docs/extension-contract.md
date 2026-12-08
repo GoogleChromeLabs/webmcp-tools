@@ -109,6 +109,17 @@ An `error` item after the last `user` item (for example "I couldn't generate a r
 - If the turn already made tool calls, those calls are still scored, and the error text is added to the response (`browser`) or to the agent's message (`simulate`). In `simulate`, DOM assertions and the judge still run.
 - If the turn made no tool calls, the case is reported as an error.
 
+### Case Metrics
+
+Reports include the [case metrics](../README.md#case-metrics) that `webmcp-evals` can observe from the page:
+
+- **Tool calls**: every tool call the extension made on the page, with its outcome and duration, the tool success rate, and a per-tool breakdown. The duration runs from the page's `toolinvoked` event to its `toolresponded` event. Earlier steps that `webmcp-evals` replays itself, and the `setup` calls of a simulation, are not counted.
+- **Pending tool calls**: a call the page had not answered when the case ended is reported as pending, with no duration, and is left out of the success rate. Reports say whether it is a declarative form without `autosubmit`, which waits for a person to submit it, or a tool that had not answered.
+- **Case duration**: the whole case, including the 2,500 ms of idle time that end each turn (see [Turn Completion](#turn-completion)).
+- **Recovery** (`simulate` only): how many cases with a failed tool call still passed.
+
+The extension uses its own model, so reports have no LLM steps and no token usage.
+
 ---
 
 ## 4. Built-in Support: `GoogleChromeLabs/webmcp-extension`

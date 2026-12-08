@@ -19,7 +19,13 @@ import chalk from "chalk";
 import { LanguageModel } from "ai";
 import type { BrowserContext } from "puppeteer-core";
 import { SimulationConfig } from "../types/config.js";
-import { BrowserConsoleError, TrajectoryStep } from "../types/evals.js";
+import {
+  AttemptedToolCallMetric,
+  BrowserConsoleError,
+  CaseMetricsSummary,
+  CaseRunMetrics,
+  TrajectoryStep,
+} from "../types/evals.js";
 import type { ToolCall } from "../types/tools.js";
 import { DomAssertion, LoadedSimulation, SimulationVerdict } from "../types/simulations.js";
 import { ANALYZER_MODEL_DEFAULT } from "../analyzer/index.js";
@@ -49,6 +55,12 @@ import {
   PUPPETEER_FLAGS,
 } from "./browser.js";
 import { DEFAULT_TIMEOUT_MS } from "./browserEvaluator.js";
+import {
+  buildCaseRunMetrics,
+  type CaseLlmMetrics,
+  sumLlmMetrics,
+  summarizeCaseMetrics,
+} from "./caseMetrics.js";
 import {
   type AgentExtensionController,
   connectExtensionController,
@@ -92,6 +104,13 @@ export type SimulationResult = {
   /** Deterministic observations taken from the final page state. */
   assertionResults?: DomAssertionResult[];
   browserConsoleErrors?: BrowserConsoleError[];
+  /**
+   * Case/run metrics, in the shape every command reports: the wall-clock of
+   * the whole run, the agent's page tool attempts (setup calls are not the
+   * agent's and are left out), and the agent's LLM steps and token usage (not
+   * the simulated user's or the judge's).
+   */
+  metrics?: CaseRunMetrics;
 };
 
 export type SimulationResults = {
@@ -102,6 +121,8 @@ export type SimulationResults = {
   errorCount: number;
   /** The extension the simulations ran against (`--extension` only). */
   extension?: { id: string; name: string };
+  /** Case metrics rollup; omitted when none were recorded. */
+  caseMetricsSummary?: CaseMetricsSummary;
 };
 
 /**
@@ -118,6 +139,8 @@ export type SimulationRunEvent =
 export type SimulationRegistry = ToolRegistry &
   ToolSequenceRegistry & {
     getBrowserConsoleErrors?(): BrowserConsoleError[];
+    /** The tool calls the built-in agent made so far. Setup calls are not among them. */
+    getToolAttemptMetrics?(): readonly AttemptedToolCallMetric[];
   };
 
 export type SimulationModels = {
@@ -353,6 +376,59 @@ type SimulationTargetRuntime =
   | { kind: "bundled"; browser: Browser }
   | { kind: "extension"; controller: AgentExtensionController };
 
+/**
+ * What a running case holds open. The case returns from many places, so it
+ * leaves these here for what has to happen whichever way it ended: measuring
+ * it and cleaning up after it.
+ */
+type CaseSession = {
+  /** The built-in agent's isolated browser context. */
+  context?: BrowserContext;
+  registry?: SimulationRegistry;
+  /** Records the extension's tool calls on the page; attached once setup is done. */
+  recorder?: PageToolCallRecorder;
+};
+
+/**
+ * The agent's page tool attempts, without the harness's setup calls.
+ * `undefined` when the registry cannot report attempts.
+ */
+function agentToolAttemptsOf(
+  session: CaseSession,
+  runtime: SimulationTargetRuntime,
+): readonly AttemptedToolCallMetric[] | undefined {
+  if (runtime.kind === "extension") {
+    // An extension calls the page's tools itself, so only the page recorder sees them.
+    // It attaches after setup: until then the agent has made no calls.
+    return session.recorder?.getToolAttemptMetrics() ?? [];
+  }
+  // The built-in agent calls tools through the registry, which records the agent's
+  // calls and not setup calls. Without a registry the page never opened.
+  return session.registry ? session.registry.getToolAttemptMetrics?.() : [];
+}
+
+/**
+ * The agent's LLM steps and token usage, added up over the turns of the
+ * conversation. What the simulated user and the judge use is not the tools'
+ * cost and is left out. `undefined` when the agent was never asked for a turn,
+ * and for an extension, whose model cannot be observed.
+ */
+function agentLlmMetricsOf(
+  conversation: ConversationResult | undefined,
+  runtime: SimulationTargetRuntime,
+): CaseLlmMetrics | undefined {
+  if (runtime.kind === "extension" || !conversation?.agentTurnsStarted) return undefined;
+  // The built-in agent reports every step that finished. When it was asked for a turn
+  // and none did, for example because the budget cut off its first step, that is zero
+  // steps, as a failed first request is in `local` and `browser`.
+  return { llmSteps: 0, ...sumLlmMetrics(conversation.turns) };
+}
+
+/**
+ * Runs one case, attaches its metrics whichever way it ended, and cleans up.
+ * The duration covers the whole case, from opening the page to its result; the
+ * cleanup that follows is not part of it.
+ */
 async function runOneSimulation(
   simulation: LoadedSimulation,
   runIndex: number,
@@ -361,11 +437,50 @@ async function runOneSimulation(
   models: AvailableSimulationModels,
   dependencies: Required<Pick<SimulationDependencies, "createRegistry">> & SimulationDependencies,
 ): Promise<SimulationResult> {
+  const caseStartedAt = performance.now();
+  const session: CaseSession = {};
+  try {
+    const result = await runSimulationCase(
+      simulation,
+      runIndex,
+      runtime,
+      config,
+      models,
+      dependencies,
+      session,
+    );
+    return {
+      ...result,
+      metrics: buildCaseRunMetrics({
+        durationMs: Math.round(performance.now() - caseStartedAt),
+        llm: agentLlmMetricsOf(result.conversation, runtime),
+        toolAttempts: agentToolAttemptsOf(session, runtime),
+      }),
+    };
+  } finally {
+    session.recorder?.dispose();
+    if (runtime.kind === "bundled") {
+      // Also closes any additional pages opened by tools during the simulation.
+      await session.context?.close();
+    } else {
+      await runtime.controller.closeCurrentWebApp();
+    }
+  }
+}
+
+async function runSimulationCase(
+  simulation: LoadedSimulation,
+  runIndex: number,
+  runtime: SimulationTargetRuntime,
+  config: SimulationConfig,
+  models: AvailableSimulationModels,
+  dependencies: Required<Pick<SimulationDependencies, "createRegistry">> & SimulationDependencies,
+  session: CaseSession,
+): Promise<SimulationResult> {
   const judgeOf = dependencies.judgeSimulation || judgeSimulation;
   const evaluateAssertions = dependencies.evaluateDomAssertions || evaluateDomAssertions;
   const timeoutMs = config.timeoutMs || DEFAULT_TIMEOUT_MS;
 
-  let context: BrowserContext | undefined;
   let registry: SimulationRegistry | undefined;
   let recorder: PageToolCallRecorder | undefined;
   let setupCalls: ToolCallOutcome[] | undefined;
@@ -384,8 +499,8 @@ async function runOneSimulation(
     let page: BrowserPage;
     if (runtime.kind === "bundled") {
       // A new page alone shares cookies and origin storage with earlier runs.
-      context = await runtime.browser.createBrowserContext();
-      page = await context.newPage();
+      session.context = await runtime.browser.createBrowserContext();
+      page = await session.context.newPage();
       if (config.verbose) {
         console.log(
           chalk.cyan(
@@ -408,6 +523,7 @@ async function runOneSimulation(
     }
 
     registry = dependencies.createRegistry(page);
+    session.registry = registry;
 
     const tools = await registry.getCurrentTools();
     if (!tools || tools.length === 0) {
@@ -462,6 +578,7 @@ async function runOneSimulation(
     if (runtime.kind === "extension") {
       // Attach telemetry AFTER setup so setup tool calls are never credited to the agent.
       recorder = PageToolCallRecorder.attach(page);
+      session.recorder = recorder;
       extensionTurns = createExtensionTurnRunner(runtime.controller, recorder, config);
     }
     const conversationDependencies: ConversationDependencies = {
@@ -615,14 +732,6 @@ async function runOneSimulation(
       error: messageOf(error),
       ...consoleErrors(),
     };
-  } finally {
-    recorder?.dispose();
-    if (runtime.kind === "bundled") {
-      // Also closes any additional pages opened by tools during the simulation.
-      await context?.close();
-    } else {
-      await runtime.controller.closeCurrentWebApp();
-    }
   }
 }
 
@@ -693,6 +802,8 @@ export async function executeSimulations(
     }
   }
 
+  // A simulation passes when its goal is reached, so recovery from failed tool calls means something.
+  const caseMetricsSummary = summarizeCaseMetrics(results, { recovery: true });
   return {
     results,
     simulationCount: simulations.length,
@@ -704,5 +815,6 @@ export async function executeSimulations(
           extension: { id: runtime.controller.extensionId, name: runtime.controller.extensionName },
         }
       : {}),
+    ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
   };
 }

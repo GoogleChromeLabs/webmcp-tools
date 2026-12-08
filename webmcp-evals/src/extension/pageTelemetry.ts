@@ -4,9 +4,14 @@
  */
 
 import type { ConsoleMessage, Page, WebMCPToolCall, WebMCPToolCallResult } from "puppeteer-core";
-import type { BrowserConsoleError, TrajectoryStep } from "../types/evals.js";
+import type {
+  AttemptedToolCallMetric,
+  BrowserConsoleError,
+  TrajectoryStep,
+} from "../types/evals.js";
 import type { Tool, ToolCall } from "../types/tools.js";
 import {
+  attemptOutcomeOf,
   consoleErrorFromMessage,
   interpretToolResponse,
   PENDING_FORM_RESULT,
@@ -14,15 +19,28 @@ import {
 import { mapRawBrowserToolsToConfig } from "../evaluator/mappers.js";
 import { logger } from "../utils/logger.js";
 
+/** How a call counts in case metrics once the tool has answered. */
+type AnsweredAttempt = Pick<
+  AttemptedToolCallMetric,
+  "outcome" | "error" | "reportedFailure" | "durationMs"
+>;
+
 interface RecordedInvocation {
   readonly id: string;
   readonly functionName: string;
   readonly args: Record<string, unknown>;
   readonly availableTools: Tool[];
+  /** `performance.now()` when the call was seen, for the attempt's duration. */
+  readonly startedAt: number;
   status: "pending" | "completed" | "error";
   result?: unknown;
-  /** Whether the tool is a declarative `<form toolname>` tool; `undefined` until known. */
-  isFormTool?: boolean;
+  /** Set once the tool has answered. */
+  attempt?: AnsweredAttempt;
+  /**
+   * Whether the tool is a declarative `<form toolname>` tool without `autosubmit`, which
+   * fills in its form and waits for a person to submit it; `undefined` until known.
+   */
+  awaitsFormSubmission?: boolean;
 }
 
 /** Result reported for any other tool that had not answered when the turn ended. */
@@ -70,19 +88,22 @@ export class PageToolCallRecorder {
       functionName,
       args,
       availableTools: mapRawBrowserToolsToConfig(this.page.webmcp.tools()),
+      startedAt: performance.now(),
       status: "pending",
     };
     this.records.push(record);
     this.activeCalls.set(call.id, { functionName, args });
-    // Only declarative form tools wait for a human to submit, which decides the
-    // label for a call that is still pending when the turn ends.
+    // Only a declarative form tool without `autosubmit` waits for a human to submit, as in
+    // `BrowserToolRegistry`. That decides the label for a call that is still pending when
+    // the turn ends.
+    const autosubmit = Boolean(call.tool?.annotations?.autosubmit);
     Promise.resolve(call.tool?.formElement).then(
       (form) => {
-        record.isFormTool = Boolean(form);
+        record.awaitsFormSubmission = Boolean(form) && !autosubmit;
         void form?.dispose().catch(() => undefined);
       },
       () => {
-        record.isFormTool = false;
+        record.awaitsFormSubmission = false;
       },
     );
   };
@@ -95,6 +116,10 @@ export class PageToolCallRecorder {
       if (record.id === res.id && record.status === "pending") {
         record.status = res.status === "Completed" ? "completed" : "error";
         record.result = normalizeWebMcpResult(record.functionName, res);
+        record.attempt = {
+          ...attemptOutcomeOf(interpretToolResponse(record.functionName, res)),
+          durationMs: Math.round(performance.now() - record.startedAt),
+        };
         return;
       }
     }
@@ -172,6 +197,25 @@ export class PageToolCallRecorder {
     return [...this.browserConsoleErrors];
   }
 
+  /**
+   * Every tool call seen since the recorder attached, as case metrics, with the
+   * outcome rules `BrowserToolRegistry` uses. A call the tool has not answered
+   * is `pending` and has no duration: a declarative form that waits for a person
+   * to submit it, or any other call that had no response yet. Read this when the
+   * case is over, because a late response still updates its call.
+   */
+  getToolAttemptMetrics(): AttemptedToolCallMetric[] {
+    return this.records.map((rec) => ({
+      invocationId: rec.id,
+      functionName: rec.functionName,
+      arguments: rec.args,
+      ...(rec.attempt ?? {
+        outcome: "pending",
+        pendingReason: rec.awaitsFormSubmission === true ? "form-submission" : "no-response",
+      }),
+    }));
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -184,7 +228,7 @@ export class PageToolCallRecorder {
 
 function resultOf(rec: RecordedInvocation): unknown {
   if (rec.status !== "pending") return rec.result;
-  return rec.isFormTool === true ? PENDING_FORM_RESULT : PENDING_CALL_RESULT;
+  return rec.awaitsFormSubmission === true ? PENDING_FORM_RESULT : PENDING_CALL_RESULT;
 }
 
 function buildTurnTrajectory(

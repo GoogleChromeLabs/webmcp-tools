@@ -6,6 +6,7 @@
 import * as assert from "node:assert";
 import { EventEmitter } from "node:events";
 import { describe, it, mock } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "puppeteer-core";
 import { normalizeWebMcpResult, PageToolCallRecorder } from "../extension/pageTelemetry.js";
 
@@ -37,8 +38,13 @@ class FakeWebMcpPage extends EventEmitter {
     name: string,
     input: Record<string, unknown>,
     formElement?: Promise<{ dispose(): Promise<void> } | undefined>,
+    annotations?: { autosubmit?: boolean },
   ) {
-    this.webmcpEmitter.emit("toolinvoked", { id, tool: { name, formElement }, input });
+    this.webmcpEmitter.emit("toolinvoked", {
+      id,
+      tool: { name, formElement, annotations },
+      input,
+    });
   }
 
   respond(
@@ -189,6 +195,124 @@ describe("PageToolCallRecorder", () => {
       ],
     );
     assert.ok(formHandleDisposed, "the form element handle is released");
+
+    recorder.dispose();
+  });
+
+  it("reports every call it saw as an attempt, with the outcome rules of the built-in agent", async () => {
+    const page = new FakeWebMcpPage();
+    const recorder = PageToolCallRecorder.attach(page as unknown as Page);
+
+    recorder.markTurnStart();
+    page.invoke("call-1", "addToCart", { itemId: "sku-1" });
+    page.respond("call-1", "Completed", JSON.stringify({ cartCount: 1 }));
+    page.invoke("call-2", "addToCart", { itemId: "sku-2" });
+    page.respond("call-2", "Completed", { success: false, message: "Out of stock" });
+    page.invoke("call-3", "addToCart", { itemId: "sku-3" });
+    page.respond("call-3", "Error", undefined, "boom");
+    page.invoke(
+      "form-1",
+      "checkoutForm",
+      { email: "alex@example.com" },
+      Promise.resolve({ dispose: async () => {} }),
+    );
+    page.invoke("call-4", "addToCart", { itemId: "sku-4" }, Promise.resolve(undefined));
+    // A late response to a harness setup call made before the recorder attached.
+    page.respond("setup-1", "Completed", JSON.stringify({ ok: true }));
+    await new Promise((resolve) => setImmediate(resolve));
+    recorder.flushTurn("");
+
+    const attempts = recorder.getToolAttemptMetrics();
+    assert.deepStrictEqual(
+      attempts.map(({ durationMs: _durationMs, arguments: _arguments, ...rest }) => rest),
+      [
+        { invocationId: "call-1", functionName: "addToCart", outcome: "completed" },
+        {
+          invocationId: "call-2",
+          functionName: "addToCart",
+          outcome: "completed",
+          reportedFailure: "tool reported failure: Out of stock",
+        },
+        { invocationId: "call-3", functionName: "addToCart", outcome: "error", error: "boom" },
+        // Waiting for a person is how a declarative form works.
+        {
+          invocationId: "form-1",
+          functionName: "checkoutForm",
+          outcome: "pending",
+          pendingReason: "form-submission",
+        },
+        // Any other call without a response may be a tool that hangs.
+        {
+          invocationId: "call-4",
+          functionName: "addToCart",
+          outcome: "pending",
+          pendingReason: "no-response",
+        },
+      ],
+    );
+    assert.deepStrictEqual(attempts[0]!.arguments, { itemId: "sku-1" });
+    // Only an answered call has a duration.
+    assert.deepStrictEqual(
+      attempts.map((attempt) => typeof attempt.durationMs),
+      ["number", "number", "number", "undefined", "undefined"],
+    );
+
+    // A response that arrives after the turn was flushed still settles its call.
+    page.respond("call-4", "Completed", JSON.stringify({ cartCount: 2 }));
+    const settled = recorder.getToolAttemptMetrics()[4]!;
+    assert.strictEqual(settled.outcome, "completed");
+    assert.strictEqual(typeof settled.durationMs, "number");
+    assert.ok(!("pendingReason" in settled));
+
+    recorder.dispose();
+  });
+
+  it("measures an attempt from the page's toolinvoked event to its toolresponded event", async () => {
+    const page = new FakeWebMcpPage();
+    const recorder = PageToolCallRecorder.attach(page as unknown as Page);
+
+    page.invoke("call-1", "addToCart", { itemId: "sku-1" });
+    await sleep(40);
+    page.respond("call-1", "Completed", JSON.stringify({ cartCount: 1 }));
+
+    const durationMs = recorder.getToolAttemptMetrics()[0]?.durationMs;
+    // Timers may fire a little early, so the bound is below the tool's 40 ms.
+    assert.ok(
+      typeof durationMs === "number" && durationMs >= 30,
+      `expected at least the tool's 40 ms, got ${durationMs} ms`,
+    );
+
+    recorder.dispose();
+  });
+
+  it("treats an unanswered autosubmit form as a call without a response, like the built-in agent", async () => {
+    const page = new FakeWebMcpPage();
+    const recorder = PageToolCallRecorder.attach(page as unknown as Page);
+    const formHandle = () => Promise.resolve({ dispose: async () => {} });
+
+    recorder.markTurnStart();
+    // Fills in its form and waits for a person to submit it.
+    page.invoke("manual-1", "checkoutForm", { email: "alex@example.com" }, formHandle());
+    // Submits by itself, so nobody is expected to act: without an answer it may hang.
+    page.invoke("auto-1", "checkoutForm", { email: "alex@example.com" }, formHandle(), {
+      autosubmit: true,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(
+      recorder
+        .getToolAttemptMetrics()
+        .map((attempt) => [attempt.invocationId, attempt.pendingReason]),
+      [
+        ["manual-1", "form-submission"],
+        ["auto-1", "no-response"],
+      ],
+    );
+    // The trajectory labels the two calls the same way.
+    assert.deepStrictEqual(
+      recorder.flushTurn("").toolCalls.map((call) => call.result),
+      ["pending form submission", "pending (no response before the turn ended)"],
+    );
 
     recorder.dispose();
   });

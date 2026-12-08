@@ -68,8 +68,8 @@ A curated list of awesome WebMCP demos, libraries, and tools.
   - **Example Prompt:** "Someone is at the door. Show me."
 - [WebMCP Page Agent](https://googlechromelabs.github.io/webmcp-tools/demos/page-agent/) - A Gemini-powered meta-demo that lets you control any WebMCP-enabled website using simple natural language commands.
   - **Example Prompt:** "Make me a large BBQ pizza with sauce, pineapple and extra bacon."
-- [webmcp.cool](https://webmcp.cool/) - A live, curated directory of WebMCP-enabled websites with a JSON API for agent-side discovery. Also registers its own WebMCP tools so agents can interact with the registry directly.
-  - **Example Prompt:** "List my site `https://example.com` in the WebMCP directory."
+- [webmcp.com](https://webmcp.com/) *(by Nekuda)* - A live directory of websites exposing WebMCP tools, with a tool map per site, an ecosystem adoption tracker, and a JSON API for agent-side discovery. Hosts [WindTunnel](https://webmcp.com/benchmark), an open benchmark of WebMCP against other agent interfaces.
+  - **Example Prompt:** "Find WebMCP-enabled travel sites in the directory and show me what tools they expose."
 - [WebMCP Registry](https://webmcp-registry.dev) - A self-serve public directory of domains 
   that expose WebMCP tools. Submit your domain directly, verify ownership with a DNS TXT 
   record, and get listed immediately — no approval required. Searchable by keyword or 

@@ -19,6 +19,8 @@ import {
   getCompactTimestamp,
   getDetailedTimestamp,
   renderBrowserConsoleErrors,
+  renderCaseMetricsSummary,
+  renderRunMetrics,
   renderSetupCalls,
   renderTrajectory,
 } from "./report.js";
@@ -79,7 +81,10 @@ function renderSummary(results: SimulationResults): string {
                 <span class="text-sm text-blue-600 font-medium">Pass Rate</span>
                 <span class="text-2xl font-bold text-blue-700">${passRate}%</span>
             </div>
-        </div>`;
+        </div>
+        ${renderCaseMetricsSummary(results.caseMetricsSummary, {
+          extensionAgent: Boolean(results.extension),
+        })}`;
 }
 
 function renderConfiguration(
@@ -303,6 +308,7 @@ function renderRun(result: SimulationResult, totalRuns: number): string {
           }
           ${renderDomAssertions(result)}
           ${renderSetupCalls(result.setupCalls)}
+          ${renderRunMetrics(result.metrics)}
           <div class="bg-white rounded-lg border border-slate-200 p-3">
             <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">${directMessage !== undefined ? "Direct user message" : "The user's brief"}</h5>
             <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(directMessage ?? result.simulation.userScenario)}</p>
