@@ -181,6 +181,8 @@ export interface BenchmarkReport {
   timestamp: string;
   run_summary: BenchmarkSummary;
   eval_results: EvalBenchmarkResult[];
+  /** Automated benchmark diagnostics (e.g. non-discriminating or non-positive delta cases). */
+  diagnostics?: string[];
 }
 
 /**

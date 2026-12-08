@@ -47,6 +47,22 @@ jobs:
         working-directory: ./webmcp-skills
         run: npx oxfmt --check
 
+      - name: Run Typecheck (webmcp-skills)
+        working-directory: ./webmcp-skills
+        run: npm run typecheck
+
+      - name: Run Unit Tests (webmcp-skills)
+        working-directory: ./webmcp-skills
+        run: npm run test:unit
+
+      - name: Validate Skills (webmcp-skills)
+        working-directory: ./webmcp-skills
+        run: npm run skill:validate
+
+      - name: Check Eval Bundle Sync (webmcp-skills)
+        working-directory: ./webmcp-skills
+        run: npm run eval:check-bundle
+
       - name: Install dependencies (pixel-art-studio)
         working-directory: ./demos/pixel-art-studio
         run: npm ci

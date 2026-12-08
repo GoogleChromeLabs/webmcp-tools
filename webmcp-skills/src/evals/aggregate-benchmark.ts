@@ -193,6 +193,19 @@ export function buildBenchmarkReport(
   const defaultModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const resolvedModel = options.model || defaultModel;
 
+  const diagnostics: string[] = [];
+  for (const res of evalResults) {
+    if (res.without_skill && res.without_skill.pass_rate === 1) {
+      diagnostics.push(
+        `Non-discriminating eval '${res.id}': without_skill already passed at 100% (delta: ${res.delta_pass_rate !== undefined ? `${res.delta_pass_rate >= 0 ? "+" : ""}${Math.round(res.delta_pass_rate * 100)}%` : "n/a"}).`,
+      );
+    } else if (res.delta_pass_rate !== undefined && res.delta_pass_rate <= 0) {
+      diagnostics.push(
+        `Non-positive delta on '${res.id}': with_skill ${Math.round(res.with_skill.pass_rate * 100)}% vs without_skill ${Math.round((res.without_skill?.pass_rate ?? 0) * 100)}%.`,
+      );
+    }
+  }
+
   return {
     metadata: {
       skill_name: skillName,
@@ -211,5 +224,6 @@ export function buildBenchmarkReport(
     timestamp,
     run_summary: runSummary,
     eval_results: evalResults,
+    ...(diagnostics.length > 0 ? { diagnostics } : {}),
   };
 }
