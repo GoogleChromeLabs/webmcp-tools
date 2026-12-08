@@ -109,6 +109,19 @@ npx webmcp-evals local -b gemini -m gemini-3.5-flash -t examples/pizza-maker/sch
 
 Reports include [case metrics](#case-metrics): case duration, tool calls, LLM steps, and token usage.
 
+#### `outputSchema` and schema projection
+
+Static `schema.json` may declare optional `outputSchema`. Local loaders preserve
+it on the normalized `Tool` shape. The Gemini backend maps a present object to
+`FunctionDeclaration.responseJsonSchema` (tool-result schema). Null/absent
+schemas are omitted. Vercel mapping still **strips** nested `oneOf`/`anyOf` for
+SDK compatibility; diagnostics record stripped paths without mutating the source.
+
+Native browser `WebMCPTool.outputSchema` depends on
+[puppeteer#15579](https://github.com/puppeteer/puppeteer/pull/15579) (still open).
+Until that ships, live tools normalize missing `outputSchema` to `null`. Do not
+treat type casts as evidence of native support.
+
 ---
 
 ### Command: `browser`
