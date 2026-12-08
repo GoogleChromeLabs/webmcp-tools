@@ -78,6 +78,7 @@ describe("OllamaBackend", () => {
         },
       ],
       text: undefined,
+      llmSteps: 1,
     });
   });
 
@@ -103,6 +104,62 @@ describe("OllamaBackend", () => {
     const resolver = new MockResolver(testEval.expectedCall);
     const registry = new LocalToolRegistry(sampleTools, resolver);
     const result = await backend.executeLocalEvals(testEval, registry);
-    assert.deepStrictEqual(result, { toolCalls: [], text: "Hello" });
+    assert.deepStrictEqual(result, { toolCalls: [], text: "Hello", llmSteps: 1 });
+  });
+
+  it("reports one LLM step and the token counts Ollama returns, without inventing missing ones", async () => {
+    const backend = new OllamaBackend("http://127.0.0.1:11434", "qwen2.5:14b", "System prompt");
+    const respondWith = (counts: Record<string, number>) => {
+      (backend as any).ollama = {
+        chat: async () => ({ message: { content: "Hello" }, ...counts }),
+      };
+    };
+    const testEval: Eval = {
+      name: "Ollama usage test",
+      messages: [{ role: "user", type: "message", content: "Hi" }],
+      expectedCall: null,
+    };
+    const registry = new LocalToolRegistry(sampleTools, new MockResolver(testEval.expectedCall));
+
+    respondWith({ prompt_eval_count: 210, eval_count: 40 });
+    const full = await backend.executeLocalEvals(testEval, registry);
+    assert.strictEqual(full.llmSteps, 1);
+    assert.deepStrictEqual(full.tokenUsage, {
+      inputTokens: 210,
+      outputTokens: 40,
+      totalTokens: 250,
+    });
+
+    // Ollama can leave the prompt count out. The total is then unknown, not `eval_count`.
+    respondWith({ eval_count: 40 });
+    const partial = await backend.executeLocalEvals(testEval, registry);
+    assert.deepStrictEqual(partial.tokenUsage, { outputTokens: 40 });
+
+    respondWith({});
+    const none = await backend.executeLocalEvals(testEval, registry);
+    assert.strictEqual("tokenUsage" in none, false);
+  });
+
+  it("returns the error with zero LLM steps when the request fails", async () => {
+    const backend = new OllamaBackend("http://127.0.0.1:11434", "qwen2.5:14b", "System prompt");
+    const failure = new Error("connect ECONNREFUSED 127.0.0.1:11434");
+    (backend as any).ollama = {
+      chat: async () => {
+        throw failure;
+      },
+    };
+    const testEval: Eval = {
+      name: "Failing request",
+      messages: [{ role: "user", type: "message", content: "Hi" }],
+      expectedCall: null,
+    };
+    const registry = new LocalToolRegistry(sampleTools, new MockResolver(testEval.expectedCall));
+
+    // The case's only request failed, so no step finished: zero, as the other backends report.
+    assert.deepStrictEqual(await backend.executeLocalEvals(testEval, registry), {
+      toolCalls: [],
+      llmSteps: 0,
+      error: failure,
+    });
   });
 });

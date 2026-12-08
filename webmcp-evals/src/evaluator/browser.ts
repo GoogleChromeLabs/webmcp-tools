@@ -12,6 +12,7 @@ import type {
 } from "puppeteer-core";
 import { AttemptedToolCallMetric, BrowserConsoleError } from "../types/evals.js";
 import { Tool } from "../types/tools.js";
+import { explicitToolFailure } from "../simulate/toolSequence.js";
 import { delay } from "../utils/async.js";
 import { mapRawBrowserToolsToConfig } from "./mappers.js";
 import type { SettleToolsOptions, ToolRegistry } from "./toolRegistry.js";
@@ -77,7 +78,12 @@ export class BrowserToolRegistry implements ToolRegistry {
     return [...this.currentTools];
   }
 
-  /** Agent-driven tool attempts recorded by {@link executeToolChecked}. */
+  /**
+   * The tool calls the agent made through {@link executeTool}, in call order.
+   * A call that is still running is `pending`. Calls the harness makes itself
+   * through {@link executeToolChecked} (setup calls, `smoke` steps) are not the
+   * agent's and are not recorded.
+   */
   getToolAttemptMetrics(): readonly AttemptedToolCallMetric[] {
     return this.toolAttempts;
   }
@@ -206,47 +212,18 @@ export class BrowserToolRegistry implements ToolRegistry {
     return [...this.browserConsoleErrors];
   }
 
+  /**
+   * Runs a tool and says whether it succeeded. The harness uses this for its
+   * own calls (setup calls, `smoke` steps); the agent's calls go through
+   * {@link executeTool}.
+   */
   async executeToolChecked(
     name: string,
     args: Record<string, unknown> = {},
   ): Promise<{ success: true; result: any } | { success: false; error: string }> {
-    const invocationId = `inv-${this.nextInvocationSeq++}`;
-    const startedAt = performance.now();
     const stopCollecting = this.startCollectingBrowserConsoleErrors(name, args);
     try {
-      const outcome = await this.executeToolWithoutConsoleCapture(name, args);
-      const durationMs = Math.round(performance.now() - startedAt);
-      if (outcome.success) {
-        this.toolAttempts.push({
-          invocationId,
-          functionName: name,
-          arguments: args,
-          outcome: "completed",
-          durationMs,
-        });
-      } else {
-        this.toolAttempts.push({
-          invocationId,
-          functionName: name,
-          arguments: args,
-          outcome: "error",
-          durationMs,
-          error: outcome.error,
-        });
-      }
-      return outcome;
-    } catch (e: unknown) {
-      const durationMs = Math.round(performance.now() - startedAt);
-      const message = e instanceof Error ? e.message : String(e);
-      this.toolAttempts.push({
-        invocationId,
-        functionName: name,
-        arguments: args,
-        outcome: "error",
-        durationMs,
-        error: message,
-      });
-      throw e;
+      return await this.executeToolWithoutConsoleCapture(name, args);
     } finally {
       stopCollecting();
     }
@@ -379,12 +356,56 @@ export class BrowserToolRegistry implements ToolRegistry {
     return interpretToolOutput(executionResult.result);
   }
 
+  /**
+   * Runs a tool for the agent and records the call for the case metrics. The
+   * attempt is recorded when the call starts and updated when the tool
+   * answers, so a call that is still running when the case ends is reported as
+   * `pending` instead of going missing.
+   */
   async executeTool(name: string, args: Record<string, unknown> = {}): Promise<any> {
-    const outcome = await this.executeToolChecked(name, args);
+    const attempt: AttemptedToolCallMetric = {
+      invocationId: `inv-${this.nextInvocationSeq++}`,
+      functionName: name,
+      arguments: args,
+      outcome: "pending",
+      pendingReason: "no-response",
+    };
+    this.toolAttempts.push(attempt);
+    const startedAt = performance.now();
+    const settle = (settled: SettledAttempt) => {
+      delete attempt.pendingReason;
+      Object.assign(attempt, settled);
+    };
+
+    let outcome: Awaited<ReturnType<BrowserToolRegistry["executeToolChecked"]>>;
+    try {
+      outcome = await this.executeToolChecked(name, args);
+    } catch (e: unknown) {
+      settle({
+        outcome: "error",
+        error: e instanceof Error ? e.message : String(e),
+        durationMs: Math.round(performance.now() - startedAt),
+      });
+      throw e;
+    }
+    // A declarative form that waits to be submitted has not run its handler. The time
+    // until the registry answered for it is the registry's own wait, not the tool's.
+    settle(
+      outcome.success && outcome.result === PENDING_FORM_RESULT
+        ? { outcome: "pending", pendingReason: "form-submission" }
+        : { ...attemptOutcomeOf(outcome), durationMs: Math.round(performance.now() - startedAt) },
+    );
+
     if (!outcome.success) return { error: outcome.error };
     return outcome.result !== undefined ? outcome.result : "Success";
   }
 }
+
+/** What an attempt becomes once the registry has an answer for it. */
+type SettledAttempt = Pick<
+  AttemptedToolCallMetric,
+  "outcome" | "error" | "reportedFailure" | "pendingReason" | "durationMs"
+>;
 
 /**
  * Reads a completed tool's output the same way for every agent: parses JSON
@@ -425,6 +446,20 @@ export function interpretToolResponse(
     return { success: false, error: `Tool execution status: ${res.status}` };
   }
   return interpretToolOutput(res.output !== undefined ? res.output : "Success");
+}
+
+/**
+ * What a tool's answer contributes to an attempt's metrics, for every agent.
+ * `outcome` stays protocol completion. A tool that completed but says in its
+ * result that it failed keeps `completed` and gets `reportedFailure`, found
+ * with the same check `smoke` and setup calls use.
+ */
+export function attemptOutcomeOf(
+  outcome: { success: true; result: unknown } | { success: false; error: string },
+): Pick<AttemptedToolCallMetric, "outcome" | "error" | "reportedFailure"> {
+  if (!outcome.success) return { outcome: "error", error: outcome.error };
+  const reportedFailure = explicitToolFailure(outcome.result);
+  return { outcome: "completed", ...(reportedFailure ? { reportedFailure } : {}) };
 }
 
 /** Report entry for a `console.error` seen while the given tool calls were running. */

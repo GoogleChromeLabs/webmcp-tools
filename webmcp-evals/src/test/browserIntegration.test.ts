@@ -79,7 +79,13 @@ describe("Browser Integration", () => {
           // Only the very first agent acts. Later cases and repetitions must
           // not receive credit for its persisted state.
           if (conversations++ === 0) await registry.executeTool("complete", {});
-          return { turns: [], turnsUsed: 0, durationMs: 0, endedBy: "singleTurn" };
+          return {
+            turns: [],
+            turnsUsed: 0,
+            agentTurnsStarted: 1,
+            durationMs: 0,
+            endedBy: "singleTurn",
+          };
         },
       },
     );
