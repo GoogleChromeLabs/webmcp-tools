@@ -21,11 +21,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Install dependencies (webmcp-evals)
         working-directory: ./webmcp-evals
-        run: npm install
+        run: npm ci
 
       - name: Run Lint (webmcp-evals)
         working-directory: ./webmcp-evals
@@ -34,6 +34,10 @@ jobs:
       - name: Run Format Check (webmcp-evals)
         working-directory: ./webmcp-evals
         run: npx oxfmt --check
+
+      - name: Run Unit Tests (webmcp-evals)
+        working-directory: ./webmcp-evals
+        run: npm test
 
       - name: Install dependencies (webmcp-skills)
         working-directory: ./webmcp-skills
