@@ -5,6 +5,8 @@
 
 import { readFile } from "fs/promises";
 import { resolve } from "path";
+import { buildPattern } from "../matcher.js";
+import type { EvalContext } from "../types/evals.js";
 import {
   AssertionMatcher,
   DomAssertion,
@@ -28,15 +30,30 @@ function isNonEmptyString(value: unknown): value is string {
 const SUPPORTED_MATCHERS = new Set([
   "$any",
   "$contains",
+  "$eq",
   "$gt",
   "$gte",
   "$lt",
   "$lte",
+  "$not",
+  "$oneOf",
   "$pattern",
   "$type",
 ]);
 
-function isMatcher(value: unknown): value is AssertionMatcher {
+function isMatcherOrValue(value: unknown, allowStringBounds: boolean): boolean {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  return isMatcher(value, allowStringBounds);
+}
+
+function isMatcher(value: unknown, allowStringBounds = true): value is AssertionMatcher {
   if (!isPlainObject(value)) return false;
   const keys = Object.keys(value);
   if (keys.length === 0 || !keys.every((key) => SUPPORTED_MATCHERS.has(key))) return false;
@@ -44,9 +61,30 @@ function isMatcher(value: unknown): value is AssertionMatcher {
   return keys.every((key) => {
     const operand = value[key];
     if (key === "$any") return operand === true;
-    if (key === "$contains" || key === "$pattern") return typeof operand === "string";
+    if (key === "$pattern") {
+      if (typeof operand !== "string") return false;
+      try {
+        buildPattern(operand);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (key === "$contains") return typeof operand === "string";
+    if (key === "$eq") return operand !== undefined;
+    if (key === "$not") return isMatcherOrValue(operand, allowStringBounds);
+    if (key === "$oneOf") {
+      return (
+        Array.isArray(operand) &&
+        operand.length > 0 &&
+        operand.every((item) => isMatcherOrValue(item, allowStringBounds))
+      );
+    }
     if (["$gt", "$gte", "$lt", "$lte"].includes(key)) {
-      return typeof operand === "number" && Number.isFinite(operand);
+      return (
+        (typeof operand === "number" && Number.isFinite(operand)) ||
+        (allowStringBounds && typeof operand === "string")
+      );
     }
     return (
       key === "$type" &&
@@ -54,6 +92,42 @@ function isMatcher(value: unknown): value is AssertionMatcher {
       ["string", "number", "boolean", "array", "object", "null"].includes(operand)
     );
   });
+}
+
+function parseContext(raw: unknown, label: string): EvalContext | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw new Error(`${label}: "context" must be an object.`);
+  }
+  rejectUnusedKeys(raw, ["today", "page"], `${label} context`);
+  const context: EvalContext = {};
+  if (raw.today !== undefined) {
+    if (!isNonEmptyString(raw.today)) {
+      throw new Error(`${label}: "context.today" must be a non-empty string.`);
+    }
+    context.today = raw.today.trim();
+  }
+  if (raw.page !== undefined) {
+    if (!isPlainObject(raw.page)) {
+      throw new Error(`${label}: "context.page" must be an object.`);
+    }
+    rejectUnusedKeys(raw.page, ["url", "title"], `${label} context.page`);
+    const page: NonNullable<EvalContext["page"]> = {};
+    if (raw.page.url !== undefined) {
+      if (!isNonEmptyString(raw.page.url)) {
+        throw new Error(`${label}: "context.page.url" must be a non-empty string.`);
+      }
+      page.url = raw.page.url.trim();
+    }
+    if (raw.page.title !== undefined) {
+      if (!isNonEmptyString(raw.page.title)) {
+        throw new Error(`${label}: "context.page.title" must be a non-empty string.`);
+      }
+      page.title = raw.page.title.trim();
+    }
+    context.page = page;
+  }
+  return context;
 }
 
 /**
@@ -139,7 +213,7 @@ function parseExpectation(raw: unknown, label: string): DomAssertionExpectation 
   if (key === "count") {
     if (
       !(typeof value === "number" && Number.isInteger(value) && value >= 0) &&
-      !isMatcher(value)
+      !isMatcher(value, false)
     ) {
       throw new Error(`${label}: "count" must be a non-negative integer or matcher object.`);
     }
@@ -230,6 +304,8 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
       maxTurns,
       maxDurationMs,
       setup,
+      context: rawContext,
+      systemPrompt: rawSystemPrompt,
     } = entry;
 
     if (rawName !== undefined && !isNonEmptyString(rawName)) {
@@ -274,11 +350,17 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
       durationBudget = maxDurationMs;
     }
 
+    if (rawSystemPrompt !== undefined && !isNonEmptyString(rawSystemPrompt)) {
+      throw new Error(`${label}: "systemPrompt" must be a non-empty string when present.`);
+    }
+
     rejectUnusedKeys(
       entry,
       [
         "name",
         "setup",
+        "context",
+        "systemPrompt",
         "userScenario",
         "userMessage",
         "assertions",
@@ -294,6 +376,7 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
     );
 
     const setupCalls = parseSetup(setup, label);
+    const parsedContext = parseContext(rawContext, label);
     const parsedAssertions = parseAssertions(assertions, label);
     if (!parsedAssertions && successCriteria === undefined) {
       throw new Error(`${label} must define at least one of "assertions" or "successCriteria".`);
@@ -305,6 +388,8 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
       ...(parsedAssertions ? { assertions: parsedAssertions } : {}),
       ...(durationBudget !== undefined ? { maxDurationMs: durationBudget } : {}),
       ...(setupCalls ? { setup: setupCalls } : {}),
+      ...(parsedContext ? { context: parsedContext } : {}),
+      ...(isNonEmptyString(rawSystemPrompt) ? { systemPrompt: rawSystemPrompt.trim() } : {}),
     };
 
     if (isNonEmptyString(userScenario)) {

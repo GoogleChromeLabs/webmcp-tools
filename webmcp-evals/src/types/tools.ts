@@ -3,6 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type ToolAnnotations = {
+  readOnlyHint?: boolean;
+  consequentialHint?: boolean;
+  untrustedContentHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+};
+
 export type ToolCall = {
   args: object;
   functionName: string;
@@ -13,6 +22,7 @@ export type Tool = {
   description: string;
   functionName: string;
   parameters: object;
+  annotations?: ToolAnnotations;
 };
 
 export type ToolsSchema = {
@@ -24,4 +34,5 @@ export type ToolSchema = {
   description: string;
   inputSchema: object | null;
   outputSchema: object | null;
+  annotations?: ToolAnnotations;
 };

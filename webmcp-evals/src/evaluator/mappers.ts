@@ -4,7 +4,8 @@
  */
 
 import { tool as defineTool, jsonSchema, Tool as VercelTool } from "ai";
-import { Tool, ToolSchema } from "../types/tools.js";
+import { Tool, ToolAnnotations } from "../types/tools.js";
+import { formatToolDescription } from "./prompts.js";
 import type { WebMCPTool } from "puppeteer-core";
 
 export function mapMessages(messages: any[]): any[] {
@@ -97,10 +98,12 @@ export function mapJsonSchemaToVercelTools(
  */
 export function mapRawBrowserToolsToConfig(rawTools: WebMCPTool[]): Tool[] {
   return rawTools.map((t) => {
+    const annotations = t.annotations as ToolAnnotations | undefined;
     return {
-      description: t.description,
+      description: formatToolDescription(t.description, annotations),
       functionName: t.name,
       parameters: t.inputSchema || {},
+      ...(annotations ? { annotations } : {}),
     };
   });
 }

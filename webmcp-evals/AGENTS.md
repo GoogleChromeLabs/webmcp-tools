@@ -56,7 +56,7 @@ With `--extension`, `browser` and `simulate` send each prompt to an agent that r
   ```bash
   URL=http://localhost:3000 ./run_smoke.sh <doors|bistro|pizza|sport-shop|hotel-chain|smart-home|pixel-art-studio|proxx-lite|all> -v
   ```
-- **Authoring `evals.json`**: Keep required `expectedCall` entries compatible with `webmcp-evals smoke`, which resolves matcher operators (`$pattern`, `$contains`, `$lte`, etc.) into concrete sample arguments.
+- **Authoring `evals.json`**: Keep required `expectedCall` entries compatible with `webmcp-evals smoke`, which resolves matcher operators (`$pattern`, `$contains`, `$lte`, `$eq`, `$oneOf`, `$exists`, `$not`, etc.) into concrete sample arguments.
 - **Authoring `simulations.json`**:
   - DOM `assertions` (`exists`, `count`, `text`, `attribute`) run in a single pass immediately after the conversation ends without polling or retries.
   - Prefer stable, application-owned `id` or `data-*` selectors over visual layout classes.

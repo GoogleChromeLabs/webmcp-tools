@@ -112,6 +112,20 @@ program
   .option("-b, --backend <backend>", "Model backend (vercel, gemini, ollama)", "vercel")
   .requiredOption("-t, --tools <path>", "Path to tool schema JSON file")
   .requiredOption("-e, --evals <path>", "Path to evals test suite JSON file")
+  .option("--system-prompt <text>", "Custom system prompt text replacing the default prompt")
+  .option("--system-prompt-file <path>", "Path to a file containing a custom system prompt")
+  .option("--today <date>", "Override the date injected into the system prompt (e.g. 2026-09-30)")
+  .option(
+    "--filter <pattern>",
+    "Only run cases whose name matches a substring or /regex/flags pattern",
+  )
+  .option(
+    "-c, --concurrency <number>",
+    "Number of test cases to execute concurrently",
+    positiveInteger,
+    1,
+  )
+  .option("--open", "Automatically open the HTML report in browser upon completion", false)
   .option("--analyze", "Automatically run LLM report analysis upon completion", false)
   .action(runLocalCommand);
 
@@ -123,6 +137,13 @@ addExtensionOptions(
     .option("-b, --backend <backend>", "Model backend (vercel, gemini, ollama)", "vercel")
     .requiredOption("-u, --url <url>", "Target web page URL")
     .requiredOption("-e, --evals <path>", "Path to evals test suite JSON file")
+    .option("--system-prompt <text>", "Custom system prompt text replacing the default prompt")
+    .option("--system-prompt-file <path>", "Path to a file containing a custom system prompt")
+    .option("--today <date>", "Override the date injected into the system prompt (e.g. 2026-09-30)")
+    .option(
+      "--filter <pattern>",
+      "Only run cases whose name matches a substring or /regex/flags pattern",
+    )
     .option(
       "--timeout <milliseconds>",
       "Timeout per page navigation, extension panel readiness, or setup step",
@@ -145,6 +166,10 @@ program
   .description("Execute concrete expected tool calls against a live WebMCP page")
   .requiredOption("-u, --url <url>", "Target web page URL")
   .requiredOption("-e, --evals <path>", "Path to evals test suite JSON file")
+  .option(
+    "--filter <pattern>",
+    "Only run cases whose name matches a substring or /regex/flags pattern",
+  )
   .option("--timeout <milliseconds>", "Timeout per navigation or tool step", positiveInteger, 30000)
   .option("-v, --verbose", "Print live step-by-step navigation and tool call logs", false)
   .action(runSmokeCommand);
@@ -158,6 +183,22 @@ addExtensionOptions(
     )
     .requiredOption("-u, --url <url>", "Target web page URL")
     .requiredOption("-s, --simulations <path>", "Path to simulations JSON file")
+    .option(
+      "--system-prompt <text>",
+      "Custom system prompt text for the built-in agent replacing the default prompt",
+    )
+    .option(
+      "--system-prompt-file <path>",
+      "Path to a file containing a custom system prompt for the built-in agent",
+    )
+    .option(
+      "--today <date>",
+      "Override the date injected into the built-in agent system prompt (e.g. 2026-09-30)",
+    )
+    .option(
+      "--filter <pattern>",
+      "Only run simulations whose name matches a substring or /regex/flags pattern",
+    )
     .option(
       "--judge-model <model>",
       "Model identifier for the judge (defaults to the analyzer model, so the agent does not grade itself)",
