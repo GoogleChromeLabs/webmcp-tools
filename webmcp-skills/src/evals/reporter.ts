@@ -193,5 +193,11 @@ export function printConsoleSummary(report: BenchmarkReport): void {
       `  • Value-Add Delta:         ${run_summary.delta.pass_rate >= 0 ? "+" : ""}${Math.round(run_summary.delta.pass_rate * 100)}% pass rate delta`,
     );
   }
+  if (report.diagnostics && report.diagnostics.length > 0) {
+    console.log("Diagnostics:");
+    for (const note of report.diagnostics) {
+      console.log(`  ⚠ ${note}`);
+    }
+  }
   console.log("=".repeat(84) + "\n");
 }
