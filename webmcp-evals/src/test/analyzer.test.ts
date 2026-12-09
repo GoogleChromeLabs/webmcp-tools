@@ -12,6 +12,7 @@
 
 import * as assert from "node:assert";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import * as ai from "ai";
@@ -19,6 +20,7 @@ import {
   formatShortTitle,
   readEvalReportJson,
   analyzeEvalReport,
+  loadWebMcpContext,
   ANALYZER_MODEL_DEFAULT,
 } from "../analyzer/index.js";
 
@@ -162,6 +164,12 @@ describe("Analyzer Core Functions", () => {
         assert.ok(capturedPromptPayload, "model.doGenerate was not called");
         assert.ok(capturedPromptPayload.prompt, "prompt inputs were missing");
 
+        const systemMsg = capturedPromptPayload.prompt.find((msg: any) => msg.role === "system");
+        assert.ok(systemMsg, "System message not found in model input");
+        assert.match(systemMsg.content, /--- Guide for webmcp ---/);
+        assert.match(systemMsg.content, /--- Guide for agentic-forms ---/);
+        assert.match(systemMsg.content, /--- Guide for agentic-javascript-tools ---/);
+
         const userMsg = capturedPromptPayload.prompt.find((msg: any) => msg.role === "user");
         assert.ok(userMsg, "User message not found in model input");
         const promptText = userMsg.content[0].text;
@@ -182,6 +190,126 @@ describe("Analyzer Core Functions", () => {
         assert.deepStrictEqual(parsedPayload.results.availableTools, [dummyTool1, dummyTool2]);
       } finally {
         await fs.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("loadWebMcpContext", () => {
+    it("should load all packaged WebMCP guides without .mwgrc opt-in or stdout truncation", async () => {
+      const context = await loadWebMcpContext();
+
+      assert.match(context, /--- Guide for webmcp ---/);
+      assert.match(context, /--- Guide for agentic-forms ---/);
+      assert.match(context, /--- Guide for agentic-javascript-tools ---/);
+      assert.ok(
+        Buffer.byteLength(context, "utf-8") > 9500,
+        "Expected full inline guide content rather than a truncated CLI redirect",
+      );
+      assert.doesNotMatch(context, /Origin Trial features require explicit project opt-in/);
+      assert.doesNotMatch(context, /mwg-guide-.*\.md/);
+    });
+
+    it("should resolve guides by category from gen/guides.json", async () => {
+      const skillDir = await fs.mkdtemp(path.join(os.tmpdir(), "webmcp-evals-mwg-"));
+      try {
+        await fs.mkdir(path.join(skillDir, "gen"), { recursive: true });
+        await fs.mkdir(path.join(skillDir, "guides", "custom-cat"), { recursive: true });
+        await fs.writeFile(
+          path.join(skillDir, "gen", "guides.json"),
+          JSON.stringify([
+            { id: "webmcp", category: "custom-cat" },
+            { id: "agentic-forms", category: "custom-cat" },
+            { id: "agentic-javascript-tools", category: "custom-cat" },
+          ]),
+          "utf-8",
+        );
+        await fs.writeFile(
+          path.join(skillDir, "guides", "custom-cat", "webmcp.md"),
+          "# WebMCP overview",
+          "utf-8",
+        );
+        await fs.writeFile(
+          path.join(skillDir, "guides", "custom-cat", "agentic-forms.md"),
+          "# Declarative forms",
+          "utf-8",
+        );
+        await fs.writeFile(
+          path.join(skillDir, "guides", "custom-cat", "agentic-javascript-tools.md"),
+          "# Imperative tools",
+          "utf-8",
+        );
+
+        const context = await loadWebMcpContext({ skillDir });
+        assert.match(context, /--- Guide for webmcp ---\n# WebMCP overview/);
+        assert.match(context, /--- Guide for agentic-forms ---\n# Declarative forms/);
+        assert.match(context, /--- Guide for agentic-javascript-tools ---\n# Imperative tools/);
+      } finally {
+        await fs.rm(skillDir, { recursive: true, force: true });
+      }
+    });
+
+    it("should throw a descriptive error when a required guide is missing from guides.json", async () => {
+      const skillDir = await fs.mkdtemp(path.join(os.tmpdir(), "webmcp-evals-mwg-"));
+      try {
+        await fs.mkdir(path.join(skillDir, "gen"), { recursive: true });
+        await fs.writeFile(
+          path.join(skillDir, "gen", "guides.json"),
+          JSON.stringify([{ id: "webmcp", category: "webmcp" }]),
+          "utf-8",
+        );
+
+        await assert.rejects(
+          () => loadWebMcpContext({ skillDir }),
+          /Failed to retrieve modern-web-guidance WebMCP context: Guide "agentic-forms" was not found/,
+        );
+      } finally {
+        await fs.rm(skillDir, { recursive: true, force: true });
+      }
+    });
+
+    it("should reject guide categories that escape the guides directory", async () => {
+      const skillDir = await fs.mkdtemp(path.join(os.tmpdir(), "webmcp-evals-mwg-"));
+      try {
+        await fs.mkdir(path.join(skillDir, "gen"), { recursive: true });
+        await fs.writeFile(
+          path.join(skillDir, "gen", "guides.json"),
+          JSON.stringify([
+            { id: "webmcp", category: "../../outside" },
+            { id: "agentic-forms", category: "webmcp" },
+            { id: "agentic-javascript-tools", category: "webmcp" },
+          ]),
+          "utf-8",
+        );
+
+        await assert.rejects(
+          () => loadWebMcpContext({ skillDir }),
+          /Failed to retrieve modern-web-guidance WebMCP context: Invalid category/,
+        );
+      } finally {
+        await fs.rm(skillDir, { recursive: true, force: true });
+      }
+    });
+
+    it("should throw a descriptive error when a guide markdown file is missing", async () => {
+      const skillDir = await fs.mkdtemp(path.join(os.tmpdir(), "webmcp-evals-mwg-"));
+      try {
+        await fs.mkdir(path.join(skillDir, "gen"), { recursive: true });
+        await fs.writeFile(
+          path.join(skillDir, "gen", "guides.json"),
+          JSON.stringify([
+            { id: "webmcp", category: "webmcp" },
+            { id: "agentic-forms", category: "webmcp" },
+            { id: "agentic-javascript-tools", category: "webmcp" },
+          ]),
+          "utf-8",
+        );
+
+        await assert.rejects(
+          () => loadWebMcpContext({ skillDir }),
+          /Failed to retrieve modern-web-guidance WebMCP context:.*ENOENT/,
+        );
+      } finally {
+        await fs.rm(skillDir, { recursive: true, force: true });
       }
     });
   });

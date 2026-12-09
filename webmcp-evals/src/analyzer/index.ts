@@ -4,33 +4,74 @@
  */
 
 import { readFile } from "fs/promises";
-import { resolve, dirname, join, basename, extname } from "path";
+import { resolve, dirname, join, basename, extname, sep } from "path";
 import { fileURLToPath } from "url";
-import { exec } from "child_process";
-import { promisify } from "util";
 import { generateText } from "ai";
 import { getModel } from "../evaluator/models.js";
 import { Config } from "../types/config.js";
 
-const execAsync = promisify(exec);
-
 export const ANALYZER_MODEL_DEFAULT = "gemini-3.5-flash";
+
+const WEBMCP_GUIDE_IDS = ["webmcp", "agentic-forms", "agentic-javascript-tools"] as const;
+
+interface ModernWebGuideEntry {
+  id: string;
+  category: string;
+}
+
+function resolveModernWebGuidanceSkillDir(): string {
+  const packageJsonUrl = import.meta.resolve("modern-web-guidance/package.json");
+  const packageDir = dirname(fileURLToPath(packageJsonUrl));
+  return join(packageDir, "skills/modern-web-guidance");
+}
 
 /**
  * Loads the WebMCP best practices and API guides from the installed modern-web-guidance package.
+ *
+ * Reads the packaged Markdown guides directly instead of invoking the interactive agent CLI
+ * (`modern-web.mjs retrieve`), which gates Origin Trial guides behind project `.mwgrc` opt-in
+ * and redirects outputs over 9.5 KB to temporary files when stdout is piped.
  */
-async function loadWebMcpContext(): Promise<string> {
+export async function loadWebMcpContext(options?: { skillDir?: string }): Promise<string> {
   try {
-    const packageJsonUrl = import.meta.resolve("modern-web-guidance/package.json");
-    const packageDir = dirname(fileURLToPath(packageJsonUrl));
-    const scriptPath = join(packageDir, "skills/modern-web-guidance/modern-web.mjs");
+    const skillDir = options?.skillDir ?? resolveModernWebGuidanceSkillDir();
+    const guidesIndexPath = join(skillDir, "gen/guides.json");
+    const rawIndex = await readFile(guidesIndexPath, "utf-8");
+    const parsedIndex: unknown = JSON.parse(rawIndex);
 
-    const { stdout } = await execAsync(
-      `node "${scriptPath}" retrieve webmcp,agentic-forms,agentic-javascript-tools`,
+    if (!Array.isArray(parsedIndex)) {
+      throw new Error(`Expected an array in "${guidesIndexPath}".`);
+    }
+
+    const categoryById = new Map<string, string>();
+    for (const entry of parsedIndex as Array<Partial<ModernWebGuideEntry>>) {
+      if (typeof entry?.id === "string" && typeof entry?.category === "string") {
+        categoryById.set(entry.id, entry.category);
+      }
+    }
+
+    const guidesRoot = resolve(skillDir, "guides");
+    const sections = await Promise.all(
+      WEBMCP_GUIDE_IDS.map(async (id) => {
+        const category = categoryById.get(id);
+        if (!category) {
+          throw new Error(`Guide "${id}" was not found in "${guidesIndexPath}".`);
+        }
+        const guidePath = resolve(guidesRoot, category, `${id}.md`);
+        if (!guidePath.startsWith(`${guidesRoot}${sep}`)) {
+          throw new Error(`Invalid category "${category}" for guide "${id}".`);
+        }
+        const content = await readFile(guidePath, "utf-8");
+        return `\n--- Guide for ${id} ---\n${content}`;
+      }),
     );
-    return stdout;
-  } catch (error: any) {
-    throw new Error(`Failed to retrieve modern-web-guidance WebMCP context: ${error.message}`);
+
+    return sections.join("\n");
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to retrieve modern-web-guidance WebMCP context: ${message}`, {
+      cause: error,
+    });
   }
 }
 
