@@ -100,12 +100,20 @@ With Gemini backend and specified model:
 npx webmcp-evals local -b gemini -m gemini-3.5-flash -t examples/pizza-maker/schema.json -e examples/pizza-maker/evals.json
 ```
 
-| Option                    | Required | Default  | Description                                         |
-| ------------------------- | -------- | -------- | --------------------------------------------------- |
-| `-b, --backend <backend>` | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)     |
-| `-t, --tools <path>`      | Yes      | —        | Path to tool schema JSON file                       |
-| `-e, --evals <path>`      | Yes      | —        | Path to evals test suite JSON file                  |
-| `--analyze`               | No       | `false`  | Automatically run LLM report analysis on completion |
+| Option                        | Required | Default  | Description                                                               |
+| ----------------------------- | -------- | -------- | ------------------------------------------------------------------------- |
+| `-b, --backend <backend>`     | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)                           |
+| `-t, --tools <path>`          | Yes      | —        | Path to tool schema JSON file                                             |
+| `-e, --evals <path>`          | Yes      | —        | Path to evals test suite JSON file                                        |
+| `--system-prompt <text>`      | No       | —        | Custom system prompt text replacing the default prompt                    |
+| `--system-prompt-file <path>` | No       | —        | Path to a file containing a custom system prompt                          |
+| `--today <date>`              | No       | —        | Override the date injected into the system prompt (e.g. `2026-09-30`)     |
+| `--filter <pattern>`          | No       | —        | Only run cases whose `name` matches a substring or `/regex/flags` pattern |
+| `-c, --concurrency <number>`  | No       | `1`      | Number of test cases to execute concurrently                              |
+| `--open`                      | No       | `false`  | Automatically open the HTML report in browser upon completion             |
+| `--analyze`                   | No       | `false`  | Automatically run LLM report analysis on completion                       |
+
+`local` exits with code 1 when any case fails or errors, so CI jobs and scripts can gate on the run. Tool `annotations` (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`) in `schema.json` are surfaced to the model automatically.
 
 Reports include [case metrics](#case-metrics): case duration, tool calls, LLM steps, and token usage.
 
@@ -129,6 +137,10 @@ npx webmcp-evals browser -u https://example.com/demo -e examples/pizza-maker/eva
 | `-b, --backend <backend>`          | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)                                                          |
 | `-u, --url <url>`                  | Yes      | —        | Target web page URL                                                                                      |
 | `-e, --evals <path>`               | Yes      | —        | Path to evals test suite JSON file                                                                       |
+| `--system-prompt <text>`           | No       | —        | Custom system prompt text replacing the default prompt                                                   |
+| `--system-prompt-file <path>`      | No       | —        | Path to a file containing a custom system prompt                                                         |
+| `--today <date>`                   | No       | —        | Override the date injected into the system prompt (e.g. `2026-09-30`)                                    |
+| `--filter <pattern>`               | No       | —        | Only run cases whose `name` matches a substring or `/regex/flags` pattern                                |
 | `--extension <id-or-name-or-path>` | No       | —        | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
 | `--timeout <milliseconds>`         | No       | `30000`  | Timeout for page navigation, extension panel readiness, and setup tool calls                             |
 | `-v, --verbose`                    | No       | `false`  | Print live page and turn logs                                                                            |
@@ -155,12 +167,13 @@ that case execute in their authored order. Optional calls are skipped. Matcher c
 (such as `$pattern`, `$contains`, `$type`, `$lte`) in `expectedCall` definitions are automatically
 resolved to concrete sample arguments so standard evaluation suites can be reused directly.
 
-| Option                     | Required | Default | Description                                           |
-| -------------------------- | -------- | ------- | ----------------------------------------------------- |
-| `-u, --url <url>`          | Yes      | —       | Target web page URL                                   |
-| `-e, --evals <path>`       | Yes      | —       | Path to evals test suite JSON file                    |
-| `--timeout <milliseconds>` | No       | `30000` | Timeout per navigation or tool step                   |
-| `-v, --verbose`            | No       | `false` | Print live step-by-step navigation and tool call logs |
+| Option                     | Required | Default | Description                                                               |
+| -------------------------- | -------- | ------- | ------------------------------------------------------------------------- |
+| `-u, --url <url>`          | Yes      | —       | Target web page URL                                                       |
+| `-e, --evals <path>`       | Yes      | —       | Path to evals test suite JSON file                                        |
+| `--filter <pattern>`       | No       | —       | Only run cases whose `name` matches a substring or `/regex/flags` pattern |
+| `--timeout <milliseconds>` | No       | `30000` | Timeout per navigation or tool step                                       |
+| `-v, --verbose`            | No       | `false` | Print live step-by-step navigation and tool call logs                     |
 
 ---
 
@@ -200,6 +213,10 @@ npx webmcp-evals simulate \
 | ---------------------------------- | -------- | -------------- | -------------------------------------------------------------------------------------------------------- |
 | `-u, --url <url>`                  | Yes      | —              | Target WebMCP page URL                                                                                   |
 | `-s, --simulations <path>`         | Yes      | —              | Path to a `simulations.json` file                                                                        |
+| `--system-prompt <text>`           | No       | —              | Custom system prompt text for the built-in agent replacing the default prompt                            |
+| `--system-prompt-file <path>`      | No       | —              | Path to a file containing a custom system prompt for the built-in agent                                  |
+| `--today <date>`                   | No       | —              | Override the date injected into the built-in agent system prompt (e.g. `2026-09-30`)                     |
+| `--filter <pattern>`               | No       | —              | Only run simulations whose `name` matches a substring or `/regex/flags` pattern                          |
 | `--user-model <model>`             | No       | `--model`      | Model used by cases that define `userScenario`                                                           |
 | `--judge-model <model>`            | No       | Analyzer model | Model used for cases that define prose success criteria                                                  |
 | `--extension <id-or-name-or-path>` | No       | —              | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
@@ -446,16 +463,18 @@ For a simple one-turn goal, use `userMessage` instead. It cannot be combined wit
 
 Field reference:
 
-| Field             | Required | Description                                                     |
-| ----------------- | -------- | --------------------------------------------------------------- |
-| `name`            | No       | Report label; defaults to `Simulation N`                        |
-| `setup`           | No       | Ordered concrete tool calls run before the conversation         |
-| `userScenario`    | No\*     | Brief for a model-driven simulated user                         |
-| `userMessage`     | No\*     | Exact message for a single turn with no simulated-user model    |
-| `maxTurns`        | No       | Exchange limit for `userScenario`; defaults to `1`              |
-| `maxDurationMs`   | No       | Positive wall-clock budget; falls back to the CLI value         |
-| `assertions`      | No\*     | Non-empty list of deterministic checks against the final DOM    |
-| `successCriteria` | No\*     | Non-empty prose outcome supplied only to the optional LLM judge |
+| Field             | Required | Description                                                       |
+| ----------------- | -------- | ----------------------------------------------------------------- |
+| `name`            | No       | Report label; defaults to `Simulation N`                          |
+| `setup`           | No       | Ordered concrete tool calls run before the conversation           |
+| `context`         | No       | Optional `{ today?, page?: { url?, title? } }` for built-in agent |
+| `systemPrompt`    | No       | Per-case system prompt override for the built-in agent            |
+| `userScenario`    | No\*     | Brief for a model-driven simulated user                           |
+| `userMessage`     | No\*     | Exact message for a single turn with no simulated-user model      |
+| `maxTurns`        | No       | Exchange limit for `userScenario`; defaults to `1`                |
+| `maxDurationMs`   | No       | Positive wall-clock budget; falls back to the CLI value           |
+| `assertions`      | No\*     | Non-empty list of deterministic checks against the final DOM      |
+| `successCriteria` | No\*     | Non-empty prose outcome supplied only to the optional LLM judge   |
 
 \* Exactly one of `userScenario` or `userMessage` is required. At least one of `assertions` or
 `successCriteria` is also required.
@@ -469,7 +488,7 @@ Each DOM assertion has `"type": "dom"`, a CSS `selector`, and exactly one expect
 | `text`      | Trimmed `textContent` of the first matching element, or `null` |
 | `attribute` | Named attribute of the first matching element, or `null`       |
 
-`count`, `text`, and attribute `value` accept the matching operators listed below. Assertions are
+`count`, `text`, and attribute `value` accept the scalar matching operators listed below (excluding `$exists` and array `$contains`; use `expect.exists` for element presence and `$eq: null` / `$not: null` for missing text or attributes). Assertions are
 evaluated in a single DOM read pass immediately after the conversation ends; they do not poll,
 retry, or wait for later rendering. `exists` and `count` inspect the full selector result, while
 `text` and `attribute` inspect only the first matching element in DOM order (or return `null` when
@@ -482,14 +501,31 @@ advanced [Hotel Chain simulation suite](examples/hotel-chain/simulations.json), 
 
 ### Argument Matching Operators
 
-| Operator      | Description             | Example                         |
-| ------------- | ----------------------- | ------------------------------- |
-| `$pattern`    | Regex match             | `{"$pattern": "^2026-\\d{2}$"}` |
-| `$contains`   | Substring match         | `{"$contains": "York"}`         |
-| `$gt`, `$gte` | Greater than (or equal) | `{"$gte": 1}`                   |
-| `$lt`, `$lte` | Less than (or equal)    | `{"$lte": 120}`                 |
-| `$type`       | Type check              | `{"$type": "string"}`           |
-| `$any`        | Field presence check    | `{"$any": true}`                |
+| Operator      | Description                                         | Example                                            |
+| ------------- | --------------------------------------------------- | -------------------------------------------------- |
+| `$pattern`    | Regex match (supports leading `(?i)` inline flags)  | `{"$pattern": "(?i)^2026-\\d{2}$"}`                |
+| `$contains`   | Substring match (string) or element match (array)   | `{"$contains": "York"}`, `{"$contains": "remote"}` |
+| `$gt`, `$gte` | Greater than (or equal) for numbers or ISO strings  | `{"$gte": 1}`, `{"$gte": "2026-10-01"}`            |
+| `$lt`, `$lte` | Less than (or equal) for numbers or ISO strings     | `{"$lte": 120}`, `{"$lte": "2026-10-15"}`          |
+| `$eq`         | Strict deep equality (no extra object keys allowed) | `{"$eq": {"id": "p1"}}`                            |
+| `$oneOf`      | Matches if actual satisfies any listed option       | `{"$oneOf": ["upcoming", {"$exists": false}]}`     |
+| `$not`        | Negates a value or constraint                       | `{"$not": {"$pattern": "secret"}}`                 |
+| `$exists`     | Property presence (`true`) or absence (`false`)     | `{"$exists": false}`                               |
+| `$type`       | Type check                                          | `{"$type": "string"}`                              |
+| `$any`        | Field presence check                                | `{"$any": true}`                                   |
+
+See the [Advanced Matchers example](examples/advanced-matchers/README.md) ([schema](examples/advanced-matchers/schema.json), [evals](examples/advanced-matchers/evals.json)) for a runnable suite covering all operators and case options.
+
+Optional case fields in `evals.json`:
+
+| Field            | Description                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `context`        | Optional `{ today?, page?: { url?, title? } }` surfaced in the system prompt                           |
+| `systemPrompt`   | Per-case system prompt override (takes precedence over `--system-prompt`)                              |
+| `forbiddenTools` | Tool names that fail the case if called at any point in the trajectory                                 |
+| `matchMode`      | `"exact"` (default) or `"prefix"` (validate leading `expectedCall` steps; ignore extra trailing calls) |
+| `maxCalls`       | Maximum total tool calls allowed; permits extra non-forbidden calls up to `maxCalls`                   |
+| `mocks`          | Per-tool fallback mock outputs for `local` runs when no unconsumed `expectedCall[].mockOutput` applies |
 
 ## Development & Testing
 

@@ -12,7 +12,7 @@ import { Backend, BrowserEvalResult, LocalEvalResult } from "../backends/index.j
 import { BrowserToolRegistry, DEFAULT_SETTLE_TIMEOUT_MS } from "../evaluator/browser.js";
 import { mapJsonSchemaToVercelTools, mapMessages } from "../evaluator/mappers.js";
 import { getModel } from "../evaluator/models.js";
-import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
+import { buildSystemPrompt } from "../evaluator/prompts.js";
 import { ConsoleLogger } from "../utils/logger.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
@@ -28,6 +28,8 @@ export class VercelBackend implements Backend {
   private debug: boolean;
   private maxSteps: number;
   private timeoutMs?: number;
+  private systemPrompt?: string;
+  private today?: string;
 
   private logger: ConsoleLogger;
 
@@ -37,6 +39,8 @@ export class VercelBackend implements Backend {
     this.debug = !!config.debug;
     this.maxSteps = config.maxSteps ?? DEFAULT_MAX_STEPS;
     this.timeoutMs = "timeoutMs" in config ? config.timeoutMs : undefined;
+    this.systemPrompt = config.systemPrompt;
+    this.today = config.today;
     this.logger = new ConsoleLogger();
     this.logger.setDebugEnabled(this.debug);
   }
@@ -44,6 +48,11 @@ export class VercelBackend implements Backend {
   async executeLocalEvals(test: Eval, registry: ToolRegistry): Promise<LocalEvalResult> {
     const aiMessages = mapMessages(test.messages);
     const stepUsages: RawTokenUsage[] = [];
+    const system = buildSystemPrompt({
+      systemPrompt: test.systemPrompt ?? this.systemPrompt,
+      today: this.today,
+      context: test.context,
+    });
 
     const executableTools = mapJsonSchemaToVercelTools(registry.getCurrentTools(), (fnName, args) =>
       registry.executeTool(fnName, args),
@@ -51,7 +60,7 @@ export class VercelBackend implements Backend {
 
     const pendingResult = generateText({
       model: this.aiModel,
-      system: SYSTEM_PROMPT,
+      system,
       messages: aiMessages,
       tools: executableTools,
       // Enables multi-step trajectories. Tools have execute functions now,
@@ -180,10 +189,16 @@ export class VercelBackend implements Backend {
 
       rebuildTools(currentTools);
 
+      const system = buildSystemPrompt({
+        systemPrompt: test.systemPrompt ?? this.systemPrompt,
+        today: this.today,
+        context: test.context,
+      });
+
       const agentWithExec = new ToolLoopAgent({
         model: this.aiModel,
         tools: aiToolsWithExecution,
-        instructions: SYSTEM_PROMPT,
+        instructions: system,
         onToolExecutionStart: (event) => {
           this.logger.debug(`\n[DEBUG] Tool "${event.toolCall.toolName}" starting...`);
           this.logger.dir((event.toolCall as any).args || (event.toolCall as any).input, {

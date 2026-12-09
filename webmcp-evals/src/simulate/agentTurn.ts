@@ -43,6 +43,8 @@ export type AgentTurnRequest = {
   messages: ModelMessage[];
   registry: ToolRegistry;
   model: LanguageModel;
+  /** Optional custom system prompt for the agent (defaults to `SYSTEM_PROMPT`). */
+  systemPrompt?: string;
   /** Cap on tool-calling steps within this one turn. */
   maxSteps: number;
   /**
@@ -133,7 +135,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
     const agent = new ToolLoopAgent({
       model,
       tools: executableTools,
-      instructions: SYSTEM_PROMPT,
+      instructions: request.systemPrompt ?? SYSTEM_PROMPT,
       // The browser eval path leaves this to the SDK's default. A simulation
       // runs one of these per turn and several turns per case, so an agent
       // that will not stop costs real money as well as time.

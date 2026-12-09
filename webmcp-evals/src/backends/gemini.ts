@@ -8,6 +8,7 @@ import { Eval, LlmTokenUsage, Message } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { Backend, BrowserEvalResult, LocalEvalResult } from "./index.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
+import { buildSystemPrompt } from "../evaluator/prompts.js";
 import { normalizeTokenUsage } from "../utils/tokenUsage.js";
 
 /** Adds two counts that may each be missing. The sum is unknown only when both are. */
@@ -35,14 +36,20 @@ export class GeminiBackend implements Backend {
   constructor(
     apiKey: string,
     private model: string,
-    private systemPrompt: string,
+    private systemPrompt?: string,
+    private today?: string,
   ) {
     this.googleGenAI = new GoogleGenAI({ apiKey });
   }
 
   async executeLocalEvals(test: Eval, registry: ToolRegistry): Promise<LocalEvalResult> {
     try {
-      return await this.execute(test.messages, registry.getCurrentTools());
+      const prompt = buildSystemPrompt({
+        systemPrompt: test.systemPrompt ?? this.systemPrompt,
+        today: this.today,
+        context: test.context,
+      });
+      return await this.execute(test.messages, registry.getCurrentTools(), prompt);
     } catch (error) {
       // The case's only request failed, so no step finished.
       return { toolCalls: [], llmSteps: 0, error };
@@ -57,7 +64,14 @@ export class GeminiBackend implements Backend {
     return `Gemini Backend using model: ${this.model}`;
   }
 
-  async execute(messages: Message[], toolsList: Array<Tool>): Promise<LocalEvalResult> {
+  async execute(
+    messages: Message[],
+    toolsList: Array<Tool>,
+    systemPrompt: string = buildSystemPrompt({
+      systemPrompt: this.systemPrompt,
+      today: this.today,
+    }),
+  ): Promise<LocalEvalResult> {
     const functionDeclarations: Array<FunctionDeclaration> = toolsList.map((t) => {
       return {
         name: t.functionName,
@@ -106,7 +120,7 @@ export class GeminiBackend implements Backend {
       model: this.model,
       contents: contents,
       config: {
-        systemInstruction: this.systemPrompt,
+        systemInstruction: systemPrompt,
         tools: [{ functionDeclarations: functionDeclarations }],
       },
     };

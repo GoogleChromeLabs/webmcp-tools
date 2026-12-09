@@ -39,6 +39,8 @@ type ConversationRequestBase = {
   registry: ToolRegistry;
   /** Drives the built-in agent. Not needed when `runAgentTurn` is injected. */
   agentModel?: LanguageModel;
+  /** Optional custom system prompt for the built-in agent. */
+  systemPrompt?: string;
 };
 
 export type ConversationRequest = ConversationRequestBase &
@@ -121,7 +123,11 @@ export async function runConversation(
       if (!request.agentModel) {
         throw new Error("The conversation needs agentModel or an injected runAgentTurn.");
       }
-      return runAgentTurn({ ...turn, model: request.agentModel });
+      return runAgentTurn({
+        ...turn,
+        model: request.agentModel,
+        ...(request.systemPrompt !== undefined ? { systemPrompt: request.systemPrompt } : {}),
+      });
     });
   const userTurn = dependencies.simulateUserTurn || simulateUserTurn;
 

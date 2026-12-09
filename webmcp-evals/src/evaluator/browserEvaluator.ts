@@ -201,9 +201,11 @@ export function buildTestResults(
   metrics?: CaseRunMetrics,
 ): TestResult[] {
   const testResults: TestResult[] = [];
-  const trajectories = test.expectedCall
-    ? evaluateExecutionTrajectory(test.expectedCall, executedCalls)
-    : evaluateExecutionTrajectory([], executedCalls);
+  const trajectories = evaluateExecutionTrajectory(test.expectedCall, executedCalls, {
+    forbiddenTools: test.forbiddenTools,
+    matchMode: test.matchMode,
+    maxCalls: test.maxCalls,
+  });
 
   if (trajectories.length === 0) {
     const response: any = { text: resultPayload.text };
@@ -233,9 +235,14 @@ export function buildTestResults(
           name: test.name,
           messages: test.messages,
           expectedCall: traj.expected ? [traj.expected] : null,
+          ...(test.context ? { context: test.context } : {}),
+          ...(test.forbiddenTools ? { forbiddenTools: test.forbiddenTools } : {}),
+          ...(test.matchMode ? { matchMode: test.matchMode } : {}),
+          ...(test.maxCalls !== undefined ? { maxCalls: test.maxCalls } : {}),
         },
         response,
         outcome: traj.outcome,
+        ...(traj.failureReason ? { failureReason: traj.failureReason } : {}),
         trajectory,
         ...(currentStepIndex === 1 && browserConsoleErrors.length > 0
           ? { browserConsoleErrors }

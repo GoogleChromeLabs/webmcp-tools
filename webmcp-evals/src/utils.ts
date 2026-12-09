@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ExpectedCallNode, FunctionCall } from "./types/evals.js";
+import { EvalMatchMode, ExpectedCallNode, FunctionCall } from "./types/evals.js";
 import { ToolCall } from "./types/tools.js";
 import { matchesArgument } from "./matcher.js";
 import path from "node:path";
@@ -37,6 +37,16 @@ export interface TrajectoryResult {
   expected: FunctionCall | null;
   actual: ToolCall | null;
   outcome: "pass" | "fail";
+  failureReason?: string;
+}
+
+export interface TrajectoryOptions {
+  /** Tool names that must never be invoked during the trajectory. */
+  forbiddenTools?: string[];
+  /** `"exact"` (default) fails extra calls; `"prefix"` checks only the leading expected calls. */
+  matchMode?: EvalMatchMode;
+  /** Maximum total tool calls allowed; permits extra non-forbidden calls up to this cap. */
+  maxCalls?: number;
 }
 
 export interface MatchResult {
@@ -361,28 +371,284 @@ export function matchSequence(
   };
 }
 
-export function evaluateExecutionTrajectory(
-  expectedCalls: ExpectedCallNode[] | null,
+function forbiddenFailure(actual: ToolCall): TrajectoryResult {
+  return {
+    expected: null,
+    actual,
+    outcome: "fail",
+    failureReason: `Called forbidden tool "${actual.functionName}"`,
+  };
+}
+
+function maxCallsFailureReason(actualCount: number, maxCalls: number): string {
+  return `Exceeded maxCalls (${actualCount} > ${maxCalls})`;
+}
+
+/**
+ * Matches a flat sequence of expected calls as an ordered subsequence of
+ * `executions` (skipping non-forbidden intermediate calls). Uses memoized
+ * backtracking so optional nodes never greedily starve later required nodes.
+ */
+function matchOrderedSubsequence(
+  expected: FunctionCall[],
   executions: ToolCall[],
-): TrajectoryResult[] {
-  if (!expectedCalls || expectedCalls.length === 0) {
-    if (executions.length === 0) {
-      return expectedCalls === null ? [{ expected: null, actual: null, outcome: "pass" }] : [];
-    } else {
-      return executions.map((actual) => ({ expected: null, actual, outcome: "fail" }));
+  forbidden: ReadonlySet<string>,
+): { matchedIndices: Set<number>; mappedResults: TrajectoryResult[] } | null {
+  const failedMemo = new Set<string>();
+
+  function search(
+    expIdx: number,
+    execIdx: number,
+  ): Array<{ index: number; result: TrajectoryResult }> | null {
+    if (expIdx === expected.length) return [];
+    const memoKey = `${expIdx}:${execIdx}`;
+    if (failedMemo.has(memoKey)) return null;
+
+    const node = expected[expIdx];
+    for (let i = execIdx; i < executions.length; i++) {
+      if (forbidden.has(executions[i].functionName)) continue;
+      if (functionCallOutcome(node, executions[i]) === "pass") {
+        const rest = search(expIdx + 1, i + 1);
+        if (rest !== null) {
+          return [
+            { index: i, result: { expected: node, actual: executions[i], outcome: "pass" } },
+            ...rest,
+          ];
+        }
+      }
+    }
+
+    if (node.optional) {
+      const skipped = search(expIdx + 1, execIdx);
+      if (skipped !== null) return skipped;
+    }
+
+    failedMemo.add(memoKey);
+    return null;
+  }
+
+  const found = search(0, 0);
+  if (!found) return null;
+  return {
+    matchedIndices: new Set(found.map((entry) => entry.index)),
+    mappedResults: found.map((entry) => entry.result),
+  };
+}
+
+/**
+ * Matches a top-level `{ unordered: FunctionCall[] }` group across all
+ * non-forbidden executions using maximum bipartite matching (when `maxCalls`
+ * permits extra exploratory calls between or around expected calls).
+ */
+function matchUnorderedSubsequence(
+  nodes: FunctionCall[],
+  executions: ToolCall[],
+  forbidden: ReadonlySet<string>,
+): { matchedIndices: Set<number>; mappedResults: TrajectoryResult[] } | null {
+  const eligible = executions
+    .map((call, idx) => ({ call, idx }))
+    .filter(({ call }) => !forbidden.has(call.functionName));
+
+  const adjacency: number[][] = nodes.map((node) => {
+    const edges: number[] = [];
+    for (let j = 0; j < eligible.length; j++) {
+      if (functionCallOutcome(node, eligible[j].call) === "pass") edges.push(j);
+    }
+    return edges;
+  });
+
+  const execMatch: number[] = Array.from({ length: eligible.length }, () => -1);
+  function augment(expIdx: number, visited: boolean[]): boolean {
+    for (const j of adjacency[expIdx]) {
+      if (visited[j]) continue;
+      visited[j] = true;
+      if (execMatch[j] < 0 || augment(execMatch[j], visited)) {
+        execMatch[j] = expIdx;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Match required nodes before optional nodes so an optional node can never
+  // claim an execution that a required node needs (Kuhn's augmenting paths
+  // preserve already-matched left-side vertices).
+  const visited: boolean[] = Array.from({ length: eligible.length }, () => false);
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].optional) continue;
+    visited.fill(false);
+    augment(i, visited);
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    if (!nodes[i].optional) continue;
+    visited.fill(false);
+    augment(i, visited);
+  }
+
+  const matchedExp = new Set<number>();
+  const matchedIndices = new Set<number>();
+  const mappedResults: TrajectoryResult[] = [];
+  for (let j = 0; j < eligible.length; j++) {
+    const expIdx = execMatch[j];
+    if (expIdx !== -1) {
+      matchedExp.add(expIdx);
+      matchedIndices.add(eligible[j].idx);
+      mappedResults.push({
+        expected: nodes[expIdx],
+        actual: eligible[j].call,
+        outcome: "pass",
+      });
     }
   }
 
-  const { mappedResults, consumed } = matchSequence(expectedCalls, executions, 0);
+  for (let i = 0; i < nodes.length; i++) {
+    if (!nodes[i].optional && !matchedExp.has(i)) return null;
+  }
 
-  return [
-    ...mappedResults,
-    ...executions.slice(consumed).map((actual) => ({
-      expected: null,
-      actual,
-      outcome: "fail" as const,
-    })),
-  ];
+  return { matchedIndices, mappedResults };
+}
+
+export function evaluateExecutionTrajectory(
+  expectedCalls: ExpectedCallNode[] | null,
+  executions: ToolCall[],
+  options?: TrajectoryOptions,
+): TrajectoryResult[] {
+  const forbidden = new Set(options?.forbiddenTools ?? []);
+  const matchMode = options?.matchMode ?? "exact";
+  const maxCalls = options?.maxCalls;
+
+  if (expectedCalls === null) {
+    if (executions.length === 0) {
+      return [{ expected: null, actual: null, outcome: "pass" }];
+    }
+    return executions.map((actual) =>
+      forbidden.has(actual.functionName)
+        ? forbiddenFailure(actual)
+        : { expected: null, actual, outcome: "fail" as const },
+    );
+  }
+
+  if (expectedCalls.length === 0) {
+    if (executions.length === 0) return [];
+    if (matchMode === "prefix" || maxCalls !== undefined) {
+      const results: TrajectoryResult[] = [];
+      for (let i = 0; i < executions.length; i++) {
+        const actual = executions[i];
+        if (forbidden.has(actual.functionName)) {
+          results.push(forbiddenFailure(actual));
+        } else if (maxCalls !== undefined && i >= maxCalls) {
+          results.push({
+            expected: null,
+            actual,
+            outcome: "fail",
+            failureReason: maxCallsFailureReason(executions.length, maxCalls),
+          });
+        }
+      }
+      return results;
+    }
+    return executions.map((actual) =>
+      forbidden.has(actual.functionName)
+        ? forbiddenFailure(actual)
+        : { expected: null, actual, outcome: "fail" as const },
+    );
+  }
+
+  // If maxCalls allows extra exploratory calls beyond the expected steps, try
+  // subsequence matching when the exact prefix didn't align cleanly.
+  const requiredCount = countExpectedCalls(expectedCalls);
+  let baseResults: TrajectoryResult[];
+  let matchedExecIndices: Set<number>;
+
+  const exactMatch = matchSequence(expectedCalls, executions, 0);
+  let subseqMatch: { matchedIndices: Set<number>; mappedResults: TrajectoryResult[] } | null = null;
+  if (
+    matchMode === "exact" &&
+    maxCalls !== undefined &&
+    maxCalls > requiredCount &&
+    !exactMatch.matches
+  ) {
+    if (expectedCalls.every(isFunctionCall)) {
+      subseqMatch = matchOrderedSubsequence(expectedCalls, executions, forbidden);
+    } else if (
+      expectedCalls.length === 1 &&
+      isUnorderedGroup(expectedCalls[0]) &&
+      expectedCalls[0].unordered.every(isFunctionCall)
+    ) {
+      subseqMatch = matchUnorderedSubsequence(expectedCalls[0].unordered, executions, forbidden);
+    }
+  }
+
+  if (subseqMatch) {
+    baseResults = subseqMatch.mappedResults;
+    matchedExecIndices = subseqMatch.matchedIndices;
+  } else {
+    baseResults = exactMatch.mappedResults;
+    matchedExecIndices = new Set<number>();
+    const consumedCount = Math.min(exactMatch.consumed, executions.length);
+    for (let i = 0; i < consumedCount; i++) matchedExecIndices.add(i);
+  }
+
+  // Map each execution object back to its index so maxCalls overflow never duplicates rows.
+  const execIndexByRef = new Map<ToolCall, number>();
+  executions.forEach((call, idx) => execIndexByRef.set(call, idx));
+
+  // Enforce forbiddenTools and maxCalls overflow on every row produced by sequence matching.
+  const results: TrajectoryResult[] = baseResults.map((row) => {
+    if (!row.actual) return row;
+    if (forbidden.has(row.actual.functionName)) {
+      return {
+        ...row,
+        outcome: "fail" as const,
+        failureReason: `Called forbidden tool "${row.actual.functionName}"`,
+      };
+    }
+    const execIdx = execIndexByRef.get(row.actual);
+    if (maxCalls !== undefined && execIdx !== undefined && execIdx >= maxCalls) {
+      return {
+        ...row,
+        outcome: "fail" as const,
+        failureReason: maxCallsFailureReason(executions.length, maxCalls),
+      };
+    }
+    return row;
+  });
+
+  // Handle unmatched / trailing executions without duplicating any matched row.
+  for (let i = 0; i < executions.length; i++) {
+    if (matchedExecIndices.has(i)) continue;
+    const actual = executions[i];
+    if (forbidden.has(actual.functionName)) {
+      results.push(forbiddenFailure(actual));
+      continue;
+    }
+    if (matchMode === "prefix") {
+      if (maxCalls !== undefined && i >= maxCalls) {
+        results.push({
+          expected: null,
+          actual,
+          outcome: "fail",
+          failureReason: maxCallsFailureReason(executions.length, maxCalls),
+        });
+      }
+      continue;
+    }
+    if (maxCalls !== undefined) {
+      if (i >= maxCalls) {
+        results.push({
+          expected: null,
+          actual,
+          outcome: "fail",
+          failureReason: maxCallsFailureReason(executions.length, maxCalls),
+        });
+      }
+      continue;
+    }
+    // Default exact mode without maxCalls: every trailing call fails.
+    results.push({ expected: null, actual, outcome: "fail" });
+  }
+
+  return results;
 }
 
 export function sortObjectKeys<T>(obj: T, visited = new WeakMap<object, unknown>()): T {
