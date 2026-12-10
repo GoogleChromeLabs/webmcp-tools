@@ -47,16 +47,8 @@ export async function executeDeclarativeBatch(steps, executeToolFn) {
 
     try {
       const result = await executeToolFn(tool, resolvedArgs);
-      let parsedResult = result;
-      if (typeof result === 'string') {
-        try {
-          parsedResult = JSON.parse(result);
-        } catch {
-          // Keep original string if not valid JSON
-        }
-      }
       if (id) {
-        results[id] = parsedResult;
+        results[id] = result;
       }
       outputs.push({
         id,
@@ -80,7 +72,8 @@ export async function executeDeclarativeBatch(steps, executeToolFn) {
   return outputs;
 }
 
-export function registerExecuteBatchTool(options) {
+export function registerExecuteBatchTool(options = {}) {
+  const { fromOrigins, ...registerOptions } = options;
   return document.modelContext.registerTool({
     name: 'execute_batch',
     description: 'Execute a sequential list of WebMCP tool calls, resolving data dependencies between steps (e.g. referencing previous steps output via "$ref:stepId.property").',
@@ -114,12 +107,12 @@ export function registerExecuteBatchTool(options) {
     },
     execute: async ({ steps }) => {
       const executeToolFn = async (toolName, args) => {
-        const tools = await document.modelContext.getTools();
+        const tools = await document.modelContext.getTools(fromOrigins ? { fromOrigins } : undefined);
         const targetTool = tools.find(t => t.name === toolName);
         if (!targetTool) {
           throw new Error(`Tool ${toolName} not found`);
         }
-        return await document.modelContext.executeTool(targetTool, args);
+        return JSON.parse(await document.modelContext.executeTool(targetTool, args));
       };
       
       const outputs = await executeDeclarativeBatch(steps, executeToolFn);
@@ -130,7 +123,7 @@ export function registerExecuteBatchTool(options) {
         outputs
       };
     }
-  }, options);
+  }, registerOptions);
 }
 
 export function getSystemInstruction(tools) {
