@@ -32,7 +32,7 @@ This repository contains a suite of developer utilities and demos designed to su
 - [**PROXX Lite (Imperative)**](demos/proxx-lite/): A simplified take on [PROXX](https://github.com/GoogleChromeLabs/proxx) built with Vue, where people and AI agents clear the same board of black holes. Agents read the board as text, reveal and flag cells, and clear around numbers.
 - [**Spreadsheet (Imperative)**](demos/spreadsheet/): A full spreadsheet where people and AI agents share 27 tools. Agents type values and formulas like a person, format cells, sort, add conditional formats and charts, and manage sheets, and every change is one undo step that lights up on the sheet.
 
-Check out our curated list of WebMCP demos in the [Awesome WebMCP List](AWESOME_WEBMCP.md).
+Check out the curated list of WebMCP demos, libraries, and tools in [Awesome WebMCP](https://github.com/webmachinelearning/awesome-webmcp).
 
 ## Disclaimer
 
