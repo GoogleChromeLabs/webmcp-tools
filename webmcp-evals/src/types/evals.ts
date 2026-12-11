@@ -131,6 +131,25 @@ export type ToolCallOutcome = {
 };
 
 /**
+ * Optional page-side browser timing telemetry collected around a tool call.
+ * Missing or unsupported browser signals remain `null` rather than coerced to 0.
+ */
+export type ToolCallPageTiming = {
+  eventTimingSupported: boolean | null;
+  eventTimingCount: number | null;
+  maxEventTimingMs: number | null;
+  loafSupported: boolean | null;
+  loafCount: number | null;
+  maxLoafDurationMs: number | null;
+  totalLoafBlockingMs: number | null;
+  loafInvokers: string[];
+  /** Milliseconds from tool callback settlement to the next painted animation frame. */
+  paintSettleMs: number | null;
+  /** `ontoolactivated` timestamp minus callback settlement (negative when fired early on async tools). */
+  toolActivatedDeltaMs: number | null;
+};
+
+/**
  * One tool call the agent made on the page.
  *
  * `outcome` is about the protocol, not about business success:
@@ -162,6 +181,8 @@ export type AttemptedToolCallMetric = {
    * mean that it hangs.
    */
   pendingReason?: "form-submission" | "no-response";
+  /** Optional page-side Event Timing, LoAF, paint-settle, and `ontoolactivated` metrics. */
+  pageTiming?: ToolCallPageTiming;
 };
 
 /**
@@ -253,6 +274,17 @@ export type ToolMetricsSummary = { functionName: string } & ToolAttemptCounts & 
     sampleFailure?: string;
   };
 
+/** Rollup of optional page-side interaction timings across tool attempts. */
+export type PageTimingSummary = {
+  attemptsWithPageTiming: number;
+  eventTimingEntries: number | null;
+  maxEventTimingMs: number | null;
+  loafEntries: number | null;
+  maxLoafDurationMs: number | null;
+  totalLoafBlockingMs: number | null;
+  maxPaintSettleMs: number | null;
+};
+
 /**
  * Rollup across cases (one entry per case/run, not per trajectory step).
  *
@@ -301,6 +333,8 @@ export type CaseMetricsSummary = {
   recoveredCases?: number;
   /** `recoveredCases / casesWithFailedAttempts`, from 0 to 1; null when no case qualified. */
   recoveryRate?: number | null;
+  /** Present only when at least one tool attempt recorded page-side timing. */
+  pageTimingSummary?: PageTimingSummary;
 } & Partial<ToolAttemptCounts>;
 
 export type TestResults = {

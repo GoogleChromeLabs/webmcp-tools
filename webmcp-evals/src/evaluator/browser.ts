@@ -15,6 +15,7 @@ import { Tool } from "../types/tools.js";
 import { explicitToolFailure } from "../simulate/toolSequence.js";
 import { delay } from "../utils/async.js";
 import { mapRawBrowserToolsToConfig } from "./mappers.js";
+import { beginPageTimingWindow, finishPageTimingWindow } from "./pageTiming.js";
 import type { SettleToolsOptions, ToolRegistry } from "./toolRegistry.js";
 
 export type { Browser, BrowserPage };
@@ -371,6 +372,8 @@ export class BrowserToolRegistry implements ToolRegistry {
       pendingReason: "no-response",
     };
     this.toolAttempts.push(attempt);
+    const hasPageEvaluate = typeof this.page.evaluate === "function";
+    const timingWindow = hasPageEvaluate ? await beginPageTimingWindow(this.page) : undefined;
     const startedAt = performance.now();
     const settle = (settled: SettledAttempt) => {
       delete attempt.pendingReason;
@@ -381,20 +384,33 @@ export class BrowserToolRegistry implements ToolRegistry {
     try {
       outcome = await this.executeToolChecked(name, args);
     } catch (e: unknown) {
+      const durationMs = Math.round(performance.now() - startedAt);
+      const pageTiming = timingWindow
+        ? await finishPageTimingWindow(this.page, timingWindow)
+        : undefined;
       settle({
         outcome: "error",
         error: e instanceof Error ? e.message : String(e),
-        durationMs: Math.round(performance.now() - startedAt),
+        durationMs,
+        ...(pageTiming ? { pageTiming } : {}),
       });
       throw e;
     }
     // A declarative form that waits to be submitted has not run its handler. The time
     // until the registry answered for it is the registry's own wait, not the tool's.
-    settle(
-      outcome.success && outcome.result === PENDING_FORM_RESULT
-        ? { outcome: "pending", pendingReason: "form-submission" }
-        : { ...attemptOutcomeOf(outcome), durationMs: Math.round(performance.now() - startedAt) },
-    );
+    if (outcome.success && outcome.result === PENDING_FORM_RESULT) {
+      settle({ outcome: "pending", pendingReason: "form-submission" });
+    } else {
+      const durationMs = Math.round(performance.now() - startedAt);
+      const pageTiming = timingWindow
+        ? await finishPageTimingWindow(this.page, timingWindow)
+        : undefined;
+      settle({
+        ...attemptOutcomeOf(outcome),
+        durationMs,
+        ...(pageTiming ? { pageTiming } : {}),
+      });
+    }
 
     if (!outcome.success) return { error: outcome.error };
     return outcome.result !== undefined ? outcome.result : "Success";
@@ -404,7 +420,7 @@ export class BrowserToolRegistry implements ToolRegistry {
 /** What an attempt becomes once the registry has an answer for it. */
 type SettledAttempt = Pick<
   AttemptedToolCallMetric,
-  "outcome" | "error" | "reportedFailure" | "pendingReason" | "durationMs"
+  "outcome" | "error" | "reportedFailure" | "pendingReason" | "durationMs" | "pageTiming"
 >;
 
 /**

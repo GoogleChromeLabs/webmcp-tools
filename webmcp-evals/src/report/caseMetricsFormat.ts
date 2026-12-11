@@ -181,6 +181,30 @@ export function caseMetricsSummaryItems(summary: CaseMetricsSummary): MetricItem
       value: `${totals} (${coverage(summary.casesWithTokenUsage, summary)})`,
     });
   }
+  const pt = summary.pageTimingSummary;
+  if (pt) {
+    items.push(
+      { label: "page timing attempts", value: `${pt.attemptsWithPageTiming}` },
+      {
+        label: "event timing entries",
+        value:
+          pt.eventTimingEntries === null
+            ? "unavailable"
+            : `${pt.eventTimingEntries}${pt.maxEventTimingMs !== null ? ` (max ${pt.maxEventTimingMs} ms)` : ""}`,
+      },
+      {
+        label: "long animation frames",
+        value:
+          pt.loafEntries === null
+            ? "unavailable"
+            : `${pt.loafEntries}${pt.maxLoafDurationMs !== null ? ` (max ${pt.maxLoafDurationMs} ms, blocking ${pt.totalLoafBlockingMs ?? 0} ms)` : ""}`,
+      },
+      {
+        label: "max paint settle",
+        value: pt.maxPaintSettleMs === null ? "unavailable" : `${pt.maxPaintSettleMs} ms`,
+      },
+    );
+  }
   return items;
 }
 
