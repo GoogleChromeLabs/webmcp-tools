@@ -25,7 +25,7 @@ describe("buildUserSimulatorMessages", () => {
       name: "Find and buy a leather jacket",
       userScenario: SCENARIO,
       maxTurns: 8,
-      successCriteria: "A jacket with SKU ZEBRAFISH-9 was bought and checkout completed.",
+      rubrics: [{ criterion: "A jacket with SKU ZEBRAFISH-9 was bought and checkout completed." }],
     };
 
     const { system, messages } = buildUserSimulatorMessages({

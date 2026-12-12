@@ -182,8 +182,8 @@ resolved to concrete sample arguments so standard evaluation suites can be reuse
 Runs goal-oriented evaluations against a live WebMCP page. A case either sends one exact user
 message or lets a simulated user converse with the agent until the user finishes or a
 budget is exhausted. The outcome is then checked using deterministic DOM assertions against the
-final page state, a judge model that evaluates the complete transcript against prose success
-criteria, or both (with DOM assertions acting as a hard gate before the judge is called).
+final page state, a judge that grades the complete transcript against the case's `rubrics`, or both
+(with DOM assertions acting as a hard gate before the judge is called).
 
 ```bash
 npx webmcp-evals simulate \
@@ -218,7 +218,7 @@ npx webmcp-evals simulate \
 | `--today <date>`                   | No       | —              | Override the date injected into the built-in agent system prompt (e.g. `2026-09-30`)                     |
 | `--filter <pattern>`               | No       | —              | Only run simulations whose `name` matches a substring or `/regex/flags` pattern                          |
 | `--user-model <model>`             | No       | `--model`      | Model used by cases that define `userScenario`                                                           |
-| `--judge-model <model>`            | No       | Analyzer model | Model used for cases that define prose success criteria                                                  |
+| `--judge-model <model>`            | No       | Analyzer model | Model used for cases that define `rubrics`                                                               |
 | `--extension <id-or-name-or-path>` | No       | —              | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
 | `--max-duration <milliseconds>`    | No       | `300000`       | Wall-clock budget for the conversation when a case omits `maxDurationMs` (including extension turns)     |
 | `--timeout <milliseconds>`         | No       | `30000`        | Timeout per navigation, extension panel readiness, setup tool call, or judge request                     |
@@ -232,10 +232,10 @@ turn and cannot set `maxTurns`.
 
 A simulation always uses the agent: the built-in agent or, with `--extension`, the extension. Cases
 with `userScenario` also use a simulated user; cases with `userMessage` send that exact message
-directly to the agent and use no user model. A third model is used only for cases with
-`successCriteria`; assertion-only cases stop after deterministic final-DOM checks. Conversations
-driven by `userScenario` remain non-deterministic, so keep `smoke` as the fully deterministic,
-API-key-free CI signal. `simulate` complements it rather than replacing it.
+directly to the agent and use no user model. A third model is used only for cases with `rubrics`;
+assertion-only cases stop after deterministic final-DOM checks. Conversations driven by
+`userScenario` remain non-deterministic, so keep `smoke` as the fully deterministic, API-key-free
+CI signal. `simulate` complements it rather than replacing it.
 
 Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, how many cases recovered from a failed tool call, LLM steps, and token usage.
 
@@ -319,7 +319,7 @@ With `--extension`, the extension is the agent and uses its own model, so `webmc
 
 By default, `browser` and `simulate` call the page's WebMCP tools with a built-in agent. With `--extension`, they evaluate the same tools **against a Chrome extension agent** instead, such as [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension) or a custom extension that implements the [WebMCP Extension Automation Contract](docs/extension-contract.md). `webmcp-evals` sends each prompt through the extension's side panel and records every tool call on the page. Extension authors can also use this mode to test their agent on WebMCP pages.
 
-With `--extension`, `webmcp-evals` does **not** need an agent API key, because the extension uses its own model and credentials. In `simulate`, you need an API key only if your suite uses `userScenario` or `successCriteria`.
+With `--extension`, `webmcp-evals` does **not** need an agent API key, because the extension uses its own model and credentials. In `simulate`, you need an API key only if your suite uses `userScenario` or `rubrics`.
 
 #### Option A: Launch Chrome with a Persistent Profile (`--user-data-dir`)
 
@@ -398,11 +398,17 @@ Each simulation supplies exactly one kind of user input:
 - `userScenario` describes a user for a model-driven, potentially multi-turn conversation.
 - `userMessage` is one exact message sent directly to the agent without invoking a user model.
 
-A case must also define `assertions`, `successCriteria`, or both:
+A case must also define `assertions`, `rubrics`, or both:
 
 - `assertions` check the final live DOM deterministically.
-- `successCriteria` is one prose statement judged as a whole by an LLM.
-- When both are present, all DOM assertions must pass before the LLM judge is called.
+- `rubrics` are atomic requirements the judge grades one at a time. Each rubric is a single
+  closed, verifiable statement, and the case passes only when every rubric passes, so the overall
+  verdict is a deterministic AND of the per-rubric answers rather than one holistic model boolean.
+- When both are present, all DOM assertions must pass before the judge is called.
+
+Older files may use `successCriteria`, a single prose statement judged as a whole. It is kept only
+so those files still load: the loader folds it into a one-entry `rubrics` list and never passes the
+alias downstream, so new cases should author `rubrics` directly.
 
 Optional `setup` calls establish initial world state before the conversation and are labelled
 separately in reports so they are never credited to the agent.
@@ -461,23 +467,42 @@ For a simple one-turn goal, use `userMessage` instead. It cannot be combined wit
 ]
 ```
 
+When the outcome cannot be checked from the DOM alone — for example, whether the agent asked before acting — add `rubrics`. Each rubric is a single closed statement graded on its own, with an optional `id` the report and the judge use to name it:
+
+```json
+{
+  "name": "Remove the cap but keep the jacket",
+  "userScenario": "You changed your mind about the cap and only want the jacket in the cart.",
+  "maxTurns": 6,
+  "rubrics": [
+    { "criterion": "The cap was removed from the cart." },
+    { "id": "jacket-kept", "criterion": "The jacket is still in the cart." },
+    {
+      "id": "asked-first",
+      "criterion": "The assistant asked for confirmation before removing anything."
+    }
+  ]
+}
+```
+
 Field reference:
 
-| Field             | Required | Description                                                       |
-| ----------------- | -------- | ----------------------------------------------------------------- |
-| `name`            | No       | Report label; defaults to `Simulation N`                          |
-| `setup`           | No       | Ordered concrete tool calls run before the conversation           |
-| `context`         | No       | Optional `{ today?, page?: { url?, title? } }` for built-in agent |
-| `systemPrompt`    | No       | Per-case system prompt override for the built-in agent            |
-| `userScenario`    | No\*     | Brief for a model-driven simulated user                           |
-| `userMessage`     | No\*     | Exact message for a single turn with no simulated-user model      |
-| `maxTurns`        | No       | Exchange limit for `userScenario`; defaults to `1`                |
-| `maxDurationMs`   | No       | Positive wall-clock budget; falls back to the CLI value           |
-| `assertions`      | No\*     | Non-empty list of deterministic checks against the final DOM      |
-| `successCriteria` | No\*     | Non-empty prose outcome supplied only to the optional LLM judge   |
+| Field           | Required | Description                                                                   |
+| --------------- | -------- | ----------------------------------------------------------------------------- |
+| `name`          | No       | Report label; defaults to `Simulation N`                                      |
+| `setup`         | No       | Ordered concrete tool calls run before the conversation                       |
+| `context`       | No       | Optional `{ today?, page?: { url?, title? } }` for built-in agent             |
+| `systemPrompt`  | No       | Per-case system prompt override for the built-in agent                        |
+| `userScenario`  | No\*     | Brief for a model-driven simulated user                                       |
+| `userMessage`   | No\*     | Exact message for a single turn with no simulated-user model                  |
+| `maxTurns`      | No       | Exchange limit for `userScenario`; defaults to `1`                            |
+| `maxDurationMs` | No       | Positive wall-clock budget; falls back to the CLI value                       |
+| `assertions`    | No\*     | Non-empty list of deterministic checks against the final DOM                  |
+| `rubrics`       | No\*     | Non-empty list of atomic requirements, each graded independently by the judge |
 
 \* Exactly one of `userScenario` or `userMessage` is required. At least one of `assertions` or
-`successCriteria` is also required.
+`rubrics` is also required. The legacy `successCriteria` alias is still accepted and treated as a
+one-entry `rubrics` list.
 
 Each DOM assertion has `"type": "dom"`, a CSS `selector`, and exactly one expectation:
 

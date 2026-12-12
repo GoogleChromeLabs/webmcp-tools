@@ -12,6 +12,7 @@ import {
   DomAssertion,
   DomAssertionExpectation,
   LoadedSimulation,
+  Rubric,
   SimulationSetupCall,
 } from "../types/simulations.js";
 
@@ -277,6 +278,50 @@ function parseAssertions(raw: unknown, label: string): DomAssertion[] | undefine
 }
 
 /**
+ * Validates a case's `rubrics`: the atomic requirements a judge grades one at
+ * a time. Each entry is either a bare criterion string (the shorthand most
+ * cases use) or an object that also carries a stable `id` for reporting.
+ * Ids must be unique within the case because a verdict echoes them back, and
+ * two rubrics sharing one would be indistinguishable.
+ */
+function parseRubrics(raw: unknown, label: string): Rubric[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`${label}: "rubrics" must be a non-empty array.`);
+  }
+
+  const seenIds = new Set<string>();
+  return raw.map((entry, index) => {
+    const rubricLabel = `${label} rubric #${index + 1}`;
+    if (isNonEmptyString(entry)) {
+      return { criterion: entry.trim() };
+    }
+    if (!isPlainObject(entry)) {
+      throw new Error(
+        `${rubricLabel} must be a non-empty criterion string or an object with a "criterion".`,
+      );
+    }
+    rejectUnusedKeys(entry, ["id", "criterion"], rubricLabel);
+    if (!isNonEmptyString(entry.criterion)) {
+      throw new Error(`${rubricLabel} must have a non-empty "criterion".`);
+    }
+    const rubric: Rubric = { criterion: entry.criterion.trim() };
+    if (entry.id !== undefined) {
+      if (!isNonEmptyString(entry.id)) {
+        throw new Error(`${rubricLabel} "id" must be a non-empty string when present.`);
+      }
+      const id = entry.id.trim();
+      if (seenIds.has(id)) {
+        throw new Error(`${label}: rubric id "${id}" is used more than once.`);
+      }
+      seenIds.add(id);
+      rubric.id = id;
+    }
+    return rubric;
+  });
+}
+
+/**
  * Validates a whole simulation file before anything is executed, the way
  * `compileSmokeTests` does: a bad case at the end of the file must not be
  * discovered after an earlier case has already driven a browser.
@@ -300,6 +345,7 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
       userScenario,
       userMessage,
       successCriteria,
+      rubrics: rawRubrics,
       assertions,
       maxTurns,
       maxDurationMs,
@@ -326,10 +372,16 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
     if ((userScenario === undefined) === (userMessage === undefined)) {
       throw new Error(`${label}: define exactly one of "userScenario" or "userMessage".`);
     }
+    if (successCriteria !== undefined && rawRubrics !== undefined) {
+      throw new Error(
+        `${label}: define either "rubrics" or "successCriteria", not both. ` +
+          'The legacy "successCriteria" is a single-rubric form; fold it into "rubrics" instead.',
+      );
+    }
     if (Array.isArray(successCriteria)) {
       throw new Error(
         `${label}: "successCriteria" must be a single prose string, not a list. ` +
-          "State the intended outcome as one paragraph the judge weighs whole.",
+          'Use "rubrics" for a list of independently judged items.',
       );
     }
     if (successCriteria !== undefined && !isNonEmptyString(successCriteria)) {
@@ -364,6 +416,7 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
         "userScenario",
         "userMessage",
         "assertions",
+        "rubrics",
         "maxTurns",
         "maxDurationMs",
         "successCriteria",
@@ -378,13 +431,24 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
     const setupCalls = parseSetup(setup, label);
     const parsedContext = parseContext(rawContext, label);
     const parsedAssertions = parseAssertions(assertions, label);
-    if (!parsedAssertions && successCriteria === undefined) {
-      throw new Error(`${label} must define at least one of "assertions" or "successCriteria".`);
+    const parsedRubrics = parseRubrics(rawRubrics, label);
+    if (!parsedAssertions && parsedRubrics === undefined && successCriteria === undefined) {
+      throw new Error(
+        `${label} must define at least one of "assertions", "rubrics", or "successCriteria".`,
+      );
     }
+
+    // Normalise to a single shape: the legacy prose `successCriteria` becomes a
+    // one-entry rubric, a case with only DOM assertions carries an empty list,
+    // and callers never have to ask which judging mode the author used.
+    const rubrics: Rubric[] =
+      successCriteria !== undefined && isNonEmptyString(successCriteria)
+        ? [{ criterion: successCriteria.trim() }]
+        : (parsedRubrics ?? []);
 
     const common = {
       name,
-      ...(isNonEmptyString(successCriteria) ? { successCriteria: successCriteria.trim() } : {}),
+      rubrics,
       ...(parsedAssertions ? { assertions: parsedAssertions } : {}),
       ...(durationBudget !== undefined ? { maxDurationMs: durationBudget } : {}),
       ...(setupCalls ? { setup: setupCalls } : {}),

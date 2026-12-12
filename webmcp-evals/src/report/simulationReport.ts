@@ -191,32 +191,58 @@ function renderDomAssertions(result: SimulationResult): string {
 }
 
 /**
- * The reasoning and the cited evidence sit in the open, not behind a further
- * collapse. The criteria are prose, so the harness cannot cross-check the
- * verdict; this is the whole audit trail it carries (ADR D10).
+ * The per-rubric checklist, in the open rather than behind a further collapse.
+ * Each rubric is graded on its own, so its badge, criterion, reasoning, and
+ * cited evidence sit together; the run only passes when every rubric does. This
+ * is the whole audit trail a verdict carries (ADR D10).
  */
-function renderVerdict(verdict: SimulationVerdict, criteria: string): string {
+function renderVerdict(verdict: SimulationVerdict): string {
   return `
-    <div class="space-y-3">
-      <div class="bg-white rounded-lg border border-slate-200 p-3">
-        <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Success criteria, as authored</h5>
-        <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(criteria)}</p>
+    <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+      <div class="p-3 bg-slate-50/60 border-b border-slate-200">
+        <h5 class="text-xs font-semibold text-slate-700 uppercase tracking-wider">Judge rubrics</h5>
+        <p class="text-xs text-slate-500 mt-1">Each rubric is graded on its own; the run passes only when every rubric passes.</p>
       </div>
-      <div class="bg-white rounded-lg border border-slate-200 p-3">
-        <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Judge's reasoning</h5>
-        <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(verdict.reasoning)}</p>
-      </div>
-      <div class="bg-white rounded-lg border border-slate-200 p-3">
-        <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Evidence the judge cited</h5>
-        <ul class="space-y-2">
-          ${verdict.evidence
-            .map(
-              (item) =>
-                `<li class="border-l-2 border-blue-300 pl-3 text-xs text-slate-700 font-mono whitespace-pre-wrap break-words">${escapeHtml(item)}</li>`,
-            )
-            .join("")}
-        </ul>
-      </div>
+      <ol class="divide-y divide-slate-100">
+        ${verdict.rubricResults
+          .map((rubric, index) => {
+            const status = rubric.passed ? "PASS" : "FAIL";
+            const badge = rubric.passed ? OUTCOME_BADGES.pass : OUTCOME_BADGES.fail;
+            const label = rubric.id ?? `#${index + 1}`;
+            return `
+          <li class="p-3 space-y-3">
+            <div class="flex flex-wrap items-start gap-2">
+              <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${badge}">${status}</span>
+              <span class="text-xs text-slate-500 font-mono mt-0.5">${escapeHtml(label)}</span>
+              <span class="text-sm text-slate-800 flex-1 min-w-[12rem]">${escapeHtml(rubric.criterion)}</span>
+            </div>
+            ${
+              rubric.reasoning
+                ? `<div>
+                     <span class="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">Reasoning</span>
+                     <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(rubric.reasoning)}</p>
+                   </div>`
+                : ""
+            }
+            ${
+              rubric.evidence?.length
+                ? `<div>
+                     <span class="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">Evidence</span>
+                     <ul class="space-y-2">
+                       ${rubric.evidence
+                         .map(
+                           (item) =>
+                             `<li class="border-l-2 border-blue-300 pl-3 text-xs text-slate-700 font-mono whitespace-pre-wrap break-words">${escapeHtml(item)}</li>`,
+                         )
+                         .join("")}
+                     </ul>
+                   </div>`
+                : ""
+            }
+          </li>`;
+          })
+          .join("")}
+      </ol>
     </div>`;
 }
 
@@ -297,14 +323,9 @@ function renderRun(result: SimulationResult, totalRuns: number): string {
               : ""
           }
           ${
-            result.verdict && result.simulation.successCriteria
-              ? renderVerdict(result.verdict, result.simulation.successCriteria)
-              : result.simulation.successCriteria
-                ? `<div class="bg-white rounded-lg border border-slate-200 p-3">
-                   <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Success criteria, as authored</h5>
-                   <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(result.simulation.successCriteria)}</p>
-                 </div>`
-                : ""
+            result.verdict && result.simulation.rubrics.length > 0
+              ? renderVerdict(result.verdict)
+              : ""
           }
           ${renderDomAssertions(result)}
           ${renderSetupCalls(result.setupCalls)}
@@ -413,7 +434,7 @@ export function renderSimulationReport(
   results: SimulationResults,
 ): string {
   const groups = groupBySimulation(results.results);
-  const usesJudge = results.results.some((result) => Boolean(result.simulation.successCriteria));
+  const usesJudge = results.results.some((result) => result.simulation.rubrics.length > 0);
   const usesSimulatedUser = results.results.some(
     (result) => result.simulation.userScenario !== undefined,
   );

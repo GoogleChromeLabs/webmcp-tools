@@ -60,4 +60,5 @@ With `--extension`, `browser` and `simulate` send each prompt to an agent that r
 - **Authoring `simulations.json`**:
   - DOM `assertions` (`exists`, `count`, `text`, `attribute`) run in a single pass immediately after the conversation ends without polling or retries.
   - Prefer stable, application-owned `id` or `data-*` selectors over visual layout classes.
+  - When an outcome cannot be checked from the DOM, express it as atomic `rubrics` (a `criterion` plus an optional case-unique `id`) rather than the whole-case legacy `successCriteria`. The judge grades each rubric on its own and the case passes only when every rubric passes, so the verdict is a deterministic AND, never one holistic model boolean. A legacy `successCriteria` string still loads as a one-entry `rubrics` list.
   - Keep `userScenario` focused on the user's goal, situation, and preferences; do not reference tool names or internal IDs in `userScenario`.

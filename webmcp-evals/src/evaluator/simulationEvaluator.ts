@@ -658,7 +658,7 @@ async function runSimulationCase(
         };
       }
 
-      if (!simulation.successCriteria) {
+      if (simulation.rubrics.length === 0) {
         return {
           simulation,
           runIndex,
@@ -671,14 +671,14 @@ async function runSimulationCase(
       }
     }
 
-    if (!simulation.successCriteria) {
+    if (simulation.rubrics.length === 0) {
       return {
         simulation,
         runIndex,
         outcome: "error",
         ...(setupCalls ? { setupCalls } : {}),
         conversation,
-        error: "the simulation has neither DOM assertions nor LLM success criteria",
+        error: "the simulation has neither DOM assertions nor rubrics",
         ...consoleErrors(),
       };
     }
@@ -691,7 +691,7 @@ async function runSimulationCase(
         ...(setupCalls ? { setupCalls } : {}),
         conversation,
         ...(assertionResults ? { assertionResults } : {}),
-        error: "the simulation defines LLM success criteria, but no judge model is available",
+        error: "the simulation defines rubrics, but no judge is configured",
         ...consoleErrors(),
       };
     }
@@ -702,7 +702,7 @@ async function runSimulationCase(
       verdict = await withTimeout(
         judgeOf(
           {
-            successCriteria: simulation.successCriteria,
+            rubrics: simulation.rubrics,
             conversation,
             ...(setupCalls ? { setupCalls } : {}),
           },
@@ -756,7 +756,7 @@ export async function executeSimulations(
   }
 
   const runs = config.runs || 1;
-  const needsJudge = simulations.some((simulation) => Boolean(simulation.successCriteria));
+  const needsJudge = simulations.some((simulation) => simulation.rubrics.length > 0);
   const needsUser = simulations.some((simulation) => simulation.userScenario !== undefined);
   const models =
     dependencies.models ||
