@@ -548,6 +548,7 @@ describe("generateSimulationSummaryTable", () => {
             passed: true,
             reasoning: "removeFromCart came back without the cap.",
             evidence: ["removeFromCart -> ok"],
+            evaluator: "llm",
           },
         ],
         turnsUsed: 2,
@@ -582,6 +583,7 @@ describe("generateSimulationSummaryTable", () => {
                 passed: false,
                 reasoning: "The cart still contained the cap.",
                 evidence: ["getCart -> cap present"],
+                evaluator: "llm",
               },
             ],
             turnsUsed: 4,
@@ -632,6 +634,38 @@ describe("generateSimulationSummaryTable", () => {
 
     assert.strictEqual(runRows[0][1], "ERROR");
     assert.match(runRows[0][4], /setup call 1 \(addToCart\) failed/);
+  });
+
+  it("shows a decision model's probability against the threshold when it writes no reasoning", () => {
+    const runRows = rowsOf({
+      results: [
+        simulationResult({
+          outcome: "fail",
+          verdict: {
+            passed: false,
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is out of the cart.",
+                passed: false,
+                probability: 0.2,
+                threshold: 0.5,
+                evaluator: "decision-model",
+              },
+            ],
+            turnsUsed: 2,
+            durationMs: 500,
+            endedBy: "user",
+          },
+        }),
+      ],
+      simulationCount: 1,
+      passCount: 0,
+      failCount: 1,
+      errorCount: 0,
+    }).filter((row) => row.length > 1);
+
+    assert.match(runRows[0][4], /The cap is out of the cart\. \(p=0\.2 >= 0\.5\)/);
   });
 
   it("summarizes the first failed DOM assertion without requiring the HTML report", () => {
@@ -707,6 +741,7 @@ describe("generateSimulationSummaryTable", () => {
                 passed: true,
                 reasoning: `Short first line.\nA second paragraph the console has no room for.`,
                 evidence: ["x"],
+                evaluator: "llm",
               },
             ],
             turnsUsed: 1,

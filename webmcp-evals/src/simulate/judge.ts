@@ -30,6 +30,17 @@ export type JudgeRequest = {
 };
 
 /**
+ * A judging strategy. It grades a request's rubrics and returns one verdict per
+ * rubric. `simulationEvaluator` depends on this shape rather than on the Vercel
+ * AI SDK, so the generative judge and a decision-model judge are
+ * interchangeable and the evaluator never has to ask which one it was handed.
+ */
+export type SimulationJudge = (
+  request: JudgeRequest,
+  abortSignal?: AbortSignal,
+) => Promise<SimulationVerdict>;
+
+/**
  * The label a rubric is addressed by, in the prompt and back in the reply: its
  * authored `id`, or its 1-based position as "#1", "#2", … when it has none.
  * Both sides use the same helper so an authored rubric and its verdict always
@@ -238,6 +249,7 @@ export async function judgeSimulation(
       passed: answer.passed,
       reasoning,
       evidence: citedEvidence,
+      evaluator: "llm",
     };
   });
 
@@ -253,4 +265,13 @@ export async function judgeSimulation(
     durationMs: request.conversation.durationMs,
     endedBy: request.conversation.endedBy,
   };
+}
+
+/**
+ * The default judge: a generative `generateObject` call against `model`, which
+ * returns free-text `reasoning` and quoted `evidence` per rubric. Binding the
+ * model here keeps every other judge anonymous behind `SimulationJudge`.
+ */
+export function createGenerativeJudge(model: LanguageModel): SimulationJudge {
+  return (request, abortSignal) => judgeSimulation(request, model, abortSignal);
 }

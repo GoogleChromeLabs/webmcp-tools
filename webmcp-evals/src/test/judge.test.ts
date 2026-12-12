@@ -274,6 +274,7 @@ describe("judgeSimulation", () => {
     );
     assert.strictEqual(allPass.passed, true);
     assert.ok(allPass.rubricResults.every((rubric) => rubric.passed));
+    assert.strictEqual(allPass.rubricResults[0].evaluator, "llm");
     assert.strictEqual(allPass.rubricResults[0].id, "cap-out");
     assert.strictEqual(allPass.rubricResults[1].id, undefined);
 

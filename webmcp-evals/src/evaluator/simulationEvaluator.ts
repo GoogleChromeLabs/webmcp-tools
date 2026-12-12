@@ -37,7 +37,8 @@ import {
   runConversation,
 } from "../simulate/conversation.js";
 import type { AgentTurnResult } from "../simulate/agentTurn.js";
-import { judgeSimulation, JudgeRequest } from "../simulate/judge.js";
+import { createGenerativeJudge, SimulationJudge } from "../simulate/judge.js";
+import { createDecisionModelJudge, DEFAULT_JUDGE_THRESHOLD } from "../simulate/decisionJudge.js";
 import {
   ToolCallOutcome,
   type ToolSequenceRegistry,
@@ -155,8 +156,8 @@ type AvailableSimulationModels = Partial<SimulationModels>;
 
 /**
  * Injection points for tests, following `SmokeDependencies`. `runConversation`
- * and `judgeSimulation` are replaceable so the lifecycle above them can be
- * exercised without a model or a key.
+ * and `judge` are replaceable so the lifecycle above them can be exercised
+ * without a model or a key.
  */
 export type SimulationDependencies = {
   launchBrowser?: () => Promise<Browser>;
@@ -164,17 +165,40 @@ export type SimulationDependencies = {
   createRegistry?: (page: BrowserPage) => SimulationRegistry;
   runConversation?: (request: ConversationRequest) => Promise<ConversationResult>;
   simulateUserTurn?: ConversationDependencies["simulateUserTurn"];
-  judgeSimulation?: (
-    request: JudgeRequest,
-    model: LanguageModel,
-    abortSignal: AbortSignal,
-  ) => Promise<SimulationVerdict>;
+  /** Replaces the configured judge, generative or decision-model alike. */
+  judge?: SimulationJudge;
+  /** Overrides the HTTP client a decision-model judge posts with. */
+  judgeFetch?: typeof fetch;
   evaluateDomAssertions?: (
     page: BrowserPage,
     assertions: DomAssertion[],
   ) => Promise<DomAssertionResult[]>;
   models?: AvailableSimulationModels;
 };
+
+/**
+ * The judge to run with, or `undefined` when none is configured. A decision
+ * model posts to an HTTP endpoint and needs no `LanguageModel`; the generative
+ * judge needs the resolved `models.judge`. A decision-model config without an
+ * endpoint counts as no judge, so the case reports it cleanly instead of failing
+ * mid-request. `judgeFetch` only reaches the decision model: it is the seam a
+ * test uses to answer the endpoint's HTTP calls without a server.
+ */
+function resolveJudge(
+  config: SimulationConfig,
+  models: AvailableSimulationModels,
+  judgeFetch?: typeof fetch,
+): SimulationJudge | undefined {
+  if (config.judgeType === "decision-model") {
+    if (!config.judgeEndpoint) return undefined;
+    return createDecisionModelJudge({
+      endpoint: config.judgeEndpoint,
+      threshold: config.judgeThreshold ?? DEFAULT_JUDGE_THRESHOLD,
+      ...(judgeFetch ? { fetch: judgeFetch } : {}),
+    });
+  }
+  return models.judge ? createGenerativeJudge(models.judge) : undefined;
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -478,7 +502,7 @@ async function runSimulationCase(
   dependencies: Required<Pick<SimulationDependencies, "createRegistry">> & SimulationDependencies,
   session: CaseSession,
 ): Promise<SimulationResult> {
-  const judgeOf = dependencies.judgeSimulation || judgeSimulation;
+  const judgeOf = dependencies.judge || resolveJudge(config, models, dependencies.judgeFetch);
   const evaluateAssertions = dependencies.evaluateDomAssertions || evaluateDomAssertions;
   const timeoutMs = config.timeoutMs || DEFAULT_TIMEOUT_MS;
 
@@ -683,7 +707,7 @@ async function runSimulationCase(
       };
     }
 
-    if (!models.judge) {
+    if (!judgeOf) {
       return {
         simulation,
         runIndex,
@@ -706,7 +730,6 @@ async function runSimulationCase(
             conversation,
             ...(setupCalls ? { setupCalls } : {}),
           },
-          models.judge,
           judgeController.signal,
         ),
         timeoutMs,
@@ -762,7 +785,9 @@ export async function executeSimulations(
     dependencies.models ||
     resolveSimulationModels(config, {
       includeAgent: !config.extension,
-      includeJudge: needsJudge,
+      // A decision model judges over HTTP, not through a LanguageModel, so it
+      // needs no judge model resolved and must not warn about a missing key.
+      includeJudge: needsJudge && config.judgeType !== "decision-model",
       includeUser: needsUser,
     });
   const createRegistry =

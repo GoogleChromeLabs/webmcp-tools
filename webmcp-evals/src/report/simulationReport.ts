@@ -12,6 +12,7 @@ import { SimulationConfig } from "../types/config.js";
 import { SimulationVerdict } from "../types/simulations.js";
 import { ConversationTurn } from "../simulate/conversation.js";
 import { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
+import { DEFAULT_JUDGE_THRESHOLD } from "../simulate/decisionJudge.js";
 import { ANALYZER_MODEL_DEFAULT } from "../analyzer/index.js";
 import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/contract.js";
 import {
@@ -99,13 +100,22 @@ function renderConfiguration(
   const browserLabel = escapeHtml(
     config.extension ? describeExtensionBrowser(config) : config.chromeChannel || "chrome-canary",
   );
+  // A decision model is named by its endpoint and threshold, since there is no
+  // judge model to name. The generative judge keeps its model id.
+  const judgeLabel = usesJudge
+    ? config.judgeType === "decision-model"
+      ? `decision model${config.judgeEndpoint ? ` @ ${config.judgeEndpoint}` : ""} (threshold ${
+          config.judgeThreshold ?? DEFAULT_JUDGE_THRESHOLD
+        })`
+      : config.judgeModel || ANALYZER_MODEL_DEFAULT
+    : "Not used";
   return `
 <ul class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm text-slate-600">
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">URL</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.url)}</code></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Simulations</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.simulationsFile)}</code></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">${config.extension ? "Agent extension" : "Agent"}</strong> <span class="mt-1 text-slate-800">${escapeHtml(agentLabel)}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Simulated user</strong> <span class="mt-1 text-slate-800">${usesSimulatedUser ? escapeHtml(config.userModel || config.model) : "Not used"}</span></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Judge</strong> <span class="mt-1 text-slate-800">${usesJudge ? escapeHtml(config.judgeModel || ANALYZER_MODEL_DEFAULT) : "Not used"}</span></li>
+    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Judge</strong> <span class="mt-1 text-slate-800">${escapeHtml(judgeLabel)}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">${config.extension ? "Browser" : "Chrome channel"}</strong> <span class="mt-1 text-slate-800">${browserLabel}</span></li>${
       config.extension
         ? `\n    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Confirmation policy</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.confirmPolicy || DEFAULT_CONFIRM_POLICY)}</span></li>`
@@ -209,12 +219,21 @@ function renderVerdict(verdict: SimulationVerdict): string {
             const status = rubric.passed ? "PASS" : "FAIL";
             const badge = rubric.passed ? OUTCOME_BADGES.pass : OUTCOME_BADGES.fail;
             const label = rubric.id ?? `#${index + 1}`;
+            // A decision model leaves no reasoning, so its calibrated score and
+            // the threshold it was compared against stand in for one.
+            const probability =
+              rubric.probability !== undefined
+                ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold border bg-slate-100 text-slate-600 border-slate-200 mt-0.5">p ${rubric.probability.toFixed(2)} =&ge; ${
+                    rubric.threshold ?? DEFAULT_JUDGE_THRESHOLD
+                  }</span>`
+                : "";
             return `
           <li class="p-3 space-y-3">
             <div class="flex flex-wrap items-start gap-2">
               <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${badge}">${status}</span>
               <span class="text-xs text-slate-500 font-mono mt-0.5">${escapeHtml(label)}</span>
               <span class="text-sm text-slate-800 flex-1 min-w-[12rem]">${escapeHtml(rubric.criterion)}</span>
+              ${probability}
             </div>
             ${
               rubric.reasoning

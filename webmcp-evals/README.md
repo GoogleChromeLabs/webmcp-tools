@@ -183,7 +183,9 @@ Runs goal-oriented evaluations against a live WebMCP page. A case either sends o
 message or lets a simulated user converse with the agent until the user finishes or a
 budget is exhausted. The outcome is then checked using deterministic DOM assertions against the
 final page state, a judge that grades the complete transcript against the case's `rubrics`, or both
-(with DOM assertions acting as a hard gate before the judge is called).
+(with DOM assertions acting as a hard gate before the judge is called). The grader is either a
+generative LLM judge (`--judge-type llm`, the default) or a decision model
+(`--judge-type decision-model`, see [Decision-model judging](#decision-model-judging)).
 
 ```bash
 npx webmcp-evals simulate \
@@ -209,21 +211,24 @@ npx webmcp-evals simulate \
   --judge-model google:gemini-3.5-flash
 ```
 
-| Option                             | Required | Default        | Description                                                                                              |
-| ---------------------------------- | -------- | -------------- | -------------------------------------------------------------------------------------------------------- |
-| `-u, --url <url>`                  | Yes      | —              | Target WebMCP page URL                                                                                   |
-| `-s, --simulations <path>`         | Yes      | —              | Path to a `simulations.json` file                                                                        |
-| `--system-prompt <text>`           | No       | —              | Custom system prompt text for the built-in agent replacing the default prompt                            |
-| `--system-prompt-file <path>`      | No       | —              | Path to a file containing a custom system prompt for the built-in agent                                  |
-| `--today <date>`                   | No       | —              | Override the date injected into the built-in agent system prompt (e.g. `2026-09-30`)                     |
-| `--filter <pattern>`               | No       | —              | Only run simulations whose `name` matches a substring or `/regex/flags` pattern                          |
-| `--user-model <model>`             | No       | `--model`      | Model used by cases that define `userScenario`                                                           |
-| `--judge-model <model>`            | No       | Analyzer model | Model used for cases that define `rubrics`                                                               |
-| `--extension <id-or-name-or-path>` | No       | —              | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
-| `--max-duration <milliseconds>`    | No       | `300000`       | Wall-clock budget for the conversation when a case omits `maxDurationMs` (including extension turns)     |
-| `--timeout <milliseconds>`         | No       | `30000`        | Timeout per navigation, extension panel readiness, setup tool call, or judge request                     |
-| `--open`                           | No       | `false`        | Automatically open the HTML report in the browser                                                        |
-| `-v, --verbose`                    | No       | `false`        | Print live page and conversation logs                                                                    |
+| Option                             | Required | Default        | Description                                                                                                 |
+| ---------------------------------- | -------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
+| `-u, --url <url>`                  | Yes      | —              | Target WebMCP page URL                                                                                      |
+| `-s, --simulations <path>`         | Yes      | —              | Path to a `simulations.json` file                                                                           |
+| `--system-prompt <text>`           | No       | —              | Custom system prompt text for the built-in agent replacing the default prompt                               |
+| `--system-prompt-file <path>`      | No       | —              | Path to a file containing a custom system prompt for the built-in agent                                     |
+| `--today <date>`                   | No       | —              | Override the date injected into the built-in agent system prompt (e.g. `2026-09-30`)                        |
+| `--filter <pattern>`               | No       | —              | Only run simulations whose `name` matches a substring or `/regex/flags` pattern                             |
+| `--user-model <model>`             | No       | `--model`      | Model used by cases that define `userScenario`                                                              |
+| `--judge-model <model>`            | No       | Analyzer model | Model used for cases that define `rubrics` under the default `--judge-type llm`                             |
+| `--judge-type <type>`              | No       | `llm`          | Grader for cases with `rubrics`: `llm` (generative reasoning + evidence) or `decision-model`                |
+| `--judge-endpoint <url>`           | No       | —              | HTTP endpoint that scores rubrics; required with `--judge-type decision-model` (or `WEBMCP_JUDGE_ENDPOINT`) |
+| `--judge-threshold <number>`       | No       | `0.5`          | Probability a rubric must reach (`>=`) to pass under a decision-model judge                                 |
+| `--extension <id-or-name-or-path>` | No       | —              | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate))    |
+| `--max-duration <milliseconds>`    | No       | `300000`       | Wall-clock budget for the conversation when a case omits `maxDurationMs` (including extension turns)        |
+| `--timeout <milliseconds>`         | No       | `30000`        | Timeout per navigation, extension panel readiness, setup tool call, or judge request                        |
+| `--open`                           | No       | `false`        | Automatically open the HTML report in the browser                                                           |
+| `-v, --verbose`                    | No       | `false`        | Print live page and conversation logs                                                                       |
 
 The global `--runs`, `--max-steps`, `--reporter`, `--output-dir`, and `--chrome-channel`
 options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
@@ -232,12 +237,46 @@ turn and cannot set `maxTurns`.
 
 A simulation always uses the agent: the built-in agent or, with `--extension`, the extension. Cases
 with `userScenario` also use a simulated user; cases with `userMessage` send that exact message
-directly to the agent and use no user model. A third model is used only for cases with `rubrics`;
-assertion-only cases stop after deterministic final-DOM checks. Conversations driven by
-`userScenario` remain non-deterministic, so keep `smoke` as the fully deterministic, API-key-free
-CI signal. `simulate` complements it rather than replacing it.
+directly to the agent and use no user model. A third model is used only for cases with `rubrics`
+graded by the default LLM judge; a decision-model judge and assertion-only cases need none.
+Conversations driven by `userScenario` remain non-deterministic, so keep `smoke` as the fully
+deterministic, API-key-free CI signal. `simulate` complements it rather than replacing it.
 
 Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, how many cases recovered from a failed tool call, LLM steps, and token usage.
+
+#### Decision-model judging
+
+By default a case's `rubrics` are graded by a generative judge (`--judge-type llm`): a model call that
+returns free-text reasoning and quoted evidence per rubric. For a faster, cheaper grader that needs no
+judge API key, use `--judge-type decision-model` and point it at an HTTP endpoint that scores each
+rubric with a calibrated probability:
+
+```bash
+npx webmcp-evals simulate \
+  -u https://googlechromelabs.github.io/webmcp-tools/demos/pizza-maker/ \
+  -s examples/pizza-maker/simulations.json \
+  --model google:gemini-3.5-flash \
+  --judge-type decision-model \
+  --judge-endpoint http://localhost:8080/score \
+  --judge-threshold 0.6
+```
+
+The judge sends one request per judged case and expects one probability per rubric, in `[0, 1]`:
+
+```jsonc
+// POST <endpoint>  (content-type: application/json)
+{ "model": "optional-model-id", "rubrics": [{ "id": "cap-out", "criterion": "…" }], "transcript": "…" }
+
+// 200 OK
+{ "results": [{ "id": "cap-out", "probability": 0.92 }] }
+```
+
+A rubric passes when its probability is at or above `--judge-threshold` (default `0.5`), and the case
+passes only when every rubric does — the same deterministic aggregation the LLM judge uses. A reply
+that drops, invents, or duplicates a rubric is rejected as a judge failure rather than trusted. The
+HTML and JSON reports record the judge type, endpoint, threshold, and each rubric's probability. Set
+`WEBMCP_JUDGE_ENDPOINT` to avoid repeating `--judge-endpoint`; the endpoint can be a classifier, a
+logprobs model, a hosted decision model, or a thin adapter in front of any of them.
 
 ---
 
@@ -319,7 +358,7 @@ With `--extension`, the extension is the agent and uses its own model, so `webmc
 
 By default, `browser` and `simulate` call the page's WebMCP tools with a built-in agent. With `--extension`, they evaluate the same tools **against a Chrome extension agent** instead, such as [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension) or a custom extension that implements the [WebMCP Extension Automation Contract](docs/extension-contract.md). `webmcp-evals` sends each prompt through the extension's side panel and records every tool call on the page. Extension authors can also use this mode to test their agent on WebMCP pages.
 
-With `--extension`, `webmcp-evals` does **not** need an agent API key, because the extension uses its own model and credentials. In `simulate`, you need an API key only if your suite uses `userScenario` or `rubrics`.
+With `--extension`, `webmcp-evals` does **not** need an agent API key, because the extension uses its own model and credentials. In `simulate`, the built-in agent needs an API key only if your suite uses `userScenario`, and the judge needs one only for the default LLM judge (`--judge-type llm`); a [decision-model judge](#decision-model-judging) talks to your own HTTP endpoint instead.
 
 #### Option A: Launch Chrome with a Persistent Profile (`--user-data-dir`)
 
@@ -404,6 +443,8 @@ A case must also define `assertions`, `rubrics`, or both:
 - `rubrics` are atomic requirements the judge grades one at a time. Each rubric is a single
   closed, verifiable statement, and the case passes only when every rubric passes, so the overall
   verdict is a deterministic AND of the per-rubric answers rather than one holistic model boolean.
+  The judge is the generative LLM judge by default, or a [decision model](#decision-model-judging)
+  when `--judge-type decision-model` is set.
 - When both are present, all DOM assertions must pass before the judge is called.
 
 Older files may use `successCriteria`, a single prose statement judged as a whole. It is kept only

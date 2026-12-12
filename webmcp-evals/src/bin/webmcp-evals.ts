@@ -16,6 +16,7 @@ import {
   runAnalyzeCommand,
 } from "../commands/index.js";
 import type { ConfirmPolicy } from "../types/config.js";
+import type { VerdictEvaluator } from "../types/simulations.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../../package.json");
@@ -47,6 +48,24 @@ function parseConfirmPolicy(value: string): ConfirmPolicy {
     );
   }
   return normalized;
+}
+
+const VALID_JUDGE_TYPES: ReadonlySet<VerdictEvaluator> = new Set(["llm", "decision-model"]);
+
+function parseJudgeType(value: string): VerdictEvaluator {
+  const normalized = value.trim().toLowerCase() as VerdictEvaluator;
+  if (!VALID_JUDGE_TYPES.has(normalized)) {
+    throw new InvalidArgumentError('Expected one of: "llm", "decision-model".');
+  }
+  return normalized;
+}
+
+function unitInterval(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    throw new InvalidArgumentError("Expected a number between 0 and 1.");
+  }
+  return parsed;
 }
 
 function addExtensionOptions(command: Command): Command {
@@ -202,6 +221,22 @@ addExtensionOptions(
     .option(
       "--judge-model <model>",
       "Model identifier for the judge (defaults to the analyzer model, so the agent does not grade itself)",
+    )
+    .option(
+      "--judge-type <type>",
+      'How cases with rubrics are graded: "llm" (default, generative reasoning + evidence) or "decision-model" (fast, calibrated probabilities)',
+      parseJudgeType,
+      "llm",
+    )
+    .option(
+      "--judge-endpoint <url>",
+      "HTTP endpoint for the decision-model judge (required with --judge-type decision-model; falls back to WEBMCP_JUDGE_ENDPOINT)",
+    )
+    .option(
+      "--judge-threshold <number>",
+      "Probability a rubric must reach to pass under a decision-model judge, 0-1",
+      unitInterval,
+      0.5,
     )
     .option("--user-model <model>", "Model identifier for the simulated user (defaults to --model)")
     .option(

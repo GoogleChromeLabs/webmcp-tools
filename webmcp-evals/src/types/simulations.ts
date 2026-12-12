@@ -133,15 +133,24 @@ export type LoadedSimulation =
  */
 export type SimulationEndReason = "user" | "singleTurn" | "maxTurns" | "timeout" | "error";
 
+/** Which kind of judge produced a verdict. */
+export type VerdictEvaluator = "llm" | "decision-model";
+
 /** The verdict for one rubric. */
 export type RubricVerdict = {
   id?: string;
   criterion: string;
   passed: boolean;
-  // The judge's prose rationale and the quoted tool-result evidence it relied
-  // on. This and the criterion are the whole audit trail a verdict carries.
+  // Generative LLM judges only: prose rationale and the quoted tool-result
+  // evidence they relied on. Decision models emit a calibrated probability
+  // instead and leave these undefined.
   reasoning?: string;
   evidence?: string[];
+  // Decision-model judges only: calibrated pass probability in [0, 1] and the
+  // threshold it was compared against.
+  probability?: number;
+  threshold?: number;
+  evaluator: VerdictEvaluator;
 };
 
 export type SimulationVerdict = {
