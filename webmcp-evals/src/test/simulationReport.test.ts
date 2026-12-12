@@ -23,14 +23,21 @@ function result(overrides: Partial<SimulationResult> = {}): SimulationResult {
       name: "Removes the cap",
       userScenario: "You want the hat out of your basket.",
       maxTurns: 4,
-      successCriteria: "The cap is gone and the jacket remains.",
+      rubrics: [{ id: "cap-out", criterion: "The cap is gone and the jacket remains." }],
     },
     runIndex: 1,
     outcome: "pass",
     verdict: {
       passed: true,
-      reasoning: "The cart came back without the cap.",
-      evidence: ['removeFromCart -> {"cart":["Bomber Jacket"]}'],
+      rubricResults: [
+        {
+          id: "cap-out",
+          criterion: "The cap is gone and the jacket remains.",
+          passed: true,
+          reasoning: "The cart came back without the cap.",
+          evidence: ['removeFromCart -> {"cart":["Bomber Jacket"]}'],
+        },
+      ],
       turnsUsed: 2,
       durationMs: 800,
       endedBy: "user",
@@ -79,14 +86,15 @@ describe("renderSimulationReport", () => {
     assert.match(cardSummary, /ended by user/);
   });
 
-  it("shows the reasoning and the cited evidence without a further collapse", () => {
+  it("shows each rubric's verdict, reasoning, and cited evidence without a further collapse", () => {
     const html = renderSimulationReport(config, resultsOf([result()]));
 
-    const [, body = ""] = html.split("Judge's reasoning");
+    const [, body = ""] = html.split("Judge rubrics");
+    assert.match(body, /The cap is gone and the jacket remains\./);
     assert.match(body, /The cart came back without the cap\./);
-    // Nothing between the reasoning and the evidence may reopen a <details>:
-    // this is the only audit trail a prose verdict carries (ADR D10).
-    const upToEvidence = body.split("Evidence the judge cited")[0];
+    // Nothing between the rubric checklist and its evidence may reopen a
+    // <details>: this is the only audit trail a verdict carries (ADR D10).
+    const upToEvidence = body.split("Evidence")[0];
     assert.ok(
       !upToEvidence.includes("<details"),
       "evidence must be visible as soon as the run is expanded",
@@ -103,6 +111,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [
               {
                 type: "dom",
@@ -148,6 +157,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "[data-testid='cart']", expect: { count: 1 } }],
           },
           outcome: "error",
@@ -171,6 +181,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
           },
           verdict: undefined,
@@ -201,6 +212,7 @@ describe("renderSimulationReport", () => {
             name: "Adds a jacket directly",
             userMessage: "Add the black jacket to my cart.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
           },
           verdict: undefined,
@@ -307,8 +319,9 @@ describe("renderSimulationReport", () => {
 
     assert.match(html, /Run error/);
     assert.match(html, /out of stock/);
-    // The criteria still show, so a reader can see what was being asked.
-    assert.match(html, /The cap is gone and the jacket remains\./);
+    // No verdict, so no rubric checklist: the run never got far enough to be
+    // graded, and the error explains why.
+    assert.ok(!html.includes("Judge rubrics"));
     assert.match(html, /Nothing was exchanged/);
   });
 
@@ -355,7 +368,7 @@ describe("renderSimulationReport", () => {
             name: "<script>alert(1)</script>",
             userScenario: "x",
             maxTurns: 1,
-            successCriteria: "y",
+            rubrics: [{ criterion: "y" }],
           },
         }),
       ]),

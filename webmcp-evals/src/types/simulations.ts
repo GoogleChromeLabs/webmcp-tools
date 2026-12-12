@@ -5,6 +5,14 @@
 
 import type { EvalContext } from "./evals.js";
 
+/** One atomic, independently-graded requirement. */
+export type Rubric = {
+  /** Stable identifier, unique within a case. Optional; position is the fallback. */
+  id?: string;
+  /** A single closed, verifiable statement the judge can answer yes/no against the transcript. */
+  criterion: string;
+};
+
 /**
  * A simulation case: either a brief for a simulated user or one direct user
  * message, plus the outcome checked against the resulting application state.
@@ -25,15 +33,19 @@ type SimulationBase = {
   maxDurationMs?: number;
   // Deterministic checks against the final page state.
   assertions?: DomAssertion[];
-  // Optional prose outcome weighed whole by an LLM judge. A simulation must
-  // define assertions, successCriteria, or both.
+  // Atomic requirements an LLM judge grades one at a time. A case must define
+  // at least one of `assertions`, `rubrics`, or the legacy `successCriteria`.
+  rubrics?: Rubric[];
+  // Legacy single-rubric alias: one prose outcome weighed whole by the judge.
+  // It is equivalent to a one-entry `rubrics` list and is kept so old files
+  // still load; new cases should author `rubrics` directly.
   successCriteria?: string;
 };
 
 type SimulatedUserSimulation = SimulationBase & {
-  // The brief for the simulated user. Never sees `successCriteria`: a user
-  // that knows the answer hands it to the agent and the case passes for the
-  // wrong reason.
+  // The brief for the simulated user. Never sees `rubrics` or
+  // `successCriteria`: a user that knows the answer hands it to the agent and
+  // the case passes for the wrong reason.
   userScenario: string;
   userMessage?: never;
   // Defaults to one. Values above one matter when a simulated user is enabled.
@@ -95,10 +107,25 @@ export type SimulationSetupCall = {
   arguments: Record<string, unknown>;
 };
 
-/** A simulation with loader defaults and its reporting name resolved. */
+/**
+ * A simulation with loader defaults and its reporting name resolved.
+ *
+ * `successCriteria` is resolved away here: the loader folds the legacy alias
+ * into `rubrics`, so downstream code sees one shape and never has to ask which
+ * judging mode a case used. `rubrics` is always present, empty when the case is
+ * graded only by DOM assertions.
+ */
 export type LoadedSimulation =
-  | (Omit<SimulatedUserSimulation, "name" | "maxTurns"> & { name: string; maxTurns: number })
-  | (Omit<DirectUserSimulation, "name" | "maxTurns"> & { name: string; maxTurns: 1 });
+  | (Omit<SimulatedUserSimulation, "name" | "maxTurns" | "successCriteria"> & {
+      name: string;
+      maxTurns: number;
+      rubrics: Rubric[];
+    })
+  | (Omit<DirectUserSimulation, "name" | "maxTurns" | "successCriteria"> & {
+      name: string;
+      maxTurns: 1;
+      rubrics: Rubric[];
+    });
 
 /**
  * Why a conversation stopped. Reported beside the verdict, never in place of
@@ -106,13 +133,21 @@ export type LoadedSimulation =
  */
 export type SimulationEndReason = "user" | "singleTurn" | "maxTurns" | "timeout" | "error";
 
-export type SimulationVerdict = {
+/** The verdict for one rubric. */
+export type RubricVerdict = {
+  id?: string;
+  criterion: string;
   passed: boolean;
-  reasoning: string;
-  // Transcript excerpts the judge relied on. Because the criteria are prose,
-  // there is nothing per-criterion to cross-check `passed` against, and this
-  // is the only audit trail a verdict carries.
-  evidence: string[];
+  // The judge's prose rationale and the quoted tool-result evidence it relied
+  // on. This and the criterion are the whole audit trail a verdict carries.
+  reasoning?: string;
+  evidence?: string[];
+};
+
+export type SimulationVerdict = {
+  // Deterministic: true only when EVERY rubric passed.
+  passed: boolean;
+  rubricResults: RubricVerdict[];
   turnsUsed: number;
   durationMs: number;
   endedBy: SimulationEndReason;

@@ -535,14 +535,21 @@ describe("generateSimulationSummaryTable", () => {
         name: "Removes the cap",
         userScenario: "You want the hat gone.",
         maxTurns: 4,
-        successCriteria: "The cap is out of the cart.",
+        rubrics: [{ id: "cap-out", criterion: "The cap is out of the cart." }],
       },
       runIndex: 1,
       outcome: "pass",
       verdict: {
         passed: true,
-        reasoning: "removeFromCart came back without the cap.",
-        evidence: ["removeFromCart -> ok"],
+        rubricResults: [
+          {
+            id: "cap-out",
+            criterion: "The cap is out of the cart.",
+            passed: true,
+            reasoning: "removeFromCart came back without the cap.",
+            evidence: ["removeFromCart -> ok"],
+          },
+        ],
         turnsUsed: 2,
         durationMs: 500,
         endedBy: "user",
@@ -568,8 +575,15 @@ describe("generateSimulationSummaryTable", () => {
           outcome: "fail",
           verdict: {
             passed: false,
-            reasoning: "The cart still contained the cap.",
-            evidence: ["getCart -> cap present"],
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is out of the cart.",
+                passed: false,
+                reasoning: "The cart still contained the cap.",
+                evidence: ["getCart -> cap present"],
+              },
+            ],
             turnsUsed: 4,
             durationMs: 900,
             endedBy: "maxTurns",
@@ -686,8 +700,15 @@ describe("generateSimulationSummaryTable", () => {
         simulationResult({
           verdict: {
             passed: true,
-            reasoning: `Short first line.\nA second paragraph the console has no room for.`,
-            evidence: ["x"],
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is out of the cart.",
+                passed: true,
+                reasoning: `Short first line.\nA second paragraph the console has no room for.`,
+                evidence: ["x"],
+              },
+            ],
             turnsUsed: 1,
             durationMs: 1,
             endedBy: "user",

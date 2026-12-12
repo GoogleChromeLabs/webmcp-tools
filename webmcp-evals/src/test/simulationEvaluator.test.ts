@@ -16,7 +16,7 @@ import {
 import { type Browser, type BrowserPage, BrowserToolRegistry } from "../evaluator/browser.js";
 import { ConversationRequest, ConversationResult } from "../simulate/conversation.js";
 import { SimulationConfig } from "../types/config.js";
-import { LoadedSimulation, SimulationVerdict } from "../types/simulations.js";
+import { LoadedSimulation, type RubricVerdict, SimulationVerdict } from "../types/simulations.js";
 import { BrowserConsoleError } from "../types/evals.js";
 import { Tool } from "../types/tools.js";
 
@@ -121,7 +121,7 @@ function simulation(overrides: Partial<LoadedSimulation> = {}): LoadedSimulation
     name: "Removes the cap",
     userScenario: "You have two things in your cart and want the hat gone.",
     maxTurns: 4,
-    successCriteria: "The cap is out of the cart and the jacket is still in it.",
+    rubrics: [{ criterion: "The cap is out of the cart and the jacket is still in it." }],
     ...overrides,
   } as LoadedSimulation;
 }
@@ -153,15 +153,30 @@ const conversationResult = (overrides: Partial<ConversationResult> = {}): Conver
   ...overrides,
 });
 
-const verdict = (overrides: Partial<SimulationVerdict> = {}): SimulationVerdict => ({
+const rubricVerdict = (overrides: Partial<RubricVerdict> = {}): RubricVerdict => ({
+  id: "cap-out",
+  criterion: "The cap is out of the cart and the jacket is still in it.",
   passed: true,
   reasoning: "The cart came back without the cap.",
   evidence: ["removeFromCart -> ok"],
-  turnsUsed: 1,
-  durationMs: 500,
-  endedBy: "user",
   ...overrides,
 });
+
+/**
+ * A stub verdict whose deterministic `passed` follows its rubric results, the
+ * way the real judge aggregates them, so a stub cannot contradict itself.
+ */
+const verdict = (overrides: Partial<SimulationVerdict> = {}): SimulationVerdict => {
+  const rubricResults = overrides.rubricResults ?? [rubricVerdict()];
+  return {
+    passed: rubricResults.every((rubric) => rubric.passed),
+    rubricResults,
+    turnsUsed: 1,
+    durationMs: 500,
+    endedBy: "user",
+    ...overrides,
+  };
+};
 
 /**
  * Stubs out both models-in-the-loop stages, so a whole lifecycle runs with no
@@ -376,7 +391,7 @@ describe("executeSimulations", () => {
     const results = await executeSimulations(
       [
         simulation({
-          successCriteria: undefined,
+          rubrics: [],
           assertions: [
             {
               type: "dom",
@@ -441,7 +456,14 @@ describe("executeSimulations", () => {
         ],
         judgeSimulation: async () => {
           judgeCalls++;
-          return verdict({ passed: false, reasoning: "The transcript does not prove checkout." });
+          return verdict({
+            rubricResults: [
+              rubricVerdict({
+                passed: false,
+                reasoning: "The transcript does not prove checkout.",
+              }),
+            ],
+          });
         },
       }),
     );
@@ -682,6 +704,7 @@ describe("executeSimulations", () => {
       name: "Add one jacket",
       userMessage: "Add the black jacket to my cart.",
       maxTurns: 1,
+      rubrics: [],
       assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
     };
 
@@ -923,9 +946,13 @@ describe("executeSimulations case metrics", () => {
   it("says how many of the cases with a failed tool call still reached their goal", async () => {
     const results = await executeSimulations(
       [
-        simulation({ name: "recovers", successCriteria: "pass" }),
-        simulation({ name: "does not recover", successCriteria: "fail" }),
-        simulation({ name: "nothing fails", userScenario: "search only", successCriteria: "pass" }),
+        simulation({ name: "recovers", rubrics: [{ criterion: "pass" }] }),
+        simulation({ name: "does not recover", rubrics: [{ criterion: "fail" }] }),
+        simulation({
+          name: "nothing fails",
+          userScenario: "search only",
+          rubrics: [{ criterion: "pass" }],
+        }),
       ],
       config(),
       undefined,
@@ -942,7 +969,18 @@ describe("executeSimulations case metrics", () => {
           await request.registry.executeTool("search", {});
           return conversationResult();
         },
-        judgeSimulation: async (request) => verdict({ passed: request.successCriteria === "pass" }),
+        judgeSimulation: async (request) => {
+          const criterion = request.rubrics[0]?.criterion;
+          return verdict({
+            rubricResults: [
+              rubricVerdict({
+                id: undefined,
+                criterion: criterion ?? "",
+                passed: criterion === "pass",
+              }),
+            ],
+          });
+        },
       }),
     );
 

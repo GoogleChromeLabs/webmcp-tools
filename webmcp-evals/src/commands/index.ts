@@ -30,6 +30,7 @@ import {
   executeSmokeEvals,
 } from "../evaluator/index.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
+import type { SimulationVerdict } from "../types/simulations.js";
 import { loadSimulations } from "../simulate/loadSimulations.js";
 import { renderReport, renderWebmcpReport } from "../report/report.js";
 import { renderSimulationReport } from "../report/simulationReport.js";
@@ -507,11 +508,24 @@ function summarizeResult(result: SimulationResult): string {
     : result.assertionResults?.length
       ? `${result.assertionResults.length} DOM assertion${result.assertionResults.length === 1 ? "" : "s"} passed`
       : "-";
-  const text = result.verdict?.reasoning || result.error || assertionSummary;
+  const text = verdictReason(result.verdict) || result.error || assertionSummary;
   const firstLine = text.split("\n")[0].trim();
   return firstLine.length > REASONING_PREVIEW_LENGTH
     ? `${firstLine.slice(0, REASONING_PREVIEW_LENGTH - 1)}…`
     : firstLine;
+}
+
+/**
+ * The line a reader needs to understand a verdict: the first failed rubric's
+ * reasoning, or the first rubric's when everything passed. A rubric's reasoning
+ * is written in prose, so its first line is legible in a table cell the way the
+ * old whole-verdict reasoning was.
+ */
+function verdictReason(verdict: SimulationVerdict | undefined): string {
+  if (!verdict || verdict.rubricResults.length === 0) return "";
+  const featured =
+    verdict.rubricResults.find((rubric) => !rubric.passed) ?? verdict.rubricResults[0];
+  return featured.reasoning ?? featured.criterion;
 }
 
 const VERDICT_COLOURS = {

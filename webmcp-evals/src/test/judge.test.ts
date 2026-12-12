@@ -8,11 +8,16 @@ import { describe, it } from "node:test";
 import { mockModelReplying } from "./mockModel.js";
 import { buildJudgePrompt, judgeSimulation, serializeTranscript } from "../simulate/judge.js";
 import { JUDGE_SYSTEM_PROMPT } from "../simulate/prompts.js";
+import { Rubric } from "../types/simulations.js";
 import { ConversationResult, ConversationTurn } from "../simulate/conversation.js";
 import { ToolCallOutcome } from "../simulate/toolSequence.js";
 
-const CRITERIA =
-  "The Baseball Cap is no longer in the cart and the Bomber Jacket is still in it. No checkout was performed.";
+// One rubric with an authored id and one without, so the tests exercise both
+// the "cap-out" label and the positional "#2" fallback.
+const RUBRICS: Rubric[] = [
+  { id: "cap-out", criterion: "The Baseball Cap is no longer in the cart." },
+  { criterion: "The Bomber Jacket is still in the cart." },
+];
 
 function turn(overrides: Partial<ConversationTurn> = {}): ConversationTurn {
   return {
@@ -53,18 +58,36 @@ const setupCalls: ToolCallOutcome[] = [
   },
 ];
 
-const verdictText = (overrides: Record<string, unknown> = {}) =>
-  JSON.stringify({
+type Answer = {
+  id: string;
+  passed: boolean;
+  reasoning: string;
+  evidence: string[];
+};
+
+/** The well-formed answer the judge would give for `RUBRICS`, one entry each. */
+const passingAnswers = (): Answer[] => [
+  {
+    id: "cap-out",
+    passed: true,
     reasoning: "removeFromCart returned a cart without the cap.",
     evidence: ['removeFromCart -> {"cart":["Bomber Jacket"]}'],
+  },
+  {
+    id: "#2",
     passed: true,
-    ...overrides,
-  });
+    reasoning: "The Bomber Jacket still appears in the returned cart.",
+    evidence: ['getCart -> {"cart":["Bomber Jacket"]}'],
+  },
+];
+
+const verdictText = (answers: Answer[] = passingAnswers()): string =>
+  JSON.stringify({ rubrics: answers });
 
 describe("serializeTranscript", () => {
   it("marks setup as world state that predates the assistant", () => {
     const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
+      rubrics: RUBRICS,
       conversation: conversation(),
       setupCalls,
     });
@@ -79,17 +102,14 @@ describe("serializeTranscript", () => {
   });
 
   it("says plainly when nothing was set up", () => {
-    const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
-      conversation: conversation(),
-    });
+    const transcript = serializeTranscript({ rubrics: RUBRICS, conversation: conversation() });
 
     assert.match(transcript, /Nothing was set up/i);
   });
 
   it("carries tool results, which are the only evidence there is", () => {
     const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
+      rubrics: RUBRICS,
       conversation: conversation({
         turns: [
           turn({
@@ -111,7 +131,7 @@ describe("serializeTranscript", () => {
 
   it("leaves the agent's reasoning out, since the model under test wrote it", () => {
     const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
+      rubrics: RUBRICS,
       conversation: conversation({
         turns: [
           turn({
@@ -128,7 +148,7 @@ describe("serializeTranscript", () => {
 
   it("records a truncated conversation as truncated, not as a failure", () => {
     const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
+      rubrics: RUBRICS,
       conversation: conversation({ endedBy: "maxTurns", turnsUsed: 6 }),
     });
 
@@ -138,7 +158,7 @@ describe("serializeTranscript", () => {
 
   it("describes a configured single turn as complete rather than truncated", () => {
     const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
+      rubrics: RUBRICS,
       conversation: conversation({ endedBy: "singleTurn", turnsUsed: 1 }),
     });
 
@@ -148,7 +168,7 @@ describe("serializeTranscript", () => {
 
   it("keeps the user's parting words, which are a claim like any other", () => {
     const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
+      rubrics: RUBRICS,
       conversation: conversation({ closingMessage: "Great, that's sorted then." }),
     });
 
@@ -157,7 +177,7 @@ describe("serializeTranscript", () => {
 
   it("reports a failed setup call rather than passing it off as done", () => {
     const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
+      rubrics: RUBRICS,
       conversation: conversation(),
       setupCalls: [
         {
@@ -175,7 +195,7 @@ describe("serializeTranscript", () => {
 
   it("truncates a payload large enough to crowd out the conversation", () => {
     const transcript = serializeTranscript({
-      successCriteria: CRITERIA,
+      rubrics: RUBRICS,
       conversation: conversation({
         turns: [
           turn({
@@ -191,32 +211,48 @@ describe("serializeTranscript", () => {
 });
 
 describe("buildJudgePrompt", () => {
-  it("leads with the outcome that was supposed to happen", () => {
-    const prompt = buildJudgePrompt({ successCriteria: CRITERIA, conversation: conversation() });
+  it("lists every rubric with its label, then the transcript", () => {
+    const prompt = buildJudgePrompt({ rubrics: RUBRICS, conversation: conversation() });
 
-    assert.match(prompt, /^# The outcome that was supposed to be achieved/);
-    assert.ok(prompt.includes(CRITERIA));
+    assert.match(prompt, /^# The rubrics that must each be satisfied/);
+    assert.ok(
+      prompt.includes("cap-out. The Baseball Cap is no longer in the cart."),
+      "an authored id should label its rubric",
+    );
+    assert.ok(
+      prompt.includes("#2. The Bomber Jacket is still in the cart."),
+      "an unlabelled rubric should fall back to its position",
+    );
+    assert.ok(prompt.includes("Take the hat out"), "the transcript should reach the model");
   });
 });
 
 describe("JUDGE_SYSTEM_PROMPT", () => {
-  it("separates evidence from claims and refuses partial credit", () => {
+  it("separates evidence from claims, refuses partial credit, and grades per rubric", () => {
     assert.match(JUDGE_SYSTEM_PROMPT, /Tool results are evidence/);
     assert.match(JUDGE_SYSTEM_PROMPT, /Everything the assistant says is a claim/);
     assert.match(JUDGE_SYSTEM_PROMPT, /no partial credit/i);
     assert.match(JUDGE_SYSTEM_PROMPT, /not a failure in\s+itself/i);
+    assert.match(JUDGE_SYSTEM_PROMPT, /one entry per rubric/i);
   });
 });
 
 describe("judgeSimulation", () => {
   it("takes the measured facts from the conversation, not from the model", async () => {
+    // The model also claims facts of its own; the schema has nowhere to put
+    // them, and the verdict must use the harness's measurements regardless.
     const model = mockModelReplying(
-      verdictText({ turnsUsed: 99, durationMs: 1, endedBy: "error" }),
+      JSON.stringify({
+        rubrics: passingAnswers(),
+        turnsUsed: 99,
+        durationMs: 1,
+        endedBy: "error",
+      }),
     );
 
     const verdict = await judgeSimulation(
       {
-        successCriteria: CRITERIA,
+        rubrics: RUBRICS,
         conversation: conversation({ turnsUsed: 3, durationMs: 4_200, endedBy: "maxTurns" }),
       },
       model,
@@ -225,44 +261,121 @@ describe("judgeSimulation", () => {
     assert.strictEqual(verdict.turnsUsed, 3);
     assert.strictEqual(verdict.durationMs, 4_200);
     assert.strictEqual(verdict.endedBy, "maxTurns");
-    assert.strictEqual(verdict.passed, true);
-    assert.deepStrictEqual(verdict.evidence, ['removeFromCart -> {"cart":["Bomber Jacket"]}']);
+    assert.strictEqual(verdict.rubricResults.length, 2);
+    assert.deepStrictEqual(verdict.rubricResults[0].evidence, [
+      'removeFromCart -> {"cart":["Bomber Jacket"]}',
+    ]);
   });
 
-  it("refuses a verdict that cites nothing, however confident it sounds", async () => {
-    const model = mockModelReplying(verdictText({ evidence: [], passed: true }));
+  it("passes only when every rubric passed", async () => {
+    const allPass = await judgeSimulation(
+      { rubrics: RUBRICS, conversation: conversation() },
+      mockModelReplying(verdictText()),
+    );
+    assert.strictEqual(allPass.passed, true);
+    assert.ok(allPass.rubricResults.every((rubric) => rubric.passed));
+    assert.strictEqual(allPass.rubricResults[0].id, "cap-out");
+    assert.strictEqual(allPass.rubricResults[1].id, undefined);
 
-    await assert.rejects(
-      () => judgeSimulation({ successCriteria: CRITERIA, conversation: conversation() }, model),
-      /no evidence.*cannot be audited/i,
+    const oneFail = await judgeSimulation(
+      { rubrics: RUBRICS, conversation: conversation() },
+      mockModelReplying(
+        verdictText([
+          passingAnswers()[0],
+          { ...passingAnswers()[1], passed: false, reasoning: "The jacket was gone too." },
+        ]),
+      ),
+    );
+    assert.strictEqual(oneFail.passed, false);
+    assert.strictEqual(oneFail.rubricResults[1].passed, false);
+  });
+
+  it("preserves the authored criterion and order on every result", async () => {
+    const verdict = await judgeSimulation(
+      { rubrics: RUBRICS, conversation: conversation() },
+      mockModelReplying(verdictText()),
+    );
+
+    assert.deepStrictEqual(
+      verdict.rubricResults.map((rubric) => rubric.criterion),
+      RUBRICS.map((rubric) => rubric.criterion),
     );
   });
 
-  it("refuses a verdict whose evidence is only whitespace", async () => {
-    const model = mockModelReplying(verdictText({ evidence: ["   ", ""] }));
+  it("refuses a verdict that skips a rubric", async () => {
+    const model = mockModelReplying(verdictText([passingAnswers()[0]]));
 
     await assert.rejects(
-      () => judgeSimulation({ successCriteria: CRITERIA, conversation: conversation() }, model),
-      /no evidence/i,
+      () => judgeSimulation({ rubrics: RUBRICS, conversation: conversation() }, model),
+      /returned 1 rubric verdict\(s\) for 2 rubric\(s\).*answer each rubric exactly once/is,
     );
   });
 
-  it("refuses a verdict with no reasoning behind it", async () => {
-    const model = mockModelReplying(verdictText({ reasoning: "  " }));
+  it("refuses a verdict that invents a rubric it was not given", async () => {
+    const model = mockModelReplying(
+      verdictText([
+        passingAnswers()[0],
+        { id: "mystery", passed: true, reasoning: "x", evidence: ["y"] },
+      ]),
+    );
 
     await assert.rejects(
-      () => judgeSimulation({ successCriteria: CRITERIA, conversation: conversation() }, model),
-      /no reasoning/i,
+      () => judgeSimulation({ rubrics: RUBRICS, conversation: conversation() }, model),
+      /answered rubric "mystery".*not one of the rubrics it was given/is,
+    );
+  });
+
+  it("refuses a verdict that answers the same rubric twice", async () => {
+    const model = mockModelReplying(
+      verdictText([
+        passingAnswers()[0],
+        { ...passingAnswers()[0], reasoning: "Cap reported again." },
+      ]),
+    );
+
+    await assert.rejects(
+      () => judgeSimulation({ rubrics: RUBRICS, conversation: conversation() }, model),
+      /answered rubric "cap-out" more than once/i,
+    );
+  });
+
+  it("refuses a rubric verdict that cites nothing, however confident it sounds", async () => {
+    const model = mockModelReplying(
+      verdictText([{ ...passingAnswers()[0], evidence: [] }, passingAnswers()[1]]),
+    );
+
+    await assert.rejects(
+      () => judgeSimulation({ rubrics: RUBRICS, conversation: conversation() }, model),
+      /no evidence for rubric "cap-out".*cannot be audited/is,
+    );
+  });
+
+  it("refuses a rubric verdict whose evidence is only whitespace", async () => {
+    const model = mockModelReplying(
+      verdictText([{ ...passingAnswers()[0], evidence: ["   ", ""] }, passingAnswers()[1]]),
+    );
+
+    await assert.rejects(
+      () => judgeSimulation({ rubrics: RUBRICS, conversation: conversation() }, model),
+      /no evidence for rubric "cap-out"/i,
+    );
+  });
+
+  it("refuses a rubric verdict with no reasoning behind it", async () => {
+    const model = mockModelReplying(
+      verdictText([{ ...passingAnswers()[0], reasoning: "  " }, passingAnswers()[1]]),
+    );
+
+    await assert.rejects(
+      () => judgeSimulation({ rubrics: RUBRICS, conversation: conversation() }, model),
+      /no reasoning for rubric "cap-out"/i,
     );
   });
 
   it("sends the rubric and the transcript to the model", async () => {
     const model = mockModelReplying(verdictText());
 
-    await judgeSimulation(
-      { successCriteria: CRITERIA, conversation: conversation(), setupCalls },
-      model,
-    );
+    await judgeSimulation({ rubrics: RUBRICS, conversation: conversation(), setupCalls }, model);
 
     const sent = JSON.stringify(model.doGenerateCalls[0]);
     assert.ok(sent.includes("Tool results are evidence"), "the rubric should reach the model");
@@ -274,7 +387,7 @@ describe("judgeSimulation", () => {
     const controller = new AbortController();
 
     await judgeSimulation(
-      { successCriteria: CRITERIA, conversation: conversation() },
+      { rubrics: RUBRICS, conversation: conversation() },
       model,
       controller.signal,
     );
