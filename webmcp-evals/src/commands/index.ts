@@ -30,6 +30,7 @@ import {
   executeSmokeEvals,
 } from "../evaluator/index.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
+import type { SimulationVerdict, VerdictEvaluator } from "../types/simulations.js";
 import { loadSimulations } from "../simulate/loadSimulations.js";
 import { renderReport, renderWebmcpReport } from "../report/report.js";
 import { renderSimulationReport } from "../report/simulationReport.js";
@@ -69,6 +70,9 @@ export interface CommandOptions {
   verbose?: boolean;
   simulations?: string;
   judgeModel?: string;
+  judgeType?: VerdictEvaluator;
+  judgeEndpoint?: string;
+  judgeThreshold?: number;
   userModel?: string;
   maxDuration?: number;
   extension?: string;
@@ -507,11 +511,31 @@ function summarizeResult(result: SimulationResult): string {
     : result.assertionResults?.length
       ? `${result.assertionResults.length} DOM assertion${result.assertionResults.length === 1 ? "" : "s"} passed`
       : "-";
-  const text = result.verdict?.reasoning || result.error || assertionSummary;
+  const text = verdictReason(result.verdict) || result.error || assertionSummary;
   const firstLine = text.split("\n")[0].trim();
   return firstLine.length > REASONING_PREVIEW_LENGTH
     ? `${firstLine.slice(0, REASONING_PREVIEW_LENGTH - 1)}…`
     : firstLine;
+}
+
+/**
+ * The line a reader needs to understand a verdict: the first failed rubric's
+ * reasoning, or the first rubric's when everything passed. A rubric's reasoning
+ * is written in prose, so its first line is legible in a table cell the way the
+ * old whole-verdict reasoning was.
+ */
+function verdictReason(verdict: SimulationVerdict | undefined): string {
+  if (!verdict || verdict.rubricResults.length === 0) return "";
+  const featured =
+    verdict.rubricResults.find((rubric) => !rubric.passed) ?? verdict.rubricResults[0];
+  // A decision model writes no reasoning, so its probability against the
+  // threshold is what the row has to show instead.
+  if (featured.reasoning) return featured.reasoning;
+  if (featured.probability !== undefined) {
+    const threshold = featured.threshold !== undefined ? ` >= ${featured.threshold}` : "";
+    return `${featured.criterion} (p=${featured.probability}${threshold})`;
+  }
+  return featured.criterion;
 }
 
 const VERDICT_COLOURS = {
@@ -613,12 +637,31 @@ export async function runSimulateCommand(
       { key: "today", flag: "--today" },
     ]);
 
+    // A decision model judges over HTTP, so it needs an endpoint rather than a
+    // judge model. The endpoint may also come from the environment, so a suite
+    // does not have to repeat it on every run. Only a suite that actually has
+    // rubrics needs a judge, so an assertion-only run is left alone.
+    const judgeType: VerdictEvaluator = opts.judgeType ?? "llm";
+    const judgeEndpoint = opts.judgeEndpoint ?? process.env.WEBMCP_JUDGE_ENDPOINT;
+    if (
+      judgeType === "decision-model" &&
+      simulations.some((simulation) => simulation.rubrics.length > 0) &&
+      !judgeEndpoint
+    ) {
+      throw new Error(
+        "--judge-type decision-model needs --judge-endpoint (or WEBMCP_JUDGE_ENDPOINT in the environment).",
+      );
+    }
+
     const systemPrompt = extOptions.extension ? undefined : await resolveSystemPromptOption(opts);
     const config: SimulationConfig = {
       url,
       simulationsFile,
       model: opts.model,
+      judgeType,
       ...(opts.judgeModel ? { judgeModel: opts.judgeModel } : {}),
+      ...(judgeEndpoint ? { judgeEndpoint } : {}),
+      ...(opts.judgeThreshold !== undefined ? { judgeThreshold: opts.judgeThreshold } : {}),
       ...(opts.userModel ? { userModel: opts.userModel } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,

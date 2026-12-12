@@ -5,7 +5,12 @@
 
 import { generateObject, LanguageModel } from "ai";
 import { z } from "zod";
-import { SimulationEndReason, SimulationVerdict } from "../types/simulations.js";
+import {
+  Rubric,
+  RubricVerdict,
+  SimulationEndReason,
+  SimulationVerdict,
+} from "../types/simulations.js";
 import { ConversationResult } from "./conversation.js";
 import { JUDGE_SYSTEM_PROMPT } from "./prompts.js";
 import { ToolCallOutcome } from "./toolSequence.js";
@@ -18,23 +23,55 @@ import { ToolCallOutcome } from "./toolSequence.js";
 const MAX_SERIALIZED_VALUE_LENGTH = 2_000;
 
 export type JudgeRequest = {
-  successCriteria: string;
+  rubrics: Rubric[];
   conversation: ConversationResult;
   /** Tool calls the harness made before the agent joined, if any. */
   setupCalls?: ToolCallOutcome[];
 };
 
+/**
+ * A judging strategy. It grades a request's rubrics and returns one verdict per
+ * rubric. `simulationEvaluator` depends on this shape rather than on the Vercel
+ * AI SDK, so the generative judge and a decision-model judge are
+ * interchangeable and the evaluator never has to ask which one it was handed.
+ */
+export type SimulationJudge = (
+  request: JudgeRequest,
+  abortSignal?: AbortSignal,
+) => Promise<SimulationVerdict>;
+
+/**
+ * The label a rubric is addressed by, in the prompt and back in the reply: its
+ * authored `id`, or its 1-based position as "#1", "#2", … when it has none.
+ * Both sides use the same helper so an authored rubric and its verdict always
+ * line up on the same key.
+ */
+export function rubricLabel(rubric: Rubric, index: number): string {
+  return rubric.id ?? `#${index + 1}`;
+}
+
 const verdictSchema = z.object({
-  reasoning: z
-    .string()
-    .describe("What was and was not achieved, and on what basis you concluded it."),
-  evidence: z
-    .array(z.string())
-    .describe(
-      "The specific tool results you relied on, quoted, or a precise statement of which " +
-        "result is missing. Never empty.",
-    ),
-  passed: z.boolean().describe("True only if the whole stated outcome is supported by evidence."),
+  rubrics: z
+    .array(
+      z.object({
+        id: z
+          .string()
+          .describe(
+            'The rubric label exactly as it was listed: its authored id, or the positional label ("#1", "#2", …) for a rubric that had none.',
+          ),
+        passed: z.boolean().describe("True only if this single rubric is supported by evidence."),
+        reasoning: z
+          .string()
+          .describe("What this rubric did or did not see, and on what basis you concluded it."),
+        evidence: z
+          .array(z.string())
+          .describe(
+            "The specific tool results you relied on, quoted, or a precise statement of which " +
+              "result is missing. Never empty.",
+          ),
+      }),
+    )
+    .describe("One entry per rubric, in the order the rubrics were listed. Never add or drop one."),
 });
 
 function formatValue(value: unknown): string {
@@ -132,10 +169,14 @@ export function serializeTranscript(request: JudgeRequest): string {
 }
 
 export function buildJudgePrompt(request: JudgeRequest): string {
+  const checklist = request.rubrics
+    .map((rubric, index) => `${rubricLabel(rubric, index)}. ${rubric.criterion}`)
+    .join("\n");
+
   return [
-    "# The outcome that was supposed to be achieved",
+    "# The rubrics that must each be satisfied",
     "",
-    request.successCriteria,
+    checklist,
     "",
     serializeTranscript(request),
   ].join("\n");
@@ -154,26 +195,69 @@ export async function judgeSimulation(
     ...(abortSignal ? { abortSignal } : {}),
   });
 
-  const { reasoning, evidence, passed } = generated.object;
-  const citedEvidence = evidence.filter((item) => item.trim().length > 0);
+  const answers = generated.object.rubrics;
+  const expectedLabels = request.rubrics.map((rubric, index) => rubricLabel(rubric, index));
 
-  if (citedEvidence.length === 0) {
-    // The criteria are prose, so there is no per-criterion score for the
-    // harness to check `passed` against. Cited evidence is the entire audit
-    // trail, and a verdict without one cannot be reviewed by anybody — so it
-    // is treated as a judgement that failed to happen, not as a result.
+  // Coverage is 1-to-1 or the verdict is thrown away. A judge that answers a
+  // different set than it was asked — dropping a rubric or inventing one — is
+  // grading something other than the criteria, so nothing it returned can be
+  // trusted; this throws so the caller reports it as a judge failure, not a
+  // pass or a fail.
+  if (answers.length !== expectedLabels.length) {
     throw new Error(
-      "The judge returned a verdict with no evidence. A verdict that cites nothing cannot be audited.",
+      `The judge returned ${answers.length} rubric verdict(s) for ${expectedLabels.length} ` +
+        `rubric(s). It must answer each rubric exactly once.`,
     );
   }
-  if (!reasoning.trim()) {
-    throw new Error("The judge returned a verdict with no reasoning.");
+  const byLabel = new Map<string, (typeof answers)[number]>();
+  for (const answer of answers) {
+    if (!expectedLabels.includes(answer.id)) {
+      throw new Error(
+        `The judge answered rubric "${answer.id}", which is not one of the rubrics it was given ` +
+          `(${expectedLabels.join(", ")}).`,
+      );
+    }
+    if (byLabel.has(answer.id)) {
+      throw new Error(`The judge answered rubric "${answer.id}" more than once.`);
+    }
+    byLabel.set(answer.id, answer);
   }
 
+  const rubricResults: RubricVerdict[] = request.rubrics.map((rubric, index) => {
+    const label = rubricLabel(rubric, index);
+    const answer = byLabel.get(label);
+    if (!answer) {
+      // Unreachable after the coverage check above; kept so the mapping is total.
+      throw new Error(`The judge did not answer rubric "${label}".`);
+    }
+    const reasoning = answer.reasoning.trim();
+    if (!reasoning) {
+      throw new Error(`The judge returned no reasoning for rubric "${label}".`);
+    }
+    const citedEvidence = answer.evidence.filter((item) => item.trim().length > 0);
+    if (citedEvidence.length === 0) {
+      // A verdict with no cited tool result cannot be audited by anybody, so it
+      // is treated as a judgement that failed to happen, not as a result.
+      throw new Error(
+        `The judge returned no evidence for rubric "${label}". A verdict that cites nothing ` +
+          "cannot be audited.",
+      );
+    }
+    return {
+      ...(rubric.id !== undefined ? { id: rubric.id } : {}),
+      criterion: rubric.criterion,
+      passed: answer.passed,
+      reasoning,
+      evidence: citedEvidence,
+      evaluator: "llm",
+    };
+  });
+
   return {
-    passed,
-    reasoning: reasoning.trim(),
-    evidence: citedEvidence,
+    // Deterministic aggregation: the case passes only when every rubric passed.
+    // Never a holistic boolean off the model, which would be less auditable.
+    passed: rubricResults.every((result) => result.passed),
+    rubricResults,
     // Taken from the conversation, never from the model: these are facts the
     // harness measured, and asking a model to restate them only invites it to
     // get them wrong.
@@ -181,4 +265,13 @@ export async function judgeSimulation(
     durationMs: request.conversation.durationMs,
     endedBy: request.conversation.endedBy,
   };
+}
+
+/**
+ * The default judge: a generative `generateObject` call against `model`, which
+ * returns free-text `reasoning` and quoted `evidence` per rubric. Binding the
+ * model here keeps every other judge anonymous behind `SimulationJudge`.
+ */
+export function createGenerativeJudge(model: LanguageModel): SimulationJudge {
+  return (request, abortSignal) => judgeSimulation(request, model, abortSignal);
 }

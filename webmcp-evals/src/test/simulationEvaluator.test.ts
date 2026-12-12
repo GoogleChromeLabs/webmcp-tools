@@ -16,7 +16,7 @@ import {
 import { type Browser, type BrowserPage, BrowserToolRegistry } from "../evaluator/browser.js";
 import { ConversationRequest, ConversationResult } from "../simulate/conversation.js";
 import { SimulationConfig } from "../types/config.js";
-import { LoadedSimulation, SimulationVerdict } from "../types/simulations.js";
+import { LoadedSimulation, type RubricVerdict, SimulationVerdict } from "../types/simulations.js";
 import { BrowserConsoleError } from "../types/evals.js";
 import { Tool } from "../types/tools.js";
 
@@ -121,7 +121,7 @@ function simulation(overrides: Partial<LoadedSimulation> = {}): LoadedSimulation
     name: "Removes the cap",
     userScenario: "You have two things in your cart and want the hat gone.",
     maxTurns: 4,
-    successCriteria: "The cap is out of the cart and the jacket is still in it.",
+    rubrics: [{ criterion: "The cap is out of the cart and the jacket is still in it." }],
     ...overrides,
   } as LoadedSimulation;
 }
@@ -153,15 +153,31 @@ const conversationResult = (overrides: Partial<ConversationResult> = {}): Conver
   ...overrides,
 });
 
-const verdict = (overrides: Partial<SimulationVerdict> = {}): SimulationVerdict => ({
+const rubricVerdict = (overrides: Partial<RubricVerdict> = {}): RubricVerdict => ({
+  id: "cap-out",
+  criterion: "The cap is out of the cart and the jacket is still in it.",
   passed: true,
   reasoning: "The cart came back without the cap.",
   evidence: ["removeFromCart -> ok"],
-  turnsUsed: 1,
-  durationMs: 500,
-  endedBy: "user",
+  evaluator: "llm",
   ...overrides,
 });
+
+/**
+ * A stub verdict whose deterministic `passed` follows its rubric results, the
+ * way the real judge aggregates them, so a stub cannot contradict itself.
+ */
+const verdict = (overrides: Partial<SimulationVerdict> = {}): SimulationVerdict => {
+  const rubricResults = overrides.rubricResults ?? [rubricVerdict()];
+  return {
+    passed: rubricResults.every((rubric) => rubric.passed),
+    rubricResults,
+    turnsUsed: 1,
+    durationMs: 500,
+    endedBy: "user",
+    ...overrides,
+  };
+};
 
 /**
  * Stubs out both models-in-the-loop stages, so a whole lifecycle runs with no
@@ -172,7 +188,7 @@ function deps(overrides: SimulationDependencies = {}): SimulationDependencies {
     models: { agent: "test-agent", user: "test-user", judge: "test-judge" },
     createRegistry: () => new FakeRegistry(),
     runConversation: async () => conversationResult(),
-    judgeSimulation: async () => verdict(),
+    judge: async () => verdict(),
     ...overrides,
   };
 }
@@ -248,7 +264,7 @@ describe("executeSimulations", () => {
       undefined,
       deps({
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
-        judgeSimulation: async () => verdict({ passed: false }),
+        judge: async () => verdict({ passed: false }),
       }),
     );
 
@@ -286,7 +302,7 @@ describe("executeSimulations", () => {
           );
           return conversationResult();
         },
-        judgeSimulation: async (request) => {
+        judge: async (request) => {
           judged = request;
           return verdict();
         },
@@ -309,7 +325,7 @@ describe("executeSimulations", () => {
       deps({
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
         createRegistry: () => registry,
-        judgeSimulation: async () => {
+        judge: async () => {
           judgeCalls++;
           return verdict();
         },
@@ -333,7 +349,7 @@ describe("executeSimulations", () => {
       deps({
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
         createRegistry: () => new FakeRegistry([]),
-        judgeSimulation: async () => {
+        judge: async () => {
           judgeCalls++;
           return verdict();
         },
@@ -356,7 +372,7 @@ describe("executeSimulations", () => {
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
         runConversation: async () =>
           conversationResult({ endedBy: "error", error: new Error("the model hung up") }),
-        judgeSimulation: async () => {
+        judge: async () => {
           judgeCalls++;
           return verdict();
         },
@@ -376,7 +392,7 @@ describe("executeSimulations", () => {
     const results = await executeSimulations(
       [
         simulation({
-          successCriteria: undefined,
+          rubrics: [],
           assertions: [
             {
               type: "dom",
@@ -399,7 +415,7 @@ describe("executeSimulations", () => {
             actual: 1,
           },
         ],
-        judgeSimulation: async () => {
+        judge: async () => {
           judgeCalls++;
           return verdict();
         },
@@ -439,9 +455,16 @@ describe("executeSimulations", () => {
             actual: 1,
           },
         ],
-        judgeSimulation: async () => {
+        judge: async () => {
           judgeCalls++;
-          return verdict({ passed: false, reasoning: "The transcript does not prove checkout." });
+          return verdict({
+            rubricResults: [
+              rubricVerdict({
+                passed: false,
+                reasoning: "The transcript does not prove checkout.",
+              }),
+            ],
+          });
         },
       }),
     );
@@ -479,7 +502,7 @@ describe("executeSimulations", () => {
             actual: 2,
           },
         ],
-        judgeSimulation: async () => {
+        judge: async () => {
           judgeCalls++;
           return verdict();
         },
@@ -525,7 +548,7 @@ describe("executeSimulations", () => {
       deps({
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
         runConversation: async () => conversationResult({ endedBy: "maxTurns", turnsUsed: 4 }),
-        judgeSimulation: async () => verdict({ passed: true, endedBy: "maxTurns", turnsUsed: 4 }),
+        judge: async () => verdict({ passed: true, endedBy: "maxTurns", turnsUsed: 4 }),
       }),
     );
 
@@ -541,7 +564,7 @@ describe("executeSimulations", () => {
       undefined,
       deps({
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
-        judgeSimulation: async () => {
+        judge: async () => {
           throw new Error("The judge returned a verdict with no evidence.");
         },
       }),
@@ -578,7 +601,7 @@ describe("executeSimulations", () => {
             actual: 1,
           },
         ],
-        judgeSimulation: async () => {
+        judge: async () => {
           throw new Error("judge service unavailable");
         },
       }),
@@ -601,12 +624,13 @@ describe("executeSimulations", () => {
       undefined,
       deps({
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
-        judgeSimulation: async (_request, _model, abortSignal) => {
+        judge: async (_request, abortSignal) => {
           judgeSignal = abortSignal;
+          const signal = abortSignal!;
           return await new Promise<SimulationVerdict>((_resolve, reject) => {
-            abortSignal.addEventListener(
+            signal.addEventListener(
               "abort",
-              () => reject(abortSignal.reason || new Error("judge aborted")),
+              () => reject(signal.reason || new Error("judge aborted")),
               { once: true },
             );
           });
@@ -682,6 +706,7 @@ describe("executeSimulations", () => {
       name: "Add one jacket",
       userMessage: "Add the black jacket to my cart.",
       maxTurns: 1,
+      rubrics: [],
       assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
     };
 
@@ -833,7 +858,7 @@ describe("executeSimulations case metrics", () => {
             agentTurnsStarted: 2,
           });
         },
-        judgeSimulation: async () => {
+        judge: async () => {
           await sleep(60);
           return verdict();
         },
@@ -923,9 +948,13 @@ describe("executeSimulations case metrics", () => {
   it("says how many of the cases with a failed tool call still reached their goal", async () => {
     const results = await executeSimulations(
       [
-        simulation({ name: "recovers", successCriteria: "pass" }),
-        simulation({ name: "does not recover", successCriteria: "fail" }),
-        simulation({ name: "nothing fails", userScenario: "search only", successCriteria: "pass" }),
+        simulation({ name: "recovers", rubrics: [{ criterion: "pass" }] }),
+        simulation({ name: "does not recover", rubrics: [{ criterion: "fail" }] }),
+        simulation({
+          name: "nothing fails",
+          userScenario: "search only",
+          rubrics: [{ criterion: "pass" }],
+        }),
       ],
       config(),
       undefined,
@@ -942,7 +971,18 @@ describe("executeSimulations case metrics", () => {
           await request.registry.executeTool("search", {});
           return conversationResult();
         },
-        judgeSimulation: async (request) => verdict({ passed: request.successCriteria === "pass" }),
+        judge: async (request) => {
+          const criterion = request.rubrics[0]?.criterion;
+          return verdict({
+            rubricResults: [
+              rubricVerdict({
+                id: undefined,
+                criterion: criterion ?? "",
+                passed: criterion === "pass",
+              }),
+            ],
+          });
+        },
       }),
     );
 
@@ -1076,6 +1116,129 @@ describe("executeSimulations case metrics", () => {
     // The agent did not run, so nothing was measured: absent, not zero.
     assert.ok(!("llmSteps" in metrics));
     assert.ok(!("totalLlmSteps" in (results.caseMetricsSummary ?? {})));
+  });
+});
+
+describe("decision-model judge", () => {
+  const ENDPOINT = "https://judge.test/score";
+
+  /** Answers the judge with one probability per rubric and records each endpoint call. */
+  function judgeFetch(probabilities: number[]): { fetch: typeof fetch; calls: string[] } {
+    const calls: string[] = [];
+    const impl = async (input: string | URL | Request) => {
+      calls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          results: probabilities.map((probability, index) => ({
+            id: `#${index + 1}`,
+            probability,
+          })),
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    };
+    return { fetch: impl as typeof fetch, calls };
+  }
+
+  function decisionConfig(overrides: Partial<SimulationConfig> = {}): SimulationConfig {
+    return config({ judgeType: "decision-model", judgeEndpoint: ENDPOINT, ...overrides });
+  }
+
+  /** The models a decision-model run needs: the agent and the user, never a judge. */
+  function actorModels() {
+    return { agent: "test-agent", user: "test-user" } as const;
+  }
+
+  it("grades over HTTP and needs no judge model, unlike the generative judge", async () => {
+    const judge = judgeFetch([0.9]);
+
+    const results = await executeSimulations([simulation()], decisionConfig(), undefined, {
+      models: actorModels(),
+      createRegistry: () => new FakeRegistry(),
+      runConversation: async () => conversationResult(),
+      judgeFetch: judge.fetch,
+      launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+    });
+
+    const [result] = results.results;
+    assert.strictEqual(result.outcome, "pass");
+    assert.strictEqual(result.verdict?.rubricResults[0].evaluator, "decision-model");
+    assert.strictEqual(result.verdict?.rubricResults[0].probability, 0.9);
+    assert.strictEqual(judge.calls.length, 1);
+    assert.strictEqual(judge.calls[0], ENDPOINT);
+  });
+
+  it("fails a rubric whose probability sits below the configured threshold", async () => {
+    const judge = judgeFetch([0.4]);
+
+    const results = await executeSimulations(
+      [simulation()],
+      decisionConfig({ judgeThreshold: 0.75 }),
+      undefined,
+      {
+        models: actorModels(),
+        createRegistry: () => new FakeRegistry(),
+        runConversation: async () => conversationResult(),
+        judgeFetch: judge.fetch,
+        launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+      },
+    );
+
+    const [result] = results.results;
+    assert.strictEqual(result.outcome, "fail");
+    assert.strictEqual(result.verdict?.rubricResults[0].threshold, 0.75);
+  });
+
+  it("times out and aborts the decision-model request like the generative judge", async () => {
+    let judgeSignal: AbortSignal | undefined;
+    const hangingFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      judgeSignal = init?.signal ?? undefined;
+      const signal = judgeSignal!;
+      return await new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => reject(signal.reason || new Error("judge aborted")),
+          {
+            once: true,
+          },
+        );
+      });
+    }) as typeof fetch;
+
+    const results = await executeSimulations(
+      [simulation()],
+      decisionConfig({ timeoutMs: 5 }),
+      undefined,
+      {
+        models: actorModels(),
+        createRegistry: () => new FakeRegistry(),
+        runConversation: async () => conversationResult(),
+        judgeFetch: hangingFetch,
+        launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+      },
+    );
+
+    const [result] = results.results;
+    assert.strictEqual(result.outcome, "error");
+    assert.match(result.error || "", /judge timed out after 5 ms/i);
+    assert.strictEqual(result.conversation?.turns[0].agentText, "Removed.");
+    assert.strictEqual(judgeSignal?.aborted, true);
+  });
+
+  it("reports an endpoint failure as an error, not a fail", async () => {
+    const failingFetch = (async () => new Response("nope", { status: 500 })) as typeof fetch;
+
+    const results = await executeSimulations([simulation()], decisionConfig(), undefined, {
+      models: actorModels(),
+      createRegistry: () => new FakeRegistry(),
+      runConversation: async () => conversationResult(),
+      judgeFetch: failingFetch,
+      launchBrowser: async () => new FakeBrowser() as unknown as Browser,
+    });
+
+    const [result] = results.results;
+    assert.strictEqual(result.outcome, "error");
+    assert.match(result.error || "", /HTTP 500: nope/);
   });
 });
 

@@ -705,6 +705,7 @@ describe("executeSimulations with extension agent", () => {
         setup: [{ functionName: "setCrust", arguments: { crust: "sourdough" } }],
         userMessage: "Please add mushrooms.",
         maxTurns: 1,
+        rubrics: [],
         assertions: [
           {
             type: "dom",
@@ -794,7 +795,7 @@ describe("executeSimulations with extension agent", () => {
           name: "Two-turn pizza build",
           userScenario: "Ask for thin crust first, then olives.",
           maxTurns: 3,
-          successCriteria: "Thin crust and olives were both configured.",
+          rubrics: [{ criterion: "Thin crust and olives were both configured." }],
         },
       ],
       simConfig({ confirmPolicy: "always-allow" }),
@@ -804,14 +805,22 @@ describe("executeSimulations with extension agent", () => {
         connectExtensionController: async () => controller,
         createRegistry: () => registry(["setCrust", "addTopping"]),
         simulateUserTurn: async () => scriptedReplies[userStep++],
-        judgeSimulation: async (req) => {
+        judge: async (req) => {
           judgeCalledWithTurns = req.conversation.turns.length;
+          const passed =
+            req.conversation.turns[0]?.toolCalls[0]?.functionName === "setCrust" &&
+            req.conversation.turns[1]?.toolCalls[0]?.functionName === "addTopping";
           return {
-            passed:
-              req.conversation.turns[0]?.toolCalls[0]?.functionName === "setCrust" &&
-              req.conversation.turns[1]?.toolCalls[0]?.functionName === "addTopping",
-            reasoning: "Both crust and topping were applied across two turns.",
-            evidence: ["setCrust", "addTopping"],
+            passed,
+            rubricResults: [
+              {
+                criterion: "Thin crust and olives were both configured.",
+                passed,
+                reasoning: "Both crust and topping were applied across two turns.",
+                evidence: ["setCrust", "addTopping"],
+                evaluator: "llm",
+              },
+            ],
             turnsUsed: req.conversation.turnsUsed,
             durationMs: req.conversation.durationMs,
             endedBy: req.conversation.endedBy,
@@ -859,6 +868,7 @@ describe("executeSimulations with extension agent", () => {
           userMessage: "Add basil to my pizza",
           maxTurns: 1,
           maxDurationMs: 40,
+          rubrics: [],
           assertions: [
             {
               type: "dom",
@@ -939,7 +949,7 @@ describe("executeSimulations with extension agent", () => {
           assertions: [
             { type: "dom", selector: "#topping-list", expect: { text: { $contains: "olives" } } },
           ],
-          successCriteria: "Basil and olives were both added.",
+          rubrics: [{ criterion: "Basil and olives were both added." }],
         },
       ],
       simConfig(),
@@ -949,12 +959,19 @@ describe("executeSimulations with extension agent", () => {
         connectExtensionController: async () => controllerWithCallAfterAbort(["basil"], "olives"),
         createRegistry: () => registry(["addTopping"]),
         evaluateDomAssertions: domAssertionsFromState("addTopping", "topping", "olives"),
-        judgeSimulation: async (req) => {
+        judge: async (req) => {
           judgedToppings = toppingsOf(req.conversation.turns.flatMap((turn) => turn.toolCalls));
           return {
             passed: true,
-            reasoning: "Both toppings were added.",
-            evidence: [],
+            rubricResults: [
+              {
+                criterion: "Basil and olives were both added.",
+                passed: true,
+                reasoning: "Both toppings were added.",
+                evidence: ["addTopping -> basil", "addTopping -> olives"],
+                evaluator: "llm",
+              },
+            ],
             turnsUsed: req.conversation.turnsUsed,
             durationMs: req.conversation.durationMs,
             endedBy: req.conversation.endedBy,
@@ -978,6 +995,7 @@ describe("executeSimulations with extension agent", () => {
           userMessage: "Add basil",
           maxTurns: 1,
           maxDurationMs: 40,
+          rubrics: [],
           assertions: [
             { type: "dom", selector: "#topping-list", expect: { text: { $contains: "basil" } } },
           ],
@@ -1011,6 +1029,7 @@ describe("executeSimulations with extension agent", () => {
           name: "Olives despite a tool-call limit message",
           userMessage: "Add olives",
           maxTurns: 1,
+          rubrics: [],
           assertions: [
             { type: "dom", selector: "#topping-list", expect: { text: { $contains: "olives" } } },
           ],

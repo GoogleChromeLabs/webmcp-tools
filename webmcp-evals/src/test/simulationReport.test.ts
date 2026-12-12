@@ -23,14 +23,22 @@ function result(overrides: Partial<SimulationResult> = {}): SimulationResult {
       name: "Removes the cap",
       userScenario: "You want the hat out of your basket.",
       maxTurns: 4,
-      successCriteria: "The cap is gone and the jacket remains.",
+      rubrics: [{ id: "cap-out", criterion: "The cap is gone and the jacket remains." }],
     },
     runIndex: 1,
     outcome: "pass",
     verdict: {
       passed: true,
-      reasoning: "The cart came back without the cap.",
-      evidence: ['removeFromCart -> {"cart":["Bomber Jacket"]}'],
+      rubricResults: [
+        {
+          id: "cap-out",
+          criterion: "The cap is gone and the jacket remains.",
+          passed: true,
+          reasoning: "The cart came back without the cap.",
+          evidence: ['removeFromCart -> {"cart":["Bomber Jacket"]}'],
+          evaluator: "llm",
+        },
+      ],
       turnsUsed: 2,
       durationMs: 800,
       endedBy: "user",
@@ -79,14 +87,15 @@ describe("renderSimulationReport", () => {
     assert.match(cardSummary, /ended by user/);
   });
 
-  it("shows the reasoning and the cited evidence without a further collapse", () => {
+  it("shows each rubric's verdict, reasoning, and cited evidence without a further collapse", () => {
     const html = renderSimulationReport(config, resultsOf([result()]));
 
-    const [, body = ""] = html.split("Judge's reasoning");
+    const [, body = ""] = html.split("Judge rubrics");
+    assert.match(body, /The cap is gone and the jacket remains\./);
     assert.match(body, /The cart came back without the cap\./);
-    // Nothing between the reasoning and the evidence may reopen a <details>:
-    // this is the only audit trail a prose verdict carries (ADR D10).
-    const upToEvidence = body.split("Evidence the judge cited")[0];
+    // Nothing between the rubric checklist and its evidence may reopen a
+    // <details>: this is the only audit trail a verdict carries (ADR D10).
+    const upToEvidence = body.split("Evidence")[0];
     assert.ok(
       !upToEvidence.includes("<details"),
       "evidence must be visible as soon as the run is expanded",
@@ -103,6 +112,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [
               {
                 type: "dom",
@@ -148,6 +158,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "[data-testid='cart']", expect: { count: 1 } }],
           },
           outcome: "error",
@@ -171,6 +182,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
           },
           verdict: undefined,
@@ -192,6 +204,45 @@ describe("renderSimulationReport", () => {
     assert.ok(!configuration.includes("judge-model"));
   });
 
+  it("names a decision model by its endpoint and threshold, and shows each probability", () => {
+    const html = renderSimulationReport(
+      {
+        ...config,
+        judgeType: "decision-model",
+        judgeEndpoint: "https://judge.test/score",
+        judgeThreshold: 0.7,
+      },
+      resultsOf([
+        result({
+          verdict: {
+            passed: true,
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is gone and the jacket remains.",
+                passed: true,
+                probability: 0.82,
+                threshold: 0.7,
+                evaluator: "decision-model",
+              },
+            ],
+            turnsUsed: 2,
+            durationMs: 800,
+            endedBy: "user",
+          },
+        }),
+      ]),
+    );
+
+    const configuration = html.split("Configuration")[1].split("Summary")[0];
+    assert.match(configuration, /decision model @ https:\/\/judge\.test\/score \(threshold 0\.7\)/);
+    assert.ok(
+      !configuration.includes("judge-model"),
+      "a decision model has no judge model to name",
+    );
+    assert.match(html, /p 0\.82 =&ge; 0\.7/);
+  });
+
   it("labels a direct message and reports that no simulated-user model was used", () => {
     const html = renderSimulationReport(
       config,
@@ -201,6 +252,7 @@ describe("renderSimulationReport", () => {
             name: "Adds a jacket directly",
             userMessage: "Add the black jacket to my cart.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
           },
           verdict: undefined,
@@ -307,8 +359,9 @@ describe("renderSimulationReport", () => {
 
     assert.match(html, /Run error/);
     assert.match(html, /out of stock/);
-    // The criteria still show, so a reader can see what was being asked.
-    assert.match(html, /The cap is gone and the jacket remains\./);
+    // No verdict, so no rubric checklist: the run never got far enough to be
+    // graded, and the error explains why.
+    assert.ok(!html.includes("Judge rubrics"));
     assert.match(html, /Nothing was exchanged/);
   });
 
@@ -355,7 +408,7 @@ describe("renderSimulationReport", () => {
             name: "<script>alert(1)</script>",
             userScenario: "x",
             maxTurns: 1,
-            successCriteria: "y",
+            rubrics: [{ criterion: "y" }],
           },
         }),
       ]),

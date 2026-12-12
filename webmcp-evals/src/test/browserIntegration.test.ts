@@ -53,6 +53,7 @@ describe("Browser Integration", () => {
       name: "Complete task",
       userMessage: "Complete the task.",
       maxTurns: 1,
+      rubrics: [],
       assertions: [
         { type: "dom", selector: "#status", expect: { text: "yes" } },
         {
