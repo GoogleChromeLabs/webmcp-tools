@@ -4,6 +4,7 @@
  */
 
 import type { ChromeReleaseChannel } from "puppeteer-core";
+import type { VerdictEvaluator } from "./simulations.js";
 
 export type Config = {
   toolSchemaFile: string;
@@ -111,6 +112,18 @@ export type SimulationConfig = ExtensionConfigOptions & {
   judgeModel?: string;
   /** Model used only by cases with `userScenario`. */
   userModel?: string;
+  /**
+   * How cases with `rubrics` are graded. `"llm"` (default) runs the generative
+   * judge and reports per-rubric reasoning and evidence; `"decision-model"`
+   * posts the transcript to `judgeEndpoint` and reports a calibrated
+   * probability per rubric instead. Overall aggregation is identical either
+   * way: the case passes only when every rubric passes.
+   */
+  judgeType?: VerdictEvaluator;
+  /** Decision-model HTTP endpoint. Required when `judgeType` is `"decision-model"`. */
+  judgeEndpoint?: string;
+  /** Probability at or above which a rubric passes a decision-model judge (default: 0.5). */
+  judgeThreshold?: number;
   runs?: number;
   /** Cap on the agent's tool-calling steps within one turn. */
   maxSteps?: number;

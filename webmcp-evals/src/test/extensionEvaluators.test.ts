@@ -805,7 +805,7 @@ describe("executeSimulations with extension agent", () => {
         connectExtensionController: async () => controller,
         createRegistry: () => registry(["setCrust", "addTopping"]),
         simulateUserTurn: async () => scriptedReplies[userStep++],
-        judgeSimulation: async (req) => {
+        judge: async (req) => {
           judgeCalledWithTurns = req.conversation.turns.length;
           const passed =
             req.conversation.turns[0]?.toolCalls[0]?.functionName === "setCrust" &&
@@ -818,6 +818,7 @@ describe("executeSimulations with extension agent", () => {
                 passed,
                 reasoning: "Both crust and topping were applied across two turns.",
                 evidence: ["setCrust", "addTopping"],
+                evaluator: "llm",
               },
             ],
             turnsUsed: req.conversation.turnsUsed,
@@ -958,7 +959,7 @@ describe("executeSimulations with extension agent", () => {
         connectExtensionController: async () => controllerWithCallAfterAbort(["basil"], "olives"),
         createRegistry: () => registry(["addTopping"]),
         evaluateDomAssertions: domAssertionsFromState("addTopping", "topping", "olives"),
-        judgeSimulation: async (req) => {
+        judge: async (req) => {
           judgedToppings = toppingsOf(req.conversation.turns.flatMap((turn) => turn.toolCalls));
           return {
             passed: true,
@@ -968,6 +969,7 @@ describe("executeSimulations with extension agent", () => {
                 passed: true,
                 reasoning: "Both toppings were added.",
                 evidence: ["addTopping -> basil", "addTopping -> olives"],
+                evaluator: "llm",
               },
             ],
             turnsUsed: req.conversation.turnsUsed,

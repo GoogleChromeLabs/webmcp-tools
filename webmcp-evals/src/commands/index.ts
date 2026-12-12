@@ -30,7 +30,7 @@ import {
   executeSmokeEvals,
 } from "../evaluator/index.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
-import type { SimulationVerdict } from "../types/simulations.js";
+import type { RubricVerdict, SimulationVerdict, VerdictEvaluator } from "../types/simulations.js";
 import { rubricLabel } from "../simulate/judge.js";
 import { loadSimulations } from "../simulate/loadSimulations.js";
 import { renderReport, renderWebmcpReport } from "../report/report.js";
@@ -71,6 +71,9 @@ export interface CommandOptions {
   verbose?: boolean;
   simulations?: string;
   judgeModel?: string;
+  judgeType?: VerdictEvaluator;
+  judgeEndpoint?: string;
+  judgeThreshold?: number;
   userModel?: string;
   maxDuration?: number;
   extension?: string;
@@ -517,6 +520,21 @@ function summarizeResult(result: SimulationResult): string {
 }
 
 /**
+ * The one-line explanation for a single rubric: the judge's reasoning when it
+ * wrote one, otherwise a decision model's calibrated probability against the
+ * threshold it was compared with, otherwise the criterion itself.
+ */
+function featuredReason(rubric: RubricVerdict): string {
+  const reasoning = rubric.reasoning?.trim();
+  if (reasoning) return reasoning;
+  if (rubric.probability !== undefined) {
+    const threshold = rubric.threshold !== undefined ? ` >= ${rubric.threshold}` : "";
+    return `${rubric.criterion} (p=${rubric.probability}${threshold})`;
+  }
+  return rubric.criterion;
+}
+
+/**
  * The line a reader needs to understand a verdict: the first failed rubric's
  * reasoning, or the first rubric's when everything passed. For multi-rubric
  * cases, prefixes the pass count (and failing rubric label) so console rows
@@ -527,7 +545,7 @@ function verdictReason(verdict: SimulationVerdict | undefined): string {
   const failedIndex = verdict.rubricResults.findIndex((rubric) => !rubric.passed);
   const index = failedIndex === -1 ? 0 : failedIndex;
   const featured = verdict.rubricResults[index];
-  const reason = featured.reasoning?.trim() || featured.criterion;
+  const reason = featuredReason(featured);
   if (verdict.rubricResults.length === 1) return reason;
 
   const passedCount = verdict.rubricResults.filter((rubric) => rubric.passed).length;
@@ -741,12 +759,31 @@ export async function runSimulateCommand(
       { key: "today", flag: "--today" },
     ]);
 
+    // A decision model judges over HTTP, so it needs an endpoint rather than a
+    // judge model. The endpoint may also come from the environment, so a suite
+    // does not have to repeat it on every run. Only a suite that actually has
+    // rubrics needs a judge, so an assertion-only run is left alone.
+    const judgeType: VerdictEvaluator = opts.judgeType ?? "llm";
+    const judgeEndpoint = opts.judgeEndpoint ?? process.env.WEBMCP_JUDGE_ENDPOINT;
+    if (
+      judgeType === "decision-model" &&
+      simulations.some((simulation) => simulation.rubrics.length > 0) &&
+      !judgeEndpoint
+    ) {
+      throw new Error(
+        "--judge-type decision-model needs --judge-endpoint (or WEBMCP_JUDGE_ENDPOINT in the environment).",
+      );
+    }
+
     const systemPrompt = extOptions.extension ? undefined : await resolveSystemPromptOption(opts);
     const config: SimulationConfig = {
       url,
       simulationsFile,
       model: opts.model,
+      judgeType,
       ...(opts.judgeModel ? { judgeModel: opts.judgeModel } : {}),
+      ...(judgeEndpoint ? { judgeEndpoint } : {}),
+      ...(opts.judgeThreshold !== undefined ? { judgeThreshold: opts.judgeThreshold } : {}),
       ...(opts.userModel ? { userModel: opts.userModel } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,

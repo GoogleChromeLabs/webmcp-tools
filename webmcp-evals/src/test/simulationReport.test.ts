@@ -36,6 +36,7 @@ function result(overrides: Partial<SimulationResult> = {}): SimulationResult {
           passed: true,
           reasoning: "The cart came back without the cap.",
           evidence: ['removeFromCart -> {"cart":["Bomber Jacket"]}'],
+          evaluator: "llm",
         },
       ],
       turnsUsed: 2,
@@ -201,6 +202,45 @@ describe("renderSimulationReport", () => {
     assert.match(configuration, /Judge/);
     assert.match(configuration, /Not used/);
     assert.ok(!configuration.includes("judge-model"));
+  });
+
+  it("names a decision model by its endpoint and threshold, and shows each probability", () => {
+    const html = renderSimulationReport(
+      {
+        ...config,
+        judgeType: "decision-model",
+        judgeEndpoint: "https://judge.test/score",
+        judgeThreshold: 0.7,
+      },
+      resultsOf([
+        result({
+          verdict: {
+            passed: true,
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is gone and the jacket remains.",
+                passed: true,
+                probability: 0.82,
+                threshold: 0.7,
+                evaluator: "decision-model",
+              },
+            ],
+            turnsUsed: 2,
+            durationMs: 800,
+            endedBy: "user",
+          },
+        }),
+      ]),
+    );
+
+    const configuration = html.split("Configuration")[1].split("Summary")[0];
+    assert.match(configuration, /decision model @ https:\/\/judge\.test\/score \(threshold 0\.7\)/);
+    assert.ok(
+      !configuration.includes("judge-model"),
+      "a decision model has no judge model to name",
+    );
+    assert.match(html, /p 0\.82 =&ge; 0\.7/);
   });
 
   it("labels a direct message and reports that no simulated-user model was used", () => {
