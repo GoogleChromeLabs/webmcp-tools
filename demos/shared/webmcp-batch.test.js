@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert';
-import { resolveReferences, getNestedProperty, executeDeclarativeBatch, getSystemInstruction } from './webmcp-batch.js';
+import { resolveReferences, getNestedProperty, executeDeclarativeBatch, registerExecuteBatchTool, getSystemInstruction } from './webmcp-batch.js';
 
 test('getNestedProperty helper', () => {
   const obj = {
@@ -192,4 +192,87 @@ test('getSystemInstruction formats tool schemas and filters execute_batch', () =
   assert.deepEqual(parsedTools[1], { name: 'share', description: 'Get a shareable URL' });
   // Tool objects report a missing inputSchema as null, which is omitted too.
   assert.deepEqual(parsedTools[2], { name: 'reset', description: 'Reset the page' });
+});
+
+test('registerExecuteBatchTool forwards fromOrigins, register options, and parses executeTool JSON results', async () => {
+  const originalDocument = globalThis.document;
+  let registeredTool;
+  let registeredOptions;
+  const getToolsCalls = [];
+  const executeToolCalls = [];
+
+  const createTool = { name: 'create_item' };
+  const tagTool = { name: 'tag_item' };
+
+  globalThis.document = {
+    modelContext: {
+      registerTool(tool, options) {
+        registeredTool = tool;
+        registeredOptions = options;
+        return Promise.resolve();
+      },
+      async getTools(options) {
+        getToolsCalls.push(options);
+        return [createTool, tagTool];
+      },
+      async executeTool(tool, args) {
+        executeToolCalls.push({ tool, args });
+        if (tool === createTool) {
+          return JSON.stringify({ id: 'item_42', name: args.name });
+        }
+        if (tool === tagTool) {
+          return JSON.stringify({ tagged: args.id, tag: args.tag });
+        }
+        throw new Error(`Unexpected tool: ${tool.name}`);
+      },
+    },
+  };
+
+  try {
+    const controller = new AbortController();
+    await registerExecuteBatchTool({
+      signal: controller.signal,
+      fromOrigins: ['https://example.com'],
+    });
+
+    assert.strictEqual(registeredTool.name, 'execute_batch');
+    assert.deepEqual(registeredOptions, { signal: controller.signal });
+
+    const batchResult = await registeredTool.execute({
+      steps: [
+        { id: 'step1', tool: 'create_item', args: { name: 'Widget' } },
+        { id: 'step2', tool: 'tag_item', args: { id: '$ref:step1.id', tag: 'featured' } },
+      ],
+    });
+
+    assert.deepEqual(getToolsCalls, [
+      { fromOrigins: ['https://example.com'] },
+      { fromOrigins: ['https://example.com'] },
+    ]);
+    assert.deepEqual(executeToolCalls, [
+      { tool: createTool, args: { name: 'Widget' } },
+      { tool: tagTool, args: { id: 'item_42', tag: 'featured' } },
+    ]);
+    assert.deepEqual(batchResult, {
+      success: true,
+      outputs: [
+        {
+          id: 'step1',
+          tool: 'create_item',
+          args: { name: 'Widget' },
+          success: true,
+          result: { id: 'item_42', name: 'Widget' },
+        },
+        {
+          id: 'step2',
+          tool: 'tag_item',
+          args: { id: 'item_42', tag: 'featured' },
+          success: true,
+          result: { tagged: 'item_42', tag: 'featured' },
+        },
+      ],
+    });
+  } finally {
+    globalThis.document = originalDocument;
+  }
 });

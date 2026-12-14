@@ -68,6 +68,7 @@ import {
   PageToolCallRecorder,
   runRecordedExtensionTurn,
 } from "../extension/index.js";
+import { buildSystemPrompt } from "./prompts.js";
 import { getModel } from "./models.js";
 import { logger } from "../utils/logger.js";
 
@@ -588,6 +589,14 @@ async function runSimulationCase(
     const conversationOf =
       dependencies.runConversation ||
       ((request: ConversationRequest) => runConversation(request, conversationDependencies));
+    const agentSystemPrompt =
+      simulation.systemPrompt || simulation.context || config.systemPrompt || config.today
+        ? buildSystemPrompt({
+            systemPrompt: simulation.systemPrompt ?? config.systemPrompt,
+            today: config.today,
+            context: simulation.context,
+          })
+        : undefined;
     conversation = await conversationOf({
       ...conversationInput,
       maxTurns: simulation.maxTurns,
@@ -595,6 +604,7 @@ async function runSimulationCase(
       maxSteps: config.maxSteps || DEFAULT_MAX_STEPS,
       registry,
       agentModel: models.agent,
+      ...(agentSystemPrompt !== undefined ? { systemPrompt: agentSystemPrompt } : {}),
     });
     // An expired budget returns before the extension has stopped. Wait for it before
     // reading the page, and keep what it did meanwhile in the transcript.

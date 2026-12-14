@@ -80,16 +80,38 @@ export function resolveConcreteValue(key: string, value: unknown): any {
 
   const obj = value as Record<string, unknown>;
 
-  if ("$eq" in obj) return resolveConcreteValue(key, obj.$eq);
-  if ("$contains" in obj) return resolveConcreteValue(key, obj.$contains);
-  if ("$gt" in obj) return resolveConcreteValue(key, obj.$gt);
+  if ("$eq" in obj) return obj.$eq;
+  if ("$exists" in obj && obj.$exists === false) return undefined;
+  if ("$oneOf" in obj && Array.isArray(obj.$oneOf)) {
+    for (const opt of obj.$oneOf) {
+      const candidate = resolveConcreteValue(key, opt);
+      if (candidate !== undefined) return candidate;
+    }
+    return undefined;
+  }
+  if ("$not" in obj && Object.keys(obj).length === 1) return undefined;
+  if ("$contains" in obj) {
+    const inner = resolveConcreteValue(key, obj.$contains);
+    // In matcher.ts, $contains only matches strings when the raw operand is a string;
+    // any non-string operand (object, number, nested matcher, etc.) only matches arrays.
+    if (typeof obj.$contains !== "string") {
+      return inner === undefined ? [] : [inner];
+    }
+    return inner;
+  }
+  if ("$gt" in obj) {
+    return typeof obj.$gt === "number" ? obj.$gt + 1 : resolveConcreteValue(key, obj.$gt);
+  }
   if ("$gte" in obj) return resolveConcreteValue(key, obj.$gte);
-  if ("$lt" in obj) return resolveConcreteValue(key, obj.$lt);
+  if ("$lt" in obj) {
+    return typeof obj.$lt === "number" ? obj.$lt - 1 : resolveConcreteValue(key, obj.$lt);
+  }
   if ("$lte" in obj) return resolveConcreteValue(key, obj.$lte);
 
   if ("$pattern" in obj && typeof obj.$pattern === "string") {
-    let pattern = obj.$pattern;
-    pattern = pattern.replace(/[\^\$]/g, "");
+    let pattern = obj.$pattern.replace(/^\(\?[a-zA-Z]+\)/, "");
+    pattern = pattern.replace(/[\^$]/g, "");
+    pattern = pattern.replace(/\\s\*/g, "");
     pattern = pattern.replace(/\.\*/g, " ");
     pattern = pattern.replace(/\\d\+/g, "123");
     pattern = pattern.replace(/\[\^?.*?\]/g, "a");
@@ -109,14 +131,18 @@ export function resolveConcreteValue(key: string, value: unknown): any {
     if (obj.$type === "boolean") return true;
     if (obj.$type === "array") return [];
     if (obj.$type === "object") return {};
+    if (obj.$type === "null") return null;
   }
 
-  if ("$any" in obj) return "sample";
+  if ("$any" in obj || ("$exists" in obj && obj.$exists === true)) return "sample";
 
   const result: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     if (!k.startsWith("$")) {
-      result[k] = resolveConcreteValue(k, v);
+      const resolved = resolveConcreteValue(k, v);
+      if (resolved !== undefined) {
+        result[k] = resolved;
+      }
     }
   }
   return result;
@@ -125,7 +151,10 @@ export function resolveConcreteValue(key: string, value: unknown): any {
 export function resolveConcreteArguments(args: Record<string, unknown>): Record<string, unknown> {
   const resolved: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(args)) {
-    resolved[key] = resolveConcreteValue(key, val);
+    const concrete = resolveConcreteValue(key, val);
+    if (concrete !== undefined) {
+      resolved[key] = concrete;
+    }
   }
   return resolved;
 }
