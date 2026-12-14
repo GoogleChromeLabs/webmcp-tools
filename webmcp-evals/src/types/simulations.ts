@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { EvalContext } from "./evals.js";
+
 /**
  * A simulation case: either a brief for a simulated user or one direct user
  * message, plus the outcome checked against the resulting application state.
@@ -13,6 +15,10 @@ type SimulationBase = {
   // Tool calls the harness executes before the agent joins the conversation,
   // so a case can start from a world that is already in some state.
   setup?: SimulationSetupCall[];
+  // Optional per-case context surfaced in the agent's system prompt.
+  context?: EvalContext;
+  // Optional per-case system prompt override for the built-in agent.
+  systemPrompt?: string;
   // Wall-clock budget for the whole conversation. Falls back to the CLI
   // default when omitted. `maxTurns` cannot bound a turn that stalls inside a
   // tool call; this can.
@@ -50,10 +56,13 @@ type AtLeastOne<T> = {
 export type AssertionMatcher = AtLeastOne<{
   $any?: true;
   $contains?: string;
-  $gt?: number;
-  $gte?: number;
-  $lt?: number;
-  $lte?: number;
+  $eq?: unknown;
+  $gt?: number | string;
+  $gte?: number | string;
+  $lt?: number | string;
+  $lte?: number | string;
+  $not?: unknown;
+  $oneOf?: unknown[];
   $pattern?: string;
   $type?: "string" | "number" | "boolean" | "array" | "object" | "null";
 }>;

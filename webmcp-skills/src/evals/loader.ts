@@ -5,6 +5,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { resolveSafePath } from "../eval-viewer/security.js";
+import { parseReadAssertion } from "./grader.js";
+import type { TriggerQuery } from "./trigger-eval.js";
 import type { EvalCase, EvalSuite, Skill } from "./types.js";
 
 /**
@@ -40,17 +44,65 @@ export function validateEvalItem(
     if (typeof assertion !== "string" || !assertion.trim()) {
       throw new Error(`[${sourceFile}] Eval '${item.id}' has invalid empty assertion`);
     }
+    const readAssertion = parseReadAssertion(assertion);
+    if (readAssertion) {
+      const targetPath = resolveSafePath(path.resolve(skillDir), readAssertion.target);
+      if (!targetPath || !fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+        throw new Error(
+          `[${sourceFile}] Eval '${item.id}' has read assertion targeting non-existent file: ${readAssertion.target}`,
+        );
+      }
+    }
   }
 
   if (Array.isArray(item.files)) {
     for (const relFile of item.files) {
-      const fullPath = path.resolve(skillDir, relFile);
-      if (!fs.existsSync(fullPath)) {
+      const fullPath = resolveSafePath(path.resolve(skillDir), relFile);
+      if (!fullPath || !fs.existsSync(fullPath)) {
         throw new Error(
           `[${sourceFile}] Eval '${item.id}' references non-existent file: ${relFile}`,
         );
       }
     }
+  }
+}
+
+/**
+ * Validates trigger-queries.json contents: non-empty array of { query, should_trigger }
+ * containing both positive (should_trigger: true) and negative (should_trigger: false) queries.
+ */
+export function validateTriggerQueries(
+  queries: unknown,
+  sourceFile: string,
+): asserts queries is TriggerQuery[] {
+  if (!Array.isArray(queries) || queries.length === 0) {
+    throw new Error(`[${sourceFile}] Trigger queries must be a non-empty JSON array`);
+  }
+
+  let hasPositive = false;
+  let hasNegative = false;
+
+  for (let i = 0; i < queries.length; i++) {
+    const entry = queries[i] as Partial<TriggerQuery> | null;
+    if (!entry || typeof entry !== "object") {
+      throw new Error(`[${sourceFile}] Trigger query at index ${i} must be an object`);
+    }
+    if (typeof entry.query !== "string" || !entry.query.trim()) {
+      throw new Error(`[${sourceFile}] Trigger query at index ${i} must have a non-empty 'query'`);
+    }
+    if (typeof entry.should_trigger !== "boolean") {
+      throw new Error(
+        `[${sourceFile}] Trigger query at index ${i} must have a boolean 'should_trigger'`,
+      );
+    }
+    if (entry.should_trigger) hasPositive = true;
+    else hasNegative = true;
+  }
+
+  if (!hasPositive || !hasNegative) {
+    throw new Error(
+      `[${sourceFile}] Trigger queries must include both should_trigger: true and should_trigger: false entries`,
+    );
   }
 }
 
@@ -105,6 +157,11 @@ export function loadSkillEvals(skillDir: string): Skill {
     for (const file of suiteFiles) {
       const filePath = path.join(suitesDir, file);
       const content: EvalSuite = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (content.skill_name !== skillName) {
+        throw new Error(
+          `[${file}] Suite 'skill_name' ('${content.skill_name}') does not match parent skill directory ('${skillName}')`,
+        );
+      }
       const suiteName = content.suite || path.basename(file, ".json");
       suitesLoaded.push(suiteName);
 
@@ -151,22 +208,86 @@ export function loadSkillEvals(skillDir: string): Skill {
   };
 }
 
+export interface BundleCheckResult {
+  skillName: string;
+  inSync: boolean;
+  reason?: "missing" | "invalid_json" | "stale";
+  evalsJsonPath: string;
+}
+
+/**
+ * Builds the consolidated evals.json payload from a skill's modular suites without writing files.
+ */
+export function buildBundledEvals(skillDir: string): {
+  skill_name: string;
+  evals: Omit<EvalCase, "suite">[];
+} {
+  const loaded = loadSkillEvals(skillDir);
+  return {
+    skill_name: loaded.name,
+    evals: loaded.evals.map(({ suite: _suite, ...rest }) => rest),
+  };
+}
+
+/**
+ * Formats bundled evals JSON to match oxfmt output (collapsing short single-item string arrays).
+ */
+export function formatBundledEvalsJson(payload: {
+  skill_name: string;
+  evals: Omit<EvalCase, "suite">[];
+}): string {
+  const raw = JSON.stringify(payload, null, 2) + "\n";
+  return raw.replace(
+    /^(\s*"files": )\[\n\s+("[^"\n]+")\n\s+\]/gm,
+    (full, prefix: string, item: string) => {
+      const singleLine = `${prefix}[${item}]`;
+      return singleLine.length <= 100 ? singleLine : full;
+    },
+  );
+}
+
+/**
+ * Checks whether evals/evals.json matches modular evals/suites/*.json without modifying any files.
+ */
+export function checkSkillBundle(skillDir: string): BundleCheckResult {
+  const skillName = path.basename(skillDir);
+  const evalsJsonPath = path.join(skillDir, "evals", "evals.json");
+  const suitesDir = path.join(skillDir, "evals", "suites");
+
+  if (!fs.existsSync(suitesDir)) {
+    return { skillName, inSync: true, evalsJsonPath };
+  }
+
+  const expected = buildBundledEvals(skillDir);
+  if (!fs.existsSync(evalsJsonPath)) {
+    return { skillName, inSync: false, reason: "missing", evalsJsonPath };
+  }
+
+  let actual: unknown;
+  try {
+    actual = JSON.parse(fs.readFileSync(evalsJsonPath, "utf8"));
+  } catch {
+    return { skillName, inSync: false, reason: "invalid_json", evalsJsonPath };
+  }
+
+  if (!isDeepStrictEqual(actual, expected)) {
+    return { skillName, inSync: false, reason: "stale", evalsJsonPath };
+  }
+
+  return { skillName, inSync: true, evalsJsonPath };
+}
+
 /**
  * Bundles modular suites into a consolidated evals/evals.json per agentskills.io standard.
  */
 export function bundleSkillEvals(skillDir: string): string {
-  const loaded = loadSkillEvals(skillDir);
+  const outputObject = buildBundledEvals(skillDir);
   const evalsDir = path.join(skillDir, "evals");
   if (!fs.existsSync(evalsDir)) {
     fs.mkdirSync(evalsDir, { recursive: true });
   }
 
-  const outputObject = {
-    skill_name: loaded.name,
-    evals: loaded.evals.map(({ suite: _suite, ...rest }) => rest),
-  };
-
   const outputPath = path.join(evalsDir, "evals.json");
-  fs.writeFileSync(outputPath, JSON.stringify(outputObject, null, 2) + "\n", "utf8");
+  fs.writeFileSync(outputPath, formatBundledEvalsJson(outputObject), "utf8");
   return outputPath;
 }

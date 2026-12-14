@@ -191,32 +191,128 @@ describe("matcher", () => {
         assert.strictEqual(matchesArgument({ $contains: "baz" }, "foobar"), false);
       });
 
-      it("fails if actual is not a string", () => {
+      it("matches arrays containing a matching element", () => {
+        assert.strictEqual(matchesArgument({ $contains: "remote" }, ["hybrid", "remote"]), true);
+        assert.strictEqual(matchesArgument({ $contains: "remote" }, ["onsite"]), false);
+        assert.strictEqual(
+          matchesArgument({ $contains: { $pattern: "(?i)pet" } }, ["wifi", "pet-friendly"]),
+          true,
+        );
+        assert.strictEqual(
+          matchesArgument({ $contains: { id: "p2" } }, [{ id: "p1" }, { id: "p2", qty: 2 }]),
+          true,
+        );
+        assert.strictEqual(matchesArgument({ $contains: "remote" }, []), false);
+      });
+
+      it("fails if actual is neither a string nor an array", () => {
         assert.strictEqual(matchesArgument({ $contains: "foo" }, 123), false);
         assert.strictEqual(matchesArgument({ $contains: "foo" }, null), false);
+        assert.strictEqual(matchesArgument({ $contains: "foo" }, { foo: 1 }), false);
       });
     });
 
-    describe("numeric comparisons", () => {
+    describe("numeric and string comparisons", () => {
       it("$gt", () => {
         assert.strictEqual(matchesArgument({ $gt: 10 }, 11), true);
         assert.strictEqual(matchesArgument({ $gt: 10 }, 10), false);
+        assert.strictEqual(matchesArgument({ $gt: "2026-10-01" }, "2026-10-02"), true);
+        assert.strictEqual(matchesArgument({ $gt: "2026-10-01" }, "2026-10-01"), false);
       });
       it("$gte", () => {
         assert.strictEqual(matchesArgument({ $gte: 10 }, 10), true);
         assert.strictEqual(matchesArgument({ $gte: 10 }, 9), false);
+        assert.strictEqual(matchesArgument({ $gte: "2026-10-01" }, "2026-10-01"), true);
+        assert.strictEqual(matchesArgument({ $gte: "2026-10-01" }, "2026-09-30"), false);
       });
       it("$lt", () => {
         assert.strictEqual(matchesArgument({ $lt: 10 }, 9), true);
         assert.strictEqual(matchesArgument({ $lt: 10 }, 10), false);
+        assert.strictEqual(matchesArgument({ $lt: "2026-10-10" }, "2026-10-09"), true);
+        assert.strictEqual(matchesArgument({ $lt: "2026-10-10" }, "2026-10-10"), false);
       });
       it("$lte", () => {
         assert.strictEqual(matchesArgument({ $lte: 10 }, 10), true);
         assert.strictEqual(matchesArgument({ $lte: 10 }, 11), false);
+        assert.strictEqual(matchesArgument({ $lte: "2026-10-10" }, "2026-10-10"), true);
+        assert.strictEqual(matchesArgument({ $lte: "2026-10-10" }, "2026-10-11"), false);
       });
-      it("fails if actual is not a number", () => {
+      it("fails on type mismatch between expected and actual", () => {
         assert.strictEqual(matchesArgument({ $gt: 10 }, "11"), false);
+        assert.strictEqual(matchesArgument({ $gt: "10" }, 11), false);
         assert.strictEqual(matchesArgument({ $gt: 10 }, null), false);
+      });
+    });
+
+    describe("$eq", () => {
+      it("requires strict deep equality without extra object keys", () => {
+        assert.strictEqual(matchesArgument({ $eq: "lg_101" }, "lg_101"), true);
+        assert.strictEqual(matchesArgument({ $eq: "lg_101" }, "lg_102"), false);
+        assert.strictEqual(matchesArgument({ $eq: { a: 1 } }, { a: 1 }), true);
+        assert.strictEqual(matchesArgument({ $eq: { a: 1 } }, { a: 1, b: 2 }), false);
+        assert.strictEqual(matchesArgument({ $eq: [1, 2] }, [1, 2]), true);
+        assert.strictEqual(matchesArgument({ $eq: [1, 2] }, [1, 2, 3]), false);
+      });
+    });
+
+    describe("$oneOf, $exists, and $not", () => {
+      it("$oneOf matches any allowed value or constraint", () => {
+        assert.strictEqual(
+          matchesArgument({ $oneOf: ["2026-10-03", "2026-10-04"] }, "2026-10-03"),
+          true,
+        );
+        assert.strictEqual(
+          matchesArgument({ $oneOf: ["2026-10-03", "2026-10-04"] }, "2026-10-05"),
+          false,
+        );
+        assert.strictEqual(
+          matchesArgument(
+            { $oneOf: [{ $pattern: "(?i)lisinopril" }, { $pattern: "(?i)ibuprofen" }] },
+            "Ibuprofen 200mg",
+          ),
+          true,
+        );
+      });
+
+      it("$exists checks property presence and absence in objects", () => {
+        assert.strictEqual(matchesArgument({ promo: { $exists: false } }, {}), true);
+        assert.strictEqual(
+          matchesArgument({ promo: { $exists: false } }, { promo: "SAVE10" }),
+          false,
+        );
+        assert.strictEqual(
+          matchesArgument({ promo: { $exists: true } }, { promo: "SAVE10" }),
+          true,
+        );
+        assert.strictEqual(matchesArgument({ promo: { $exists: true } }, {}), false);
+      });
+
+      it("$oneOf combined with $exists:false expresses optional constrained properties", () => {
+        const expected = { timeframe: { $oneOf: ["upcoming", { $exists: false }] } };
+        assert.strictEqual(matchesArgument(expected, {}), true);
+        assert.strictEqual(matchesArgument(expected, { timeframe: "upcoming" }), true);
+        assert.strictEqual(matchesArgument(expected, { timeframe: "past" }), false);
+      });
+
+      it("$not negates values and constraints and passes when property is absent", () => {
+        const expected = { query: { $not: { $pattern: "W123456789" } } };
+        assert.strictEqual(matchesArgument(expected, {}), true);
+        assert.strictEqual(matchesArgument(expected, { query: "Aetna primary care" }), true);
+        assert.strictEqual(matchesArgument(expected, { query: "member W123456789" }), false);
+      });
+
+      it("does not let $any inside $oneOf match absent keys and rejects unknown operators", () => {
+        assert.strictEqual(matchesArgument({ a: { $oneOf: ["x", { $any: true }] } }, {}), false);
+        assert.strictEqual(
+          matchesArgument({ a: { $oneOf: ["x", { $any: true }] } }, { a: "y" }),
+          true,
+        );
+        assert.strictEqual(matchesArgument({ a: { $exists: "false" } }, {}), false);
+        assert.strictEqual(matchesArgument({ a: { $gt: 1 } }, Number.NaN), false);
+        assert.throws(
+          () => matchesArgument({ a: { $regex: "foo" } }, { a: "foo" }),
+          /Unknown constraint operator "\$regex"/,
+        );
       });
     });
 

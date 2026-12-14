@@ -5,14 +5,19 @@
 
 import { Config, WebmcpConfig } from "../types/config.js";
 import { CaseRunMetrics, Eval, TestResult, TestResults } from "../types/evals.js";
-import { ToolCall } from "../types/tools.js";
-import { countExpectedCalls, evaluateExecutionTrajectory } from "../utils.js";
+import { Tool, ToolCall } from "../types/tools.js";
+import { evaluateExecutionTrajectory } from "../utils.js";
 import { Backend, RunEvent } from "../backends/index.js";
-
-import { Tool } from "../types/tools.js";
 import { buildCaseRunMetrics, type CaseLlmMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
 import { MockResolver } from "./mockResolver.js";
 import { LocalToolRegistry } from "./toolRegistry.js";
+
+interface LocalCaseOutcome {
+  rows: TestResult[];
+  passCount: number;
+  failCount: number;
+  errorCount: number;
+}
 
 export async function executeLocalEvals(
   tests: Array<Eval>,
@@ -22,126 +27,193 @@ export async function executeLocalEvals(
   onEvent?: (event: RunEvent) => void,
 ): Promise<TestResults> {
   const runs = config.runs || 1;
+  const rawConcurrency = "concurrency" in config && config.concurrency ? config.concurrency : 1;
+  const concurrency = Math.max(1, Math.floor(rawConcurrency));
 
-  let testCount = 0;
-  let passCount = 0;
-  let failCount = 0;
-  let errorCount = 0;
-  const testResults: Array<TestResult> = [];
+  const jobs: Array<{ runIndex: number; test: Eval }> = [];
+  for (let r = 0; r < runs; r++) {
+    for (const test of tests) {
+      jobs.push({ runIndex: r + 1, test });
+    }
+  }
 
   if (onEvent) {
     onEvent({
       type: "start",
-      total: tests.length * runs,
+      total: jobs.length,
       message: `Running evals using ${backend.describe()} (${runs} runs)`,
     });
   }
 
-  for (let r = 0; r < runs; r++) {
-    for (const test of tests) {
-      testCount++;
-      const caseStartedAt = performance.now();
-      let llm: CaseLlmMetrics | undefined;
-      let toolCalls: number | undefined;
-      let metrics: CaseRunMetrics | undefined;
-      // Built once: every row of this case shares one object, so the rollup counts the
-      // case once, also when an error row follows its step rows. `local` does not
-      // execute tools on a real page, so there are no tool outcomes or durations.
-      const caseMetrics = () =>
-        (metrics ??= buildCaseRunMetrics({
-          durationMs: Math.round(performance.now() - caseStartedAt),
-          llm,
-          toolCalls,
-        }));
-      try {
-        const resolver = new MockResolver(test.expectedCall);
-        const registry = new LocalToolRegistry(tools, resolver);
-        const response = await backend.executeLocalEvals(test, registry);
-        llm = response;
+  const runSingleJob = async (
+    job: { runIndex: number; test: Eval },
+    progressNumber: () => number,
+  ): Promise<LocalCaseOutcome> => {
+    const { runIndex, test } = job;
+    const caseStartedAt = performance.now();
+    let llm: CaseLlmMetrics | undefined;
+    let toolCalls: number | undefined;
+    let metrics: CaseRunMetrics | undefined;
+    // Built once: every row of this case shares one object, so the rollup counts the
+    // case once, also when an error row follows its step rows. `local` does not
+    // execute tools on a real page, so there are no tool outcomes or durations.
+    const caseMetrics = () =>
+      (metrics ??= buildCaseRunMetrics({
+        durationMs: Math.round(performance.now() - caseStartedAt),
+        llm,
+        toolCalls,
+      }));
 
-        if (response.error) {
-          throw response.error;
-        }
+    const rows: TestResult[] = [];
+    let passCount = 0;
+    let failCount = 0;
+    let errorCount = 0;
 
-        const executedCalls: ToolCall[] = response.toolCalls;
-        toolCalls = executedCalls.length;
+    try {
+      const resolver = new MockResolver(test.expectedCall, test.mocks);
+      const registry = new LocalToolRegistry(tools, resolver);
+      const response = await backend.executeLocalEvals(test, registry);
+      llm = response;
 
-        const trajectories = test.expectedCall
-          ? evaluateExecutionTrajectory(test.expectedCall, executedCalls)
-          : evaluateExecutionTrajectory([], executedCalls);
+      if (response.error) {
+        throw response.error;
+      }
 
-        if (trajectories.length === 0) {
-          const result: TestResult = {
-            test,
-            response: null,
-            outcome: "pass",
-            trajectory: response.steps,
-            metrics: caseMetrics(),
-            runIndex: r + 1,
-            stepIndex: 1,
-          };
-          testResults.push(result);
-          passCount++;
-          if (onEvent) {
-            onEvent({ type: "progress", testCaseNumber: testCount, result });
-          }
-        } else {
-          let stepIndex = 1;
-          for (const traj of trajectories) {
-            const stepResult: TestResult = {
-              test: {
-                name: test.name,
-                messages: test.messages,
-                expectedCall: traj.expected ? [traj.expected] : null,
+      const executedCalls: ToolCall[] = response.toolCalls;
+      toolCalls = executedCalls.length;
+      const recordedTrajectory =
+        response.steps ??
+        (executedCalls.length > 0 || response.text
+          ? [
+              {
+                ...(response.text ? { text: response.text } : {}),
+                toolCalls: executedCalls.map((c) => ({ toolName: c.functionName, input: c.args })),
               },
-              response: traj.actual,
-              outcome: traj.outcome,
-              trajectory: response.steps,
-              metrics: caseMetrics(),
-              runIndex: r + 1,
-              stepIndex: stepIndex++,
-            };
-            testResults.push(stepResult);
-            if (traj.outcome === "pass") {
-              passCount++;
-            } else {
-              failCount++;
-            }
+            ]
+          : undefined);
 
-            if (onEvent) {
-              onEvent({ type: "progress", testCaseNumber: testCount, result: stepResult });
-            }
-          }
-        }
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        if (config.debug) {
-          console.error(`\n[eval error] ${test.name ?? "(unnamed)"}:`, e);
-        } else {
-          console.error(`\n[eval error] ${test.name ?? "(unnamed)"}: ${message}`);
-        }
+      const trajectories = evaluateExecutionTrajectory(test.expectedCall, executedCalls, {
+        forbiddenTools: test.forbiddenTools,
+        matchMode: test.matchMode,
+        maxCalls: test.maxCalls,
+      });
 
-        errorCount++;
+      const caseNum = progressNumber();
+      if (trajectories.length === 0) {
         const result: TestResult = {
           test,
-          response: null as any,
-          outcome: "error",
+          response: null,
+          outcome: "pass",
+          trajectory: recordedTrajectory,
           metrics: caseMetrics(),
-          runIndex: r + 1,
+          runIndex,
           stepIndex: 1,
         };
-        testResults.push(result);
+        rows.push(result);
+        passCount++;
         if (onEvent) {
-          onEvent({ type: "progress", testCaseNumber: testCount, result });
+          onEvent({ type: "progress", testCaseNumber: caseNum, result });
+        }
+      } else {
+        let stepIndex = 1;
+        for (const traj of trajectories) {
+          const stepResult: TestResult = {
+            test: {
+              name: test.name,
+              messages: test.messages,
+              expectedCall: traj.expected ? [traj.expected] : null,
+              ...(test.context ? { context: test.context } : {}),
+              ...(test.forbiddenTools ? { forbiddenTools: test.forbiddenTools } : {}),
+              ...(test.matchMode ? { matchMode: test.matchMode } : {}),
+              ...(test.maxCalls !== undefined ? { maxCalls: test.maxCalls } : {}),
+            },
+            response: traj.actual,
+            outcome: traj.outcome,
+            ...(traj.failureReason ? { failureReason: traj.failureReason } : {}),
+            trajectory: recordedTrajectory,
+            metrics: caseMetrics(),
+            runIndex,
+            stepIndex: stepIndex++,
+          };
+          rows.push(stepResult);
+          if (traj.outcome === "pass") {
+            passCount++;
+          } else {
+            failCount++;
+          }
+
+          if (onEvent) {
+            onEvent({ type: "progress", testCaseNumber: caseNum, result: stepResult });
+          }
+        }
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (config.debug) {
+        console.error(`\n[eval error] ${test.name ?? "(unnamed)"}:`, e);
+      } else {
+        console.error(`\n[eval error] ${test.name ?? "(unnamed)"}: ${message}`);
+      }
+
+      errorCount++;
+      const result: TestResult = {
+        test,
+        response: null as any,
+        outcome: "error",
+        error: message,
+        metrics: caseMetrics(),
+        runIndex,
+        stepIndex: rows.length + 1,
+      };
+      rows.push(result);
+      if (onEvent) {
+        try {
+          onEvent({ type: "progress", testCaseNumber: progressNumber(), result });
+        } catch {
+          // Avoid double-throwing if onEvent itself caused the catch.
         }
       }
     }
+
+    return { rows, passCount, failCount, errorCount };
+  };
+
+  const outcomes = Array.from<LocalCaseOutcome>({ length: jobs.length });
+  let completedJobs = 0;
+
+  if (concurrency === 1) {
+    for (let i = 0; i < jobs.length; i++) {
+      let claimed: number | undefined;
+      outcomes[i] = await runSingleJob(jobs[i], () => (claimed ??= ++completedJobs));
+    }
+  } else {
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, jobs.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (nextIndex < jobs.length) {
+        const idx = nextIndex++;
+        let claimed: number | undefined;
+        outcomes[idx] = await runSingleJob(jobs[idx], () => (claimed ??= ++completedJobs));
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  const testResults: Array<TestResult> = [];
+  let passCount = 0;
+  let failCount = 0;
+  let errorCount = 0;
+  for (const outcome of outcomes) {
+    testResults.push(...outcome.rows);
+    passCount += outcome.passCount;
+    failCount += outcome.failCount;
+    errorCount += outcome.errorCount;
   }
 
   const caseMetricsSummary = summarizeCaseMetrics(testResults);
   return {
     results: testResults,
-    testCount,
+    testCount: jobs.length,
     passCount,
     failCount,
     errorCount,
