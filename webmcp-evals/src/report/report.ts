@@ -210,11 +210,13 @@ export function renderCaseMetricsSummary(
 function renderConfiguration(config: Config): string {
   return `
 <ul class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm text-slate-600">
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Tool definitions</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${config.toolSchemaFile}</code></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Evals</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${config.evalsFile}</code></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Backend</strong> <span class="mt-1 text-slate-800">${config.backend}</span></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Model</strong> <span class="mt-1 text-slate-800">${config.model}</span></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Chrome channel</strong> <span class="mt-1 text-slate-800">${config.chromeChannel || "chrome-canary"}</span></li>
+    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Tool definitions</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.toolSchemaFile)}</code></li>
+    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Evals</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.evalsFile)}</code></li>
+    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Backend</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.backend)}</span></li>
+    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Model</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.model)}</span></li>
+    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Chrome channel</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.chromeChannel || "chrome-canary")}</span></li>
+    ${config.today ? `<li class="flex flex-col"><strong class="text-slate-900 font-medium">Today</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.today)}</span></li>` : ""}
+    ${config.concurrency && config.concurrency > 1 ? `<li class="flex flex-col"><strong class="text-slate-900 font-medium">Concurrency</strong> <span class="mt-1 text-slate-800">${escapeHtml(String(config.concurrency))}</span></li>` : ""}
 </ul>`;
 }
 
@@ -597,8 +599,17 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
   const functionNameOutcome =
     expected?.functionName === result.response?.functionName ? "pass" : "fail";
 
+  const safeMatches = (pattern: unknown, actual: unknown): boolean => {
+    try {
+      return matchesArgument(pattern, actual);
+    } catch {
+      return false;
+    }
+  };
+
   const argsOutcome =
-    expected?.arguments == null || matchesArgument(expected?.arguments, result.response?.args)
+    result.outcome !== "error" &&
+    (expected?.arguments == null || safeMatches(expected?.arguments, result.response?.args))
       ? "pass"
       : "fail";
 
@@ -607,7 +618,8 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
   const hasResultRow = hasExpectedResult || hasActualResult;
 
   const resultOutcome =
-    expected?.result === undefined || matchesArgument(expected?.result, result.response?.result)
+    result.outcome !== "error" &&
+    (expected?.result === undefined || safeMatches(expected?.result, result.response?.result))
       ? "pass"
       : "fail";
 
@@ -629,12 +641,17 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
         </span>
       </div>
       ${
-        isUnexpectedCall
+        result.failureReason
           ? `<div class="border-b border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+              <strong class="font-semibold">Trajectory violation</strong>
+              <span class="ml-1">${escapeHtml(result.failureReason)}</span>
+            </div>`
+          : isUnexpectedCall
+            ? `<div class="border-b border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
               <strong class="font-semibold">Unexpected tool call</strong>
               <span class="ml-1">No tool call was expected, but <code class="font-mono font-semibold">${escapeHtml(result.response?.functionName)}</code> was executed.</span>
             </div>`
-          : ""
+            : ""
       }
       <div class="overflow-x-auto">
         <table class="w-full text-left text-xs text-slate-600">

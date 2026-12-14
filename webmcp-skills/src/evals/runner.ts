@@ -8,7 +8,8 @@ import { gradeAssertions, parseReadAssertion } from "./grader.js";
 import type { EvalCase, SingleRunResult, Skill } from "./types.js";
 
 export interface RunOptions {
-  mode?: "with-only" | "comparison";
+  /** Evaluation runs always execute both with_skill and without_skill for baseline delta comparison. */
+  mode?: "comparison";
   filter?: string;
   model?: string;
   concurrency?: number;
@@ -73,7 +74,12 @@ export async function runSkillEvals(
   skill: Skill,
   options: RunOptions = {},
 ): Promise<SingleRunResult[]> {
-  const mode = options.mode || "comparison";
+  const mode = options.mode ?? "comparison";
+  if (mode !== "comparison") {
+    throw new Error(
+      `Unsupported mode '${String(mode)}'. Single-sided runs are prohibited; evaluations always run both with_skill and without_skill.`,
+    );
+  }
   const runsPerConfig =
     typeof options.runs === "number" && Number.isInteger(options.runs) && options.runs > 0
       ? options.runs

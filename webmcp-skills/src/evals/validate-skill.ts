@@ -6,6 +6,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
+import { parseReadAssertion, tryDeterministicCheck } from "./grader.js";
+import { loadSkillEvals } from "./loader.js";
+
+export const MAX_SKILL_BYTES = 24_000;
+export const RECOMMENDED_MAX_SKILL_LINES = 500;
 
 export interface ValidationResult {
   valid: boolean;
@@ -135,12 +140,66 @@ export function validateSkill(skillDir: string): ValidationResult {
     }
   }
 
-  // Check body budget
-  const lineCount = bodyText.split("\n").length;
-  if (lineCount > 500) {
-    warnings.push(
-      `SKILL.md body is ${lineCount} lines (recommended: < 500 lines). Consider moving detailed technical documentation into references/*.md.`,
+  // Check hard byte budget (agent runtimes truncate rule/skill files > 24,000 bytes)
+  const byteLength = Buffer.byteLength(content, "utf8");
+  if (byteLength > MAX_SKILL_BYTES) {
+    errors.push(
+      `SKILL.md is ${byteLength} bytes (hard cap: ${MAX_SKILL_BYTES} bytes). Move detailed reference content into references/*.md.`,
     );
+  }
+
+  // Check body line budget
+  const lineCount = bodyText.split("\n").length;
+  if (lineCount > RECOMMENDED_MAX_SKILL_LINES) {
+    warnings.push(
+      `SKILL.md body is ${lineCount} lines (recommended: < ${RECOMMENDED_MAX_SKILL_LINES} lines). Consider moving detailed technical documentation into references/*.md.`,
+    );
+  }
+
+  // Enforce 1-level-deep references/ directory (no nested subdirectories)
+  const refsDir = path.join(resolvedDir, "references");
+  if (fs.existsSync(refsDir) && fs.statSync(refsDir).isDirectory()) {
+    for (const entry of fs.readdirSync(refsDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        errors.push(
+          `references/${entry.name}/ is nested deeper than one level; keep reference files directly in references/*.md.`,
+        );
+      }
+    }
+  }
+
+  // Enforce 1-level-deep relative reference links in SKILL.md (strip fenced code blocks)
+  const bodyWithoutCode = bodyText.replace(/```[\s\S]*?```/g, "");
+  for (const linkMatch of bodyWithoutCode.matchAll(/\]\(((?:\.\/)?references\/[^)\s#]+)/g)) {
+    const relTarget = linkMatch[1].replace(/^\.\//, "");
+    const segments = relTarget.split("/").filter(Boolean);
+    if (segments.length > 2) {
+      errors.push(
+        `Reference link '${linkMatch[1]}' exceeds one-level depth from SKILL.md (expected references/<file>.md).`,
+      );
+    }
+  }
+
+  // Warn if eval suites contain zero deterministic or file-read assertions recognized by grader.ts
+  const evalsDir = path.join(resolvedDir, "evals");
+  if (fs.existsSync(evalsDir) && fs.statSync(evalsDir).isDirectory()) {
+    try {
+      const loaded = loadSkillEvals(resolvedDir);
+      if (loaded.evals.length > 0) {
+        const hasDeterministicOrRead = loaded.evals.some((ev) =>
+          ev.assertions.some(
+            (a) => parseReadAssertion(a) !== null || tryDeterministicCheck(a, "") !== null,
+          ),
+        );
+        if (!hasDeterministicOrRead) {
+          warnings.push(
+            `Skill evals contain only semantic assertions; add deterministic ("The output includes ...", "The output does NOT include ...") or file-read ("The agent read references/<file>.md") assertions for objective grading.`,
+          );
+        }
+      }
+    } catch (err) {
+      errors.push(`Eval suite validation error: ${(err as Error).message}`);
+    }
   }
 
   return {
@@ -148,4 +207,28 @@ export function validateSkill(skillDir: string): ValidationResult {
     errors,
     warnings,
   };
+}
+
+/**
+ * Validates every skill directory (containing SKILL.md) under skillsDir.
+ */
+export function validateAllSkills(
+  skillsDir: string,
+): Array<{ name: string; dir: string; result: ValidationResult }> {
+  const resolved = path.resolve(skillsDir);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    return [];
+  }
+
+  const results: Array<{ name: string; dir: string; result: ValidationResult }> = [];
+  for (const entry of fs
+    .readdirSync(resolved, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(resolved, entry.name);
+    if (fs.existsSync(path.join(dir, "SKILL.md"))) {
+      results.push({ name: entry.name, dir, result: validateSkill(dir) });
+    }
+  }
+  return results;
 }

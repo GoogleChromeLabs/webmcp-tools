@@ -7,14 +7,22 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { calculateStats, computeDelta, buildBenchmarkReport } from "../aggregate-benchmark.js";
+import { parseCliArgs } from "../cli.js";
 import { gradeAssertions, tryDeterministicCheck } from "../grader.js";
-import { discoverSkills, loadSkillEvals, validateEvalItem } from "../loader.js";
+import {
+  bundleSkillEvals,
+  checkSkillBundle,
+  discoverSkills,
+  loadSkillEvals,
+  validateEvalItem,
+  validateTriggerQueries,
+} from "../loader.js";
 import { packageSkill } from "../package-skill.js";
 import { saveBenchmarkWorkspace } from "../reporter.js";
 import { runSkillEvals } from "../runner.js";
 import { runTriggerEval } from "../trigger-eval.js";
 import type { ConfigStats, EvalCase, SingleRunResult } from "../types.js";
-import { validateSkill } from "../validate-skill.js";
+import { MAX_SKILL_BYTES, validateSkill } from "../validate-skill.js";
 import {
   isAllowedOrigin,
   isValidEvalId,
@@ -259,10 +267,176 @@ describe("Skill Authoring - Validation & Packaging", () => {
     expect(res.errors).toHaveLength(0);
   });
 
-  it("validates skill-creator meta-skill directory", () => {
-    const res = validateSkill(path.resolve(".agents/skills/skill-creator"));
-    expect(res.valid).toBe(true);
-    expect(res.errors).toHaveLength(0);
+  it("validates any internal skills under .agents/skills when present", () => {
+    const internalDir = path.resolve(".agents/skills");
+    if (!fs.existsSync(internalDir)) return;
+    for (const entry of fs.readdirSync(internalDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(internalDir, entry.name);
+      if (!fs.existsSync(path.join(dir, "SKILL.md"))) continue;
+      const res = validateSkill(dir);
+      expect(res.valid).toBe(true);
+      expect(res.errors).toHaveLength(0);
+    }
+  });
+
+  it("enforces the 24,000-byte SKILL.md cap and 1-level-deep references", () => {
+    const tmpRoot = path.resolve("node_modules/.cache/test-validate-rules");
+    const skillDir = path.join(tmpRoot, "oversized-skill");
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.mkdirSync(path.join(skillDir, "references", "nested"), { recursive: true });
+    fs.writeFileSync(path.join(skillDir, "references", "nested", "deep.md"), "# Deep\n", "utf8");
+
+    const hugeBody = "x".repeat(MAX_SKILL_BYTES + 100);
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      `---\nname: oversized-skill\ndescription: Validates constraints.\n---\nSee [deep](./references/nested/deep.md)\n${hugeBody}\n`,
+      "utf8",
+    );
+
+    try {
+      const res = validateSkill(skillDir);
+      expect(res.valid).toBe(false);
+      expect(res.errors.some((e) => e.includes(`${MAX_SKILL_BYTES} bytes`))).toBe(true);
+      expect(res.errors.some((e) => e.includes("references/nested/"))).toBe(true);
+      expect(res.errors.some((e) => e.includes("exceeds one-level depth"))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects single-sided --mode with-only in CLI and runner", async () => {
+    expect(() => parseCliArgs(["--mode", "with-only"])).toThrow(/Single-sided runs are prohibited/);
+    expect(parseCliArgs(["--mode", "comparison"]).mode).toBe("comparison");
+
+    const mockSkill = {
+      name: "test-mock-skill",
+      dir: "/fake/dir",
+      skillPath: "/fake/dir/SKILL.md",
+      systemInstruction: "Test instruction",
+      evals: [],
+      suites: [],
+    };
+    await expect(
+      runSkillEvals(mockSkill, { mode: "with-only" as unknown as "comparison", mock: true }),
+    ).rejects.toThrow(/Single-sided runs are prohibited/);
+  });
+
+  it("rejects read assertions targeting non-existent files and invalid trigger queries", () => {
+    const brokenReadCase: EvalCase = {
+      id: "broken-read",
+      prompt: "Prompt",
+      expected_output: "Expected",
+      assertions: ["The agent read references/does-not-exist.md"],
+    };
+    expect(() =>
+      validateEvalItem(brokenReadCase, "test.json", path.resolve("skills/build-webmcp-tools")),
+    ).toThrow(/non-existent file/);
+
+    expect(() => validateTriggerQueries([], "trigger-queries.json")).toThrow();
+    expect(() =>
+      validateTriggerQueries([{ query: "Only positive", should_trigger: true }], "tq.json"),
+    ).toThrow(/both should_trigger: true and should_trigger: false/);
+  });
+
+  it("checks bundle sync non-destructively (in-sync, stale, invalid JSON, missing) and parses --check-bundle", () => {
+    expect(parseCliArgs(["--check-bundle"]).checkBundle).toBe(true);
+
+    const tmpRoot = path.resolve("node_modules/.cache/test-check-bundle");
+    const skillDir = path.join(tmpRoot, "sample-skill");
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.mkdirSync(path.join(skillDir, "evals", "suites"), { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: sample-skill\ndescription: Sample skill.\n---\n# Sample\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(skillDir, "evals", "suites", "basic.json"),
+      JSON.stringify(
+        {
+          skill_name: "sample-skill",
+          suite: "basic",
+          evals: [
+            {
+              id: "case-1",
+              prompt: "Help me.",
+              expected_output: "Guidance.",
+              assertions: ["The agent explains clearly."],
+            },
+          ],
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+
+    try {
+      const evalsJsonPath = path.join(skillDir, "evals", "evals.json");
+
+      // Missing evals.json -> not in sync, and checkSkillBundle must not create the file
+      const missing = checkSkillBundle(skillDir);
+      expect(missing.inSync).toBe(false);
+      expect(missing.reason).toBe("missing");
+      expect(fs.existsSync(evalsJsonPath)).toBe(false);
+
+      // Bundle -> now in sync
+      bundleSkillEvals(skillDir);
+      expect(checkSkillBundle(skillDir).inSync).toBe(true);
+
+      // Validator warns when evals contain zero deterministic/read assertions
+      const valRes = validateSkill(skillDir);
+      expect(valRes.valid).toBe(true);
+      expect(valRes.warnings.some((w) => w.includes("only semantic assertions"))).toBe(true);
+
+      // Stale evals.json -> not in sync, and file must remain untouched
+      const staleText = '{"skill_name":"sample-skill","evals":[]}\n';
+      fs.writeFileSync(evalsJsonPath, staleText, "utf8");
+      const stale = checkSkillBundle(skillDir);
+      expect(stale.inSync).toBe(false);
+      expect(stale.reason).toBe("stale");
+      expect(fs.readFileSync(evalsJsonPath, "utf8")).toBe(staleText);
+
+      // Invalid JSON -> reported as invalid_json and untouched
+      fs.writeFileSync(evalsJsonPath, "{broken", "utf8");
+      const invalid = checkSkillBundle(skillDir);
+      expect(invalid.inSync).toBe(false);
+      expect(invalid.reason).toBe("invalid_json");
+      expect(fs.readFileSync(evalsJsonPath, "utf8")).toBe("{broken");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("flags non-discriminating and non-positive delta cases in benchmark diagnostics", () => {
+    const runs: SingleRunResult[] = [
+      {
+        eval_id: "always-passes",
+        config: "with_skill",
+        run_number: 1,
+        output: "ok",
+        timing: { duration_ms: 100, total_tokens: 50 },
+        grading: {
+          assertion_results: [],
+          summary: { passed: 1, failed: 0, total: 1, pass_rate: 1.0 },
+        },
+      },
+      {
+        eval_id: "always-passes",
+        config: "without_skill",
+        run_number: 1,
+        output: "ok",
+        timing: { duration_ms: 100, total_tokens: 50 },
+        grading: {
+          assertion_results: [],
+          summary: { passed: 1, failed: 0, total: 1, pass_rate: 1.0 },
+        },
+      },
+    ];
+    const report = buildBenchmarkReport("test-skill", 1, runs);
+    expect(report.diagnostics).toBeDefined();
+    expect(report.diagnostics?.[0]).toContain("Non-discriminating eval 'always-passes'");
   });
 
   it("packages skill into .skill zip archive excluding evals", () => {

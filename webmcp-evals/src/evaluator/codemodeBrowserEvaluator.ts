@@ -15,6 +15,7 @@ import chalk from "chalk";
 import type { LanguageModel } from "ai";
 import type { RunEvent } from "../backends/index.js";
 import {
+  buildCodeModeSystemPrompt,
   type CodeModeCreateOptions,
   type CodeModeModule,
   type CodeModeSession,
@@ -170,11 +171,21 @@ async function runSingleCodeModeBrowserTest(
       toolTimeoutMs: timeoutMs,
     });
 
+    const systemPrompt =
+      config.systemPrompt || config.today || test.context
+        ? buildCodeModeSystemPrompt({
+            systemPrompt: config.systemPrompt,
+            today: config.today,
+            context: test.context,
+          })
+        : undefined;
+
     const turnResult = await runCodeModeTurn(
       {
         messages: mapMessages(test.messages),
         session,
         model,
+        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
         maxSteps: config.maxSteps ?? DEFAULT_CODEMODE_MAX_STEPS,
         registry,
         page,

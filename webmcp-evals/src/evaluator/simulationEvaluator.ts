@@ -62,6 +62,7 @@ import {
   summarizeCaseMetrics,
 } from "./caseMetrics.js";
 import {
+  buildCodeModeSystemPrompt,
   type CodeModeCreateOptions,
   type CodeModeModule,
   type CodeModeSession,
@@ -75,6 +76,7 @@ import {
   PageToolCallRecorder,
   runRecordedExtensionTurn,
 } from "../extension/index.js";
+import { buildSystemPrompt } from "./prompts.js";
 import { getModel } from "./models.js";
 import { logger } from "../utils/logger.js";
 
@@ -598,6 +600,17 @@ async function runSimulationCase(
       conversationInput = { userScenario: simulation.userScenario, userModel: models.user };
     }
 
+    const hasPromptOverride = Boolean(
+      simulation.systemPrompt || simulation.context || config.systemPrompt || config.today,
+    );
+    const agentSystemPrompt = hasPromptOverride
+      ? (config.codemode ? buildCodeModeSystemPrompt : buildSystemPrompt)({
+          systemPrompt: simulation.systemPrompt ?? config.systemPrompt,
+          today: config.today,
+          context: simulation.context,
+        })
+      : undefined;
+
     let extensionTurns: ReturnType<typeof createExtensionTurnRunner> | undefined;
     let codeModeTurnRunner: ((turn: AgentTurnInput) => Promise<AgentTurnResult>) | undefined;
     if (runtime.kind === "extension") {
@@ -623,6 +636,7 @@ async function runSimulationCase(
         const turn = await runCodeModeTurn(
           {
             ...turnRequest,
+            ...(agentSystemPrompt !== undefined ? { systemPrompt: agentSystemPrompt } : {}),
             session: codeModeSession,
             model: agentModel,
             page,
@@ -655,6 +669,7 @@ async function runSimulationCase(
       maxSteps: config.maxSteps || DEFAULT_MAX_STEPS,
       registry,
       agentModel: models.agent,
+      ...(agentSystemPrompt !== undefined ? { systemPrompt: agentSystemPrompt } : {}),
     });
     // An expired budget returns before the extension has stopped. Wait for it before
     // reading the page, and keep what it did meanwhile in the transcript.

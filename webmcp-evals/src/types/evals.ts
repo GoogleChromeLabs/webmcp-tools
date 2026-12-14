@@ -32,10 +32,45 @@ export type ExpectedCallNode =
   | { unordered: ExpectedCallNode[] }
   | { ordered: ExpectedCallNode[] };
 
+export type EvalContext = {
+  /** Override the date surfaced in the default system prompt (e.g. `"2026-09-30"`). */
+  today?: string;
+  /** Page the user is currently viewing, surfaced in the system prompt. */
+  page?: {
+    url?: string;
+    title?: string;
+  };
+};
+
+export type EvalMatchMode = "exact" | "prefix";
+
 export type Eval = {
   name?: string;
   messages: Message[];
   expectedCall: ExpectedCallNode[] | null;
+  /** Optional per-case context surfaced in the system prompt. */
+  context?: EvalContext;
+  /** Optional per-case system prompt override (takes precedence over CLI `--system-prompt`). */
+  systemPrompt?: string;
+  /** Tool names that must never be invoked during this case. */
+  forbiddenTools?: string[];
+  /**
+   * Controls how trailing calls after `expectedCall` are scored:
+   * - `"exact"` (default): extra non-optional calls fail (unless permitted by `maxCalls`).
+   * - `"prefix"`: only the leading `expectedCall` steps are checked; extra trailing calls
+   *   are ignored unless they violate `forbiddenTools` or `maxCalls`.
+   */
+  matchMode?: EvalMatchMode;
+  /**
+   * Maximum total tool calls permitted for this case. When greater than the
+   * required call count, extra non-forbidden calls up to `maxCalls` are allowed.
+   */
+  maxCalls?: number;
+  /**
+   * Optional per-tool fallback mock outputs for `local` runs when a tool call
+   * has no unconsumed `mockOutput` in `expectedCall`.
+   */
+  mocks?: Record<string, unknown>;
 };
 
 export type FunctionCall = {
@@ -179,6 +214,8 @@ export type TestResult = {
   test: Eval;
   response: ToolCall | null;
   outcome: "pass" | "fail" | "error";
+  /** Specific trajectory failure explanation (e.g. forbidden tool or maxCalls exceeded). */
+  failureReason?: string;
   /** Why the case could not be evaluated, when `outcome` is `error`. */
   error?: string;
   /** Earlier `functioncall` steps replayed on the live page (`--extension` only). */

@@ -18,6 +18,12 @@ export type Config = {
   // let longer trajectories complete; smaller values cap runaway loops.
   // Ignored by `executeInBrowserEvals`.
   maxSteps?: number;
+  /** Custom system prompt text (replaces default SYSTEM_PROMPT when set). */
+  systemPrompt?: string;
+  /** Override the date injected into the default system prompt (e.g. `"2026-09-30"`). */
+  today?: string;
+  /** Number of test cases to execute concurrently in `local` mode (default: 1). */
+  concurrency?: number;
   outputDir?: string;
   reporter?: string[];
   chromeChannel?: ChromeReleaseChannel;
@@ -75,6 +81,10 @@ export type WebmcpConfig = ExtensionConfigOptions & {
   maxSteps?: number;
   /** Run the built-in agent in code mode via `@swissspidy/webmcp-codemode` (cannot be combined with `--extension`). */
   codemode?: boolean;
+  /** Custom system prompt text (replaces default SYSTEM_PROMPT when set). */
+  systemPrompt?: string;
+  /** Override the date injected into the default system prompt (e.g. `"2026-09-30"`). */
+  today?: string;
   /** Timeout for each page navigation, extension panel readiness wait, and setup tool call. */
   timeoutMs?: number;
   /** Maximum time to wait for the extension to finish one turn (`--extension` only). */
@@ -108,6 +118,10 @@ export type SimulationConfig = ExtensionConfigOptions & {
   maxSteps?: number;
   /** Run the built-in agent in code mode via `@swissspidy/webmcp-codemode` (cannot be combined with `--extension`). */
   codemode?: boolean;
+  /** Custom system prompt text for the built-in agent (replaces default SYSTEM_PROMPT). */
+  systemPrompt?: string;
+  /** Override the date injected into the default agent system prompt (e.g. `"2026-09-30"`). */
+  today?: string;
   /**
    * Wall-clock budget applied to cases that do not state their own. A case's
    * `maxDurationMs` always wins. There is no CLI equivalent for `maxTurns`,

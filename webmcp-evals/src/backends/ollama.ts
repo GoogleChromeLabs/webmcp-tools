@@ -8,6 +8,7 @@ import { Eval, Message } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { Backend, BrowserEvalResult, LocalEvalResult } from "./index.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
+import { buildSystemPrompt } from "../evaluator/prompts.js";
 import { normalizeTokenUsage } from "../utils/tokenUsage.js";
 
 export class OllamaBackend implements Backend {
@@ -16,14 +17,20 @@ export class OllamaBackend implements Backend {
   constructor(
     host: string,
     private model: string,
-    private systemPrompt: string,
+    private systemPrompt?: string,
+    private today?: string,
   ) {
     this.ollama = new Ollama({ host });
   }
 
   async executeLocalEvals(test: Eval, registry: ToolRegistry): Promise<LocalEvalResult> {
     try {
-      return await this.execute(test.messages, registry.getCurrentTools());
+      const prompt = buildSystemPrompt({
+        systemPrompt: test.systemPrompt ?? this.systemPrompt,
+        today: this.today,
+        context: test.context,
+      });
+      return await this.execute(test.messages, registry.getCurrentTools(), prompt);
     } catch (error) {
       // The case's only request failed, so no step finished.
       return { toolCalls: [], llmSteps: 0, error };
@@ -38,7 +45,14 @@ export class OllamaBackend implements Backend {
     return `Ollama Backend using model: ${this.model}`;
   }
 
-  async execute(messages: Message[], toolsList: Array<Tool>): Promise<LocalEvalResult> {
+  async execute(
+    messages: Message[],
+    toolsList: Array<Tool>,
+    systemPrompt: string = buildSystemPrompt({
+      systemPrompt: this.systemPrompt,
+      today: this.today,
+    }),
+  ): Promise<LocalEvalResult> {
     let ollamaTools: Array<OllamaTool> = toolsList.map((t) => {
       return {
         function: {
@@ -85,7 +99,7 @@ export class OllamaBackend implements Backend {
     });
 
     let systemMessage: OllamaMessage = {
-      content: this.systemPrompt,
+      content: systemPrompt,
       role: "system",
     };
 

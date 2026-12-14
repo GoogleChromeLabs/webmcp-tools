@@ -8,6 +8,8 @@ import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
 import { MockLanguageModelV3 } from "ai/test";
 import {
+  buildCodeModeSystemPrompt,
+  CODEMODE_SYSTEM_PROMPT,
   type CodeModeCallRecord,
   type CodeModeExecuteResult,
   type CodeModeModule,
@@ -906,5 +908,31 @@ describe("wrapToolSourceForPendingForms", () => {
       status: "navigated",
       url: "https://hotel.example/confirmed",
     });
+  });
+});
+
+describe("buildCodeModeSystemPrompt", () => {
+  it("returns CODEMODE_SYSTEM_PROMPT unchanged when no options are set", () => {
+    assert.strictEqual(buildCodeModeSystemPrompt(), CODEMODE_SYSTEM_PROMPT);
+  });
+
+  it("preserves code-mode instructions when overriding today or page context", () => {
+    const prompt = buildCodeModeSystemPrompt({
+      today: "2026-09-30",
+      context: { page: { url: "https://shop.example/", title: "Shop" } },
+    });
+    assert.match(prompt, /webmcp_execute/);
+    assert.match(prompt, /Today's date is: 2026-09-30\./);
+    assert.match(prompt, /https:\/\/shop\.example\//);
+  });
+
+  it("uses custom systemPrompt when provided", () => {
+    const prompt = buildCodeModeSystemPrompt({
+      systemPrompt: "Custom instructions.",
+      today: "2026-09-30",
+    });
+    assert.match(prompt, /^Custom instructions\./);
+    assert.match(prompt, /Today's date is: 2026-09-30\./);
+    assert.doesNotMatch(prompt, /webmcp_execute/);
   });
 });
