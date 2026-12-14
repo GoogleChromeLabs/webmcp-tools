@@ -52,6 +52,7 @@ function wrap(spec: ToolSpec, ctx: ToolContext): WebMCP.ModelContextTool {
     name: spec.name,
     description: spec.description,
     inputSchema: spec.inputSchema,
+    outputSchema: spec.outputSchema,
     async execute(input, { signal }) {
       let entry: unknown;
       try {

@@ -4,7 +4,17 @@
  */
 
 /** Canvas-level tools: inspect, resize, clear, presentation. Exporting stays a user action in the UI. */
-import { bool, int, LAYER, oneOf } from "../schema";
+import {
+  bool,
+  int,
+  LAYER,
+  LAYERS_LIST,
+  okResult,
+  oneOf,
+  PALETTE_LIST,
+  SELECTION_INFO,
+  withError,
+} from "../schema";
 import type { Helpers } from "../helpers";
 import type { ToolContext, ToolSpec } from "../types";
 
@@ -15,6 +25,42 @@ export function canvasTools(ctx: ToolContext, helpers: Helpers): ToolSpec[] {
       name: "get_canvas_info",
       description:
         "Read the studio state: canvas size, palette (index, paint char, hex), primary/secondary colors, layers and the user's selection. Call this first. To draw a picture, block in big shapes with draw_svg, add small details with paint_rows, then check the result with get_region_pixels.",
+      outputSchema: withError({
+        type: "object",
+        properties: {
+          width: { type: "integer", minimum: 1 },
+          height: { type: "integer", minimum: 1 },
+          palette_name: { type: "string" },
+          palette: PALETTE_LIST,
+          primary_color: { type: "string" },
+          secondary_color: { type: "string" },
+          layers: LAYERS_LIST,
+          active_layer: { type: "string" },
+          selection: SELECTION_INFO,
+          can_undo: { type: "integer", minimum: 0 },
+          can_redo: { type: "integer", minimum: 0 },
+          svg_viewbox: { type: "string" },
+          workflow: { type: "string" },
+          encoding: { type: "string" },
+        },
+        required: [
+          "width",
+          "height",
+          "palette_name",
+          "palette",
+          "primary_color",
+          "secondary_color",
+          "layers",
+          "active_layer",
+          "selection",
+          "can_undo",
+          "can_redo",
+          "svg_viewbox",
+          "workflow",
+          "encoding",
+        ],
+        additionalProperties: false,
+      }),
       execute: () => ({
         result: helpers.canvasInfo(),
         summary: `${studio.w}×${studio.h}, ${studio.palette.length} colors, ${studio.layers.length} layers`,
@@ -35,6 +81,13 @@ export function canvasTools(ctx: ToolContext, helpers: Helpers): ToolSpec[] {
           anchor: oneOf(["center", "top-left"], "Where existing art is anchored.", "center"),
         },
       },
+      outputSchema: okResult(
+        {
+          width: { type: "integer", minimum: 8, maximum: 256 },
+          height: { type: "integer", minimum: 8, maximum: 256 },
+        },
+        ["width", "height"],
+      ),
       execute: (input) => {
         const width = input.width ?? input.size ?? 64,
           height = input.height ?? input.size ?? width;
@@ -60,6 +113,13 @@ export function canvasTools(ctx: ToolContext, helpers: Helpers): ToolSpec[] {
           reset_layers: bool('With scope "all": also collapse to a single Background layer.'),
         },
       },
+      outputSchema: okResult({
+        changed: {
+          type: "integer",
+          minimum: 0,
+          description: 'Number of pixels modified (present when scope is "layer" or "selection").',
+        },
+      }),
       execute: (input) => {
         const scope = input.scope ?? "all";
         if (scope === "all") {
@@ -97,6 +157,15 @@ export function canvasTools(ctx: ToolContext, helpers: Helpers): ToolSpec[] {
           crt: bool("Enable CRT scanlines."),
         },
       },
+      outputSchema: okResult(
+        {
+          zoom: { type: "number", minimum: 1 },
+          grid: { type: "boolean" },
+          bloom: { type: "boolean" },
+          crt: { type: "boolean" },
+        },
+        ["zoom", "grid", "bloom", "crt"],
+      ),
       execute: (input) => {
         if (input.fit) view.fit();
         if (input.zoom) view.zoomAt(input.zoom / view.zoom);

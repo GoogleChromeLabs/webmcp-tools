@@ -52,6 +52,7 @@ export interface ToolSpec<S extends object = object> extends Pick<
 > {
   /** Left out by tools that take no input. */
   inputSchema?: S;
+  outputSchema: object;
   execute(input: ToolInput<S>): Outcome;
 }
 
@@ -73,6 +74,7 @@ export function toWebMCP(spec: ToolSpec, host: ToolHost): WebMCP.ModelContextToo
     title,
     description: spec.description,
     ...(spec.inputSchema && { inputSchema: spec.inputSchema }),
+    outputSchema: spec.outputSchema,
     // Tools finish synchronously, so a call can't be cancelled partway through.
     execute(input) {
       const entry = host.activity.start(spec.name, input);

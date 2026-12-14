@@ -13,7 +13,17 @@ import {
   rangeRows,
 } from "../../engine/address.ts";
 import { SpreadsheetError } from "../../model/workbook.ts";
-import { plural, readColumn, readRange, RETURNS_CONTENT, where, written } from "../refs.ts";
+import {
+  outputWithError,
+  plural,
+  readColumn,
+  readRange,
+  RETURNS_CONTENT,
+  SHEET_ERROR_DETAILS,
+  where,
+  written,
+  WRITTEN_SCHEMA,
+} from "../refs.ts";
 import { defineTool, type ToolHost, type ToolSpec } from "../runtime.ts";
 import { bool, list, object, oneOf, str } from "../schema.ts";
 
@@ -37,6 +47,7 @@ export function cellTools(host: ToolHost): ToolSpec[] {
         },
         ["range", "values"],
       ),
+      outputSchema: outputWithError(WRITTEN_SCHEMA, SHEET_ERROR_DETAILS),
       execute: ({ range: at, values }) => {
         const { sheet, range } = readRange(wb, at);
         const width = values.reduce((most, row) => Math.max(most, row.length), 0);
@@ -70,6 +81,17 @@ export function cellTools(host: ToolHost): ToolSpec[] {
         },
         ["range"],
       ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            cleared: { type: "string" },
+            what: { type: "string", enum: ["contents", "formats", "all"] },
+          },
+          required: ["cleared", "what"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: ({ range: text, what }) => {
         const target = readRange(wb, text);
         wb.clear(target.sheet, target.range, what);
@@ -97,6 +119,7 @@ export function cellTools(host: ToolHost): ToolSpec[] {
         },
         ["source", "target"],
       ),
+      outputSchema: outputWithError(WRITTEN_SCHEMA, SHEET_ERROR_DETAILS),
       execute: ({ source, target }) => {
         const from = readRange(wb, source);
         const to = readRange(wb, target, from.sheet);
@@ -128,6 +151,7 @@ export function cellTools(host: ToolHost): ToolSpec[] {
         },
         ["source", "destination"],
       ),
+      outputSchema: outputWithError(WRITTEN_SCHEMA, SHEET_ERROR_DETAILS),
       execute: ({ source, destination, paste, move }) => {
         if (move && paste !== "all")
           throw new SpreadsheetError("Moving takes everything in the cells, so paste must be all.");
@@ -163,6 +187,17 @@ export function cellTools(host: ToolHost): ToolSpec[] {
           search_formulas: bool("Also replace inside formulas.", { default: false }),
         },
         ["find", "replacement"],
+      ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            replaced: { type: "integer" },
+            cells: { type: "array", items: { type: "string" } },
+          },
+          required: ["replaced", "cells"],
+        },
+        SHEET_ERROR_DETAILS,
       ),
       execute: ({ find, replacement, range, match_case, entire_cell, search_formulas }) => {
         const options = {
@@ -237,6 +272,17 @@ export function cellTools(host: ToolHost): ToolSpec[] {
         },
         ["range", "by"],
       ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            sorted: { type: "string" },
+            rows: { type: "integer" },
+          },
+          required: ["sorted", "rows"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: ({ range: text, by, has_header }) => {
         const target = readRange(wb, text);
         const { range } = target;
@@ -272,6 +318,14 @@ export function cellTools(host: ToolHost): ToolSpec[] {
       description:
         "Selects cells for the person and scrolls them into view, switching sheets if needed. Use it to point at the cells you are talking about.",
       inputSchema: object({ range: str("Cells to select, like B2:D9 or Sales!A1.") }, ["range"]),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: { selected: { type: "string" } },
+          required: ["selected"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: ({ range }) => {
         const target = readRange(wb, range);
         return {
