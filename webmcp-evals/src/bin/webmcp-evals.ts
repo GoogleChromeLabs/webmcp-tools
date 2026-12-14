@@ -217,6 +217,7 @@ addExtensionOptions(
       30000,
     )
     .option("--open", "Automatically open the HTML report in browser upon completion", false)
+    .option("--analyze", "Automatically run LLM report analysis upon completion", false)
     .option("-v, --verbose", "Print live page and turn logs", false),
 ).action(runSimulateCommand);
 

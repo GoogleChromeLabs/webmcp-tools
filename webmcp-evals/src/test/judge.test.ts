@@ -216,11 +216,11 @@ describe("buildJudgePrompt", () => {
 
     assert.match(prompt, /^# The rubrics that must each be satisfied/);
     assert.ok(
-      prompt.includes("cap-out. The Baseball Cap is no longer in the cart."),
+      prompt.includes("[cap-out] The Baseball Cap is no longer in the cart."),
       "an authored id should label its rubric",
     );
     assert.ok(
-      prompt.includes("#2. The Bomber Jacket is still in the cart."),
+      prompt.includes("[#2] The Bomber Jacket is still in the cart."),
       "an unlabelled rubric should fall back to its position",
     );
     assert.ok(prompt.includes("Take the hat out"), "the transcript should reach the model");
@@ -234,6 +234,10 @@ describe("JUDGE_SYSTEM_PROMPT", () => {
     assert.match(JUDGE_SYSTEM_PROMPT, /no partial credit/i);
     assert.match(JUDGE_SYSTEM_PROMPT, /not a failure in\s+itself/i);
     assert.match(JUDGE_SYSTEM_PROMPT, /one entry per rubric/i);
+    assert.ok(
+      JUDGE_SYSTEM_PROMPT.indexOf("**evidence**") < JUDGE_SYSTEM_PROMPT.indexOf("**passed**"),
+      "reasoning and evidence must come before the pass/fail boolean",
+    );
   });
 });
 
@@ -290,15 +294,114 @@ describe("judgeSimulation", () => {
     assert.strictEqual(oneFail.rubricResults[1].passed, false);
   });
 
-  it("preserves the authored criterion and order on every result", async () => {
+  it("preserves the authored criterion and order even when the model replies out of order", async () => {
+    const [capAnswer, jacketAnswer] = passingAnswers();
     const verdict = await judgeSimulation(
       { rubrics: RUBRICS, conversation: conversation() },
-      mockModelReplying(verdictText()),
+      mockModelReplying(
+        verdictText([
+          { ...jacketAnswer, id: " #2 ", passed: false, reasoning: "Jacket missing." },
+          { ...capAnswer, id: " cap-out ", passed: true, reasoning: "Cap removed." },
+        ]),
+      ),
     );
 
+    assert.strictEqual(verdict.passed, false);
     assert.deepStrictEqual(
-      verdict.rubricResults.map((rubric) => rubric.criterion),
-      RUBRICS.map((rubric) => rubric.criterion),
+      verdict.rubricResults.map((rubric) => ({
+        id: rubric.id,
+        criterion: rubric.criterion,
+        passed: rubric.passed,
+        reasoning: rubric.reasoning,
+      })),
+      [
+        {
+          id: "cap-out",
+          criterion: RUBRICS[0].criterion,
+          passed: true,
+          reasoning: "Cap removed.",
+        },
+        {
+          id: undefined,
+          criterion: RUBRICS[1].criterion,
+          passed: false,
+          reasoning: "Jacket missing.",
+        },
+      ],
+    );
+  });
+
+  it("refuses to run without rubrics instead of vacuously passing", async () => {
+    const model = mockModelReplying(verdictText([]));
+
+    await assert.rejects(
+      () => judgeSimulation({ rubrics: [], conversation: conversation() }, model),
+      /requires at least one rubric/,
+    );
+    assert.strictEqual(model.doGenerateCalls.length, 0);
+  });
+
+  it("refuses duplicate resolved rubric labels before calling the model", async () => {
+    const cases: Rubric[][] = [
+      [{ id: "#2", criterion: "First." }, { criterion: "Second." }],
+      [{ id: " #2 ", criterion: "First." }, { criterion: "Second." }],
+      [
+        { id: " cap-out ", criterion: "First." },
+        { id: "cap-out", criterion: "Second." },
+      ],
+    ];
+
+    for (const rubrics of cases) {
+      const model = mockModelReplying(verdictText());
+
+      await assert.rejects(
+        () => judgeSimulation({ rubrics, conversation: conversation() }, model),
+        /duplicate rubric label/,
+      );
+      assert.strictEqual(model.doGenerateCalls.length, 0);
+    }
+  });
+
+  it("normalizes untrimmed and blank rubric ids and trims cited evidence", async () => {
+    const model = mockModelReplying(
+      verdictText([
+        {
+          id: "cap-out",
+          passed: true,
+          reasoning: "  Cap removed.  ",
+          evidence: ["  removeFromCart -> ok  ", "   "],
+        },
+        {
+          id: "#2",
+          passed: true,
+          reasoning: "Jacket kept.",
+          evidence: ["  getCart -> jacket  "],
+        },
+      ]),
+    );
+
+    const verdict = await judgeSimulation(
+      {
+        rubrics: [
+          { id: "  cap-out  ", criterion: "The cap is gone." },
+          { id: "   ", criterion: "The jacket remains." },
+        ],
+        conversation: conversation(),
+      },
+      model,
+    );
+
+    assert.strictEqual(verdict.passed, true);
+    assert.deepStrictEqual(
+      verdict.rubricResults.map((rubric) => ({
+        id: rubric.id,
+        reasoning: rubric.reasoning,
+        evidence: rubric.evidence,
+      })),
+      [
+        { id: "cap-out", reasoning: "Cap removed.", evidence: ["removeFromCart -> ok"] },
+        { id: undefined, reasoning: "Jacket kept.", evidence: ["getCart -> jacket"] },
+      ],
     );
   });
 
@@ -308,6 +411,20 @@ describe("judgeSimulation", () => {
     await assert.rejects(
       () => judgeSimulation({ rubrics: RUBRICS, conversation: conversation() }, model),
       /returned 1 rubric verdict\(s\) for 2 rubric\(s\).*answer each rubric exactly once/is,
+    );
+  });
+
+  it("refuses a verdict that returns more rubrics than it was given", async () => {
+    const model = mockModelReplying(
+      verdictText([
+        ...passingAnswers(),
+        { id: "extra", passed: true, reasoning: "Bonus.", evidence: ["ok"] },
+      ]),
+    );
+
+    await assert.rejects(
+      () => judgeSimulation({ rubrics: RUBRICS, conversation: conversation() }, model),
+      /returned 3 rubric verdict\(s\) for 2 rubric\(s\).*answer each rubric exactly once/is,
     );
   });
 

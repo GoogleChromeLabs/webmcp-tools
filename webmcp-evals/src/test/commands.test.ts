@@ -7,6 +7,7 @@ import assert from "node:assert";
 import { describe, it, mock } from "node:test";
 import {
   formatCaseMetricsReport,
+  formatSimulationRubricReport,
   getProgressBar,
   generateConsoleSummaryTable,
   generateSimulationSummaryTable,
@@ -724,6 +725,175 @@ describe("generateSimulationSummaryTable", () => {
     assert.strictEqual(runRows[0][4], "Short first line.");
   });
 
+  it("names the pass count and first failing rubric on multi-rubric runs", () => {
+    const runRows = rowsOf({
+      results: [
+        simulationResult({
+          outcome: "fail",
+          verdict: {
+            passed: false,
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is out of the cart.",
+                passed: true,
+                reasoning: "Cap was removed.",
+                evidence: ["removeFromCart -> ok"],
+              },
+              {
+                id: "jacket-kept",
+                criterion: "The jacket is still in the cart.",
+                passed: false,
+                reasoning: "Jacket disappeared.",
+                evidence: ["getCart -> []"],
+              },
+            ],
+            turnsUsed: 2,
+            durationMs: 200,
+            endedBy: "user",
+          },
+        }),
+        simulationResult({
+          runIndex: 2,
+          outcome: "pass",
+          verdict: {
+            passed: true,
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is out of the cart.",
+                passed: true,
+                reasoning: "Cap was removed.",
+                evidence: ["removeFromCart -> ok"],
+              },
+              {
+                criterion: "The jacket is still in the cart.",
+                passed: true,
+                reasoning: "Jacket kept.",
+                evidence: ["getCart -> [jacket]"],
+              },
+            ],
+            turnsUsed: 2,
+            durationMs: 200,
+            endedBy: "user",
+          },
+        }),
+      ],
+      simulationCount: 1,
+      passCount: 1,
+      failCount: 1,
+      errorCount: 0,
+    }).filter((row) => row.length > 1);
+
+    assert.strictEqual(runRows[0][4], "1/2 rubrics (jacket-kept): Jacket disappeared.");
+    assert.strictEqual(runRows[1][4], "2/2 rubrics passed: Cap was removed.");
+  });
+
+  it("falls back to the failed rubric criterion when reasoning is omitted or blank", () => {
+    const domAssertions = [
+      {
+        assertion: { type: "dom" as const, selector: "#cart", expect: { exists: true } },
+        outcome: "pass" as const,
+        expected: true,
+        actual: true,
+      },
+    ];
+    const runRows = rowsOf({
+      results: [
+        simulationResult({
+          outcome: "fail",
+          assertionResults: domAssertions,
+          verdict: {
+            passed: false,
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is out of the cart.",
+                passed: false,
+                reasoning: "   ",
+              },
+            ],
+            turnsUsed: 1,
+            durationMs: 100,
+            endedBy: "user",
+          },
+        }),
+        simulationResult({
+          runIndex: 2,
+          outcome: "fail",
+          assertionResults: domAssertions,
+          verdict: {
+            passed: false,
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is out of the cart.",
+                passed: false,
+              },
+            ],
+            turnsUsed: 1,
+            durationMs: 100,
+            endedBy: "user",
+          },
+        }),
+      ],
+      simulationCount: 1,
+      passCount: 0,
+      failCount: 2,
+      errorCount: 0,
+    }).filter((row) => row.length > 1);
+
+    assert.strictEqual(runRows[0][4], "The cap is out of the cart.");
+    assert.strictEqual(runRows[1][4], "The cap is out of the cart.");
+  });
+
+  it("uses positional #N labels for unnamed failing rubrics and truncates long reasons", () => {
+    const longReasoning =
+      "The cart still contained the cap even after the assistant claimed success.";
+    const runRows = rowsOf({
+      results: [
+        simulationResult({
+          outcome: "fail",
+          verdict: {
+            passed: false,
+            rubricResults: [
+              {
+                criterion: "First rubric.",
+                passed: true,
+                reasoning: "Passed.",
+                evidence: ["toolA -> ok"],
+              },
+              {
+                criterion: "Second rubric.",
+                passed: false,
+                reasoning: longReasoning,
+                evidence: ["getCart -> cap"],
+              },
+              {
+                id: "third",
+                criterion: "Third rubric.",
+                passed: false,
+                reasoning: "Also failed.",
+                evidence: ["getCart -> missing jacket"],
+              },
+            ],
+            turnsUsed: 2,
+            durationMs: 200,
+            endedBy: "user",
+          },
+        }),
+      ],
+      simulationCount: 1,
+      passCount: 0,
+      failCount: 1,
+      errorCount: 0,
+    }).filter((row) => row.length > 1);
+
+    assert.strictEqual(runRows[0][4].length, 64);
+    assert.ok(runRows[0][4].startsWith("1/3 rubrics (#2): The cart still"));
+    assert.ok(runRows[0][4].endsWith("…"));
+  });
+
   it("falls back to the conversation when there is no verdict to read turns from", () => {
     const runRows = rowsOf({
       results: [
@@ -815,6 +985,147 @@ describe("generateSimulationSummaryTable", () => {
       ),
     );
     assert.match(output, /Passed: 1\/1/);
+    assert.match(output, /Rubric details/);
+    assert.match(output, /PASS \[cap-out\] The cap is out of the cart\./);
+    assert.match(output, /Reasoning: removeFromCart came back without the cap\./);
+    assert.match(output, /removeFromCart -> ok/);
     assert.doesNotMatch(output, /metrics/i);
+  });
+
+  it("prints all rubrics, cited evidence, and cross-run pass rates in formatSimulationRubricReport", () => {
+    const baseSimulation = {
+      name: "Removes the cap and keeps the jacket",
+      userScenario: "Remove the cap.",
+      maxTurns: 4,
+      rubrics: [
+        { id: "cap-out", criterion: "The cap is out of the cart." },
+        { criterion: "The jacket is still in the cart." },
+      ],
+    };
+    const rendered = cleanAnsi(
+      formatSimulationRubricReport({
+        results: [
+          simulationResult({
+            simulation: baseSimulation,
+            runIndex: 1,
+            outcome: "fail",
+            verdict: {
+              passed: false,
+              rubricResults: [
+                {
+                  id: "cap-out",
+                  criterion: "The cap is out of the cart.",
+                  passed: false,
+                  reasoning: "Cap remained in cart.\nSecond detail line.",
+                  evidence: ["getCart -> [cap]"],
+                },
+                {
+                  criterion: "The jacket is still in the cart.",
+                  passed: false,
+                  reasoning: "Jacket was dropped.",
+                  evidence: ["removeFromCart -> jacket", "getCart -> [cap]"],
+                },
+              ],
+              turnsUsed: 2,
+              durationMs: 400,
+              endedBy: "user",
+            },
+          }),
+          simulationResult({
+            simulation: baseSimulation,
+            runIndex: 2,
+            outcome: "pass",
+            verdict: {
+              passed: true,
+              rubricResults: [
+                {
+                  id: "cap-out",
+                  criterion: "The cap is out of the cart.",
+                  passed: true,
+                  reasoning: "Cap removed.",
+                  evidence: ["removeFromCart -> cap"],
+                },
+                {
+                  criterion: "The jacket is still in the cart.",
+                  passed: true,
+                  reasoning: "Jacket still there.",
+                  evidence: ["getCart -> [jacket]"],
+                },
+              ],
+              turnsUsed: 2,
+              durationMs: 350,
+              endedBy: "user",
+            },
+          }),
+        ],
+        simulationCount: 1,
+        passCount: 1,
+        failCount: 1,
+        errorCount: 0,
+      }),
+    );
+
+    assert.match(rendered, /Rubric pass rates across 2 judged runs:/);
+    assert.match(rendered, /\[cap-out\] 1\/2 passed — The cap is out of the cart\./);
+    assert.match(rendered, /\[#2\] 1\/2 passed — The jacket is still in the cart\./);
+    assert.match(rendered, /Run #1\/2:/);
+    assert.match(rendered, /FAIL \[cap-out\] The cap is out of the cart\./);
+    assert.match(rendered, /FAIL \[#2\] The jacket is still in the cart\./);
+    assert.match(rendered, /Reasoning: Cap remained in cart\./);
+    assert.match(rendered, /Second detail line\./);
+    assert.match(rendered, /- getCart -> \[cap\]/);
+    assert.match(rendered, /- removeFromCart -> jacket/);
+    assert.match(rendered, /Run #2\/2:/);
+    assert.match(rendered, /PASS \[cap-out\] The cap is out of the cart\./);
+
+    const noVerdicts = formatSimulationRubricReport({
+      results: [simulationResult({ verdict: undefined })],
+      simulationCount: 1,
+      passCount: 1,
+      failCount: 0,
+      errorCount: 0,
+    });
+    assert.strictEqual(noVerdicts, "");
+
+    const oneJudgedOfTwo = cleanAnsi(
+      formatSimulationRubricReport({
+        results: [
+          simulationResult({
+            simulation: baseSimulation,
+            runIndex: 1,
+            outcome: "error",
+            verdict: undefined,
+            error: "setup failed",
+          }),
+          simulationResult({
+            simulation: baseSimulation,
+            runIndex: 2,
+            outcome: "pass",
+            verdict: {
+              passed: true,
+              rubricResults: [
+                {
+                  id: "cap-out",
+                  criterion: "The cap is out of the cart.",
+                  passed: true,
+                  reasoning: "Cap removed.",
+                  evidence: ["removeFromCart -> cap"],
+                },
+              ],
+              turnsUsed: 1,
+              durationMs: 200,
+              endedBy: "user",
+            },
+          }),
+        ],
+        simulationCount: 1,
+        passCount: 1,
+        failCount: 0,
+        errorCount: 1,
+      }),
+    );
+    assert.doesNotMatch(oneJudgedOfTwo, /Rubric pass rates across/);
+    assert.match(oneJudgedOfTwo, /Run #2\/2:/);
+    assert.match(oneJudgedOfTwo, /PASS \[cap-out\]/);
   });
 });

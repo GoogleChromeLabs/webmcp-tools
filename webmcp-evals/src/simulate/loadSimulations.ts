@@ -15,6 +15,7 @@ import {
   Rubric,
   SimulationSetupCall,
 } from "../types/simulations.js";
+import { rubricLabel } from "./judge.js";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -291,24 +292,24 @@ function parseRubrics(raw: unknown, label: string): Rubric[] | undefined {
   }
 
   const seenIds = new Set<string>();
-  return raw.map((entry, index) => {
-    const rubricLabel = `${label} rubric #${index + 1}`;
+  const rubrics = raw.map((entry, index) => {
+    const entryLabel = `${label} rubric #${index + 1}`;
     if (isNonEmptyString(entry)) {
       return { criterion: entry.trim() };
     }
     if (!isPlainObject(entry)) {
       throw new Error(
-        `${rubricLabel} must be a non-empty criterion string or an object with a "criterion".`,
+        `${entryLabel} must be a non-empty criterion string or an object with a "criterion".`,
       );
     }
-    rejectUnusedKeys(entry, ["id", "criterion"], rubricLabel);
+    rejectUnusedKeys(entry, ["id", "criterion"], entryLabel);
     if (!isNonEmptyString(entry.criterion)) {
-      throw new Error(`${rubricLabel} must have a non-empty "criterion".`);
+      throw new Error(`${entryLabel} must have a non-empty "criterion".`);
     }
     const rubric: Rubric = { criterion: entry.criterion.trim() };
     if (entry.id !== undefined) {
       if (!isNonEmptyString(entry.id)) {
-        throw new Error(`${rubricLabel} "id" must be a non-empty string when present.`);
+        throw new Error(`${entryLabel} "id" must be a non-empty string when present.`);
       }
       const id = entry.id.trim();
       if (seenIds.has(id)) {
@@ -319,6 +320,24 @@ function parseRubrics(raw: unknown, label: string): Rubric[] | undefined {
     }
     return rubric;
   });
+
+  // Check resolved labels too: an authored id like "#2" collides with an
+  // unlabelled rubric at position 2, which would make the judge reply
+  // ambiguous at runtime.
+  const firstIndexByLabel = new Map<string, number>();
+  for (const [index, rubric] of rubrics.entries()) {
+    const resolved = rubricLabel(rubric, index);
+    const existingIndex = firstIndexByLabel.get(resolved);
+    if (existingIndex !== undefined) {
+      const positionalIndex = rubrics[existingIndex].id === undefined ? existingIndex : index;
+      throw new Error(
+        `${label}: rubric id "${resolved}" collides with the positional label of rubric #${positionalIndex + 1}.`,
+      );
+    }
+    firstIndexByLabel.set(resolved, index);
+  }
+
+  return rubrics;
 }
 
 /**

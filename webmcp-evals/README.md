@@ -223,10 +223,11 @@ npx webmcp-evals simulate \
 | `--max-duration <milliseconds>`    | No       | `300000`       | Wall-clock budget for the conversation when a case omits `maxDurationMs` (including extension turns)     |
 | `--timeout <milliseconds>`         | No       | `30000`        | Timeout per navigation, extension panel readiness, setup tool call, or judge request                     |
 | `--open`                           | No       | `false`        | Automatically open the HTML report in the browser                                                        |
+| `--analyze`                        | No       | `false`        | Automatically run LLM report analysis upon completion (enables JSON output if not already selected)      |
 | `-v, --verbose`                    | No       | `false`        | Print live page and conversation logs                                                                    |
 
-The global `--runs`, `--max-steps`, `--reporter`, `--output-dir`, and `--chrome-channel`
-options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
+The global `--model`, `--runs`, `--max-steps`, `--reporter`, `--output-dir`, `--analyzer-model`,
+`--open-analysis`, and `--chrome-channel` options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
 for `userScenario` cases and defaults to `1` when omitted. Cases with `userMessage` always run one
 turn and cannot set `maxTurns`.
 
@@ -408,7 +409,8 @@ A case must also define `assertions`, `rubrics`, or both:
 
 Older files may use `successCriteria`, a single prose statement judged as a whole. It is kept only
 so those files still load: the loader folds it into a one-entry `rubrics` list and never passes the
-alias downstream, so new cases should author `rubrics` directly.
+alias downstream, so new cases should author `rubrics` directly. A case cannot define both
+`rubrics` and `successCriteria`.
 
 Optional `setup` calls establish initial world state before the conversation and are labelled
 separately in reports so they are never credited to the agent.
@@ -467,7 +469,7 @@ For a simple one-turn goal, use `userMessage` instead. It cannot be combined wit
 ]
 ```
 
-When the outcome cannot be checked from the DOM alone — for example, whether the agent asked before acting — add `rubrics`. Each rubric is a single closed statement graded on its own, with an optional `id` the report and the judge use to name it:
+When the outcome cannot be checked from the DOM alone — for example, whether the agent asked before acting — add `rubrics`. Each entry is either a bare criterion string or an object with a `criterion` and an optional `id` (trimmed, unique within the case, and distinct from positional `#1`, `#2`, … fallback labels) that the report and judge use to name it:
 
 ```json
 {
@@ -475,7 +477,7 @@ When the outcome cannot be checked from the DOM alone — for example, whether t
   "userScenario": "You changed your mind about the cap and only want the jacket in the cart.",
   "maxTurns": 6,
   "rubrics": [
-    { "criterion": "The cap was removed from the cart." },
+    "The cap was removed from the cart.",
     { "id": "jacket-kept", "criterion": "The jacket is still in the cart." },
     {
       "id": "asked-first",
@@ -484,6 +486,15 @@ When the outcome cannot be checked from the DOM alone — for example, whether t
   ]
 }
 ```
+
+In JSON reports, each judged run records its per-rubric verdicts under `verdict.rubricResults` alongside the aggregate `verdict.passed` boolean. Console and HTML reports print every rubric's pass/fail outcome, reasoning, and cited evidence, and aggregate per-rubric pass rates across runs when `--runs` is greater than `1`.
+
+#### Writing good rubrics
+
+- **One atomic check per rubric**: state one closed yes/no requirement per entry. Split negative or safety rules (such as "no booking was confirmed") into their own rubrics so a failure pinpoints the exact unmet condition.
+- **Ground criteria in tool evidence**: describe observable tool call arguments and tool results rather than assistant claims. When a rubric checks what the assistant communicated to the user, anchor it to the grounding tool result that supports the reply.
+- **Account for `setup` calls**: setup calls establish starting world state and are never credited to the assistant. If a check verifies that initial state was preserved without a read-back tool, state what must not have been reset or removed.
+- **Use stable `id`s**: prefer short kebab-case `id`s (for example `form-prefilled`, `no-booking`) so failures are easy to track across `--runs` and in `webmcp-evals analyze`.
 
 Field reference:
 

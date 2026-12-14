@@ -13,6 +13,9 @@ export type Rubric = {
   criterion: string;
 };
 
+/** Authored form of a rubric: either a bare criterion string or a `{ id?, criterion }` object. */
+export type RubricInput = string | Rubric;
+
 /**
  * A simulation case: either a brief for a simulated user or one direct user
  * message, plus the outcome checked against the resulting application state.
@@ -33,9 +36,10 @@ type SimulationBase = {
   maxDurationMs?: number;
   // Deterministic checks against the final page state.
   assertions?: DomAssertion[];
-  // Atomic requirements an LLM judge grades one at a time. A case must define
-  // at least one of `assertions`, `rubrics`, or the legacy `successCriteria`.
-  rubrics?: Rubric[];
+  // Atomic requirements an LLM judge grades one at a time, written as bare
+  // criterion strings or `{ id?, criterion }` objects. A case must define at
+  // least one of `assertions`, `rubrics`, or the legacy `successCriteria`.
+  rubrics?: RubricInput[];
   // Legacy single-rubric alias: one prose outcome weighed whole by the judge.
   // It is equivalent to a one-entry `rubrics` list and is kept so old files
   // still load; new cases should author `rubrics` directly.
@@ -116,12 +120,12 @@ export type SimulationSetupCall = {
  * graded only by DOM assertions.
  */
 export type LoadedSimulation =
-  | (Omit<SimulatedUserSimulation, "name" | "maxTurns" | "successCriteria"> & {
+  | (Omit<SimulatedUserSimulation, "name" | "maxTurns" | "successCriteria" | "rubrics"> & {
       name: string;
       maxTurns: number;
       rubrics: Rubric[];
     })
-  | (Omit<DirectUserSimulation, "name" | "maxTurns" | "successCriteria"> & {
+  | (Omit<DirectUserSimulation, "name" | "maxTurns" | "successCriteria" | "rubrics"> & {
       name: string;
       maxTurns: 1;
       rubrics: Rubric[];
@@ -139,7 +143,9 @@ export type RubricVerdict = {
   criterion: string;
   passed: boolean;
   // The judge's prose rationale and the quoted tool-result evidence it relied
-  // on. This and the criterion are the whole audit trail a verdict carries.
+  // on. The LLM judge (`judgeSimulation`) always requires both to be non-empty;
+  // they are optional on this shared type so non-generative / classifier judges
+  // can satisfy the same contract without inventing prose.
   reasoning?: string;
   evidence?: string[];
 };

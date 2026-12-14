@@ -36,7 +36,8 @@ export type JudgeRequest = {
  * line up on the same key.
  */
 export function rubricLabel(rubric: Rubric, index: number): string {
-  return rubric.id ?? `#${index + 1}`;
+  const id = rubric.id?.trim();
+  return id || `#${index + 1}`;
 }
 
 const verdictSchema = z.object({
@@ -48,7 +49,6 @@ const verdictSchema = z.object({
           .describe(
             'The rubric label exactly as it was listed: its authored id, or the positional label ("#1", "#2", …) for a rubric that had none.',
           ),
-        passed: z.boolean().describe("True only if this single rubric is supported by evidence."),
         reasoning: z
           .string()
           .describe("What this rubric did or did not see, and on what basis you concluded it."),
@@ -58,6 +58,7 @@ const verdictSchema = z.object({
             "The specific tool results you relied on, quoted, or a precise statement of which " +
               "result is missing. Never empty.",
           ),
+        passed: z.boolean().describe("True only if this single rubric is supported by evidence."),
       }),
     )
     .describe("One entry per rubric, in the order the rubrics were listed. Never add or drop one."),
@@ -159,7 +160,7 @@ export function serializeTranscript(request: JudgeRequest): string {
 
 export function buildJudgePrompt(request: JudgeRequest): string {
   const checklist = request.rubrics
-    .map((rubric, index) => `${rubricLabel(rubric, index)}. ${rubric.criterion}`)
+    .map((rubric, index) => `[${rubricLabel(rubric, index)}] ${rubric.criterion}`)
     .join("\n");
 
   return [
@@ -176,6 +177,19 @@ export async function judgeSimulation(
   model: LanguageModel,
   abortSignal?: AbortSignal,
 ): Promise<SimulationVerdict> {
+  if (request.rubrics.length === 0) {
+    throw new Error("judgeSimulation requires at least one rubric.");
+  }
+
+  const expectedLabels = request.rubrics.map((rubric, index) => rubricLabel(rubric, index));
+  const expectedLabelSet = new Set<string>();
+  for (const label of expectedLabels) {
+    if (expectedLabelSet.has(label)) {
+      throw new Error(`judgeSimulation received duplicate rubric label "${label}".`);
+    }
+    expectedLabelSet.add(label);
+  }
+
   const generated = await generateObject({
     model,
     schema: verdictSchema,
@@ -185,7 +199,6 @@ export async function judgeSimulation(
   });
 
   const answers = generated.object.rubrics;
-  const expectedLabels = request.rubrics.map((rubric, index) => rubricLabel(rubric, index));
 
   // Coverage is 1-to-1 or the verdict is thrown away. A judge that answers a
   // different set than it was asked — dropping a rubric or inventing one — is
@@ -200,16 +213,17 @@ export async function judgeSimulation(
   }
   const byLabel = new Map<string, (typeof answers)[number]>();
   for (const answer of answers) {
-    if (!expectedLabels.includes(answer.id)) {
+    const id = answer.id.trim();
+    if (!expectedLabelSet.has(id)) {
       throw new Error(
         `The judge answered rubric "${answer.id}", which is not one of the rubrics it was given ` +
           `(${expectedLabels.join(", ")}).`,
       );
     }
-    if (byLabel.has(answer.id)) {
-      throw new Error(`The judge answered rubric "${answer.id}" more than once.`);
+    if (byLabel.has(id)) {
+      throw new Error(`The judge answered rubric "${id}" more than once.`);
     }
-    byLabel.set(answer.id, answer);
+    byLabel.set(id, answer);
   }
 
   const rubricResults: RubricVerdict[] = request.rubrics.map((rubric, index) => {
@@ -223,7 +237,9 @@ export async function judgeSimulation(
     if (!reasoning) {
       throw new Error(`The judge returned no reasoning for rubric "${label}".`);
     }
-    const citedEvidence = answer.evidence.filter((item) => item.trim().length > 0);
+    const citedEvidence = answer.evidence
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
     if (citedEvidence.length === 0) {
       // A verdict with no cited tool result cannot be audited by anybody, so it
       // is treated as a judgement that failed to happen, not as a result.
@@ -232,8 +248,9 @@ export async function judgeSimulation(
           "cannot be audited.",
       );
     }
+    const trimmedId = rubric.id?.trim();
     return {
-      ...(rubric.id !== undefined ? { id: rubric.id } : {}),
+      ...(trimmedId ? { id: trimmedId } : {}),
       criterion: rubric.criterion,
       passed: answer.passed,
       reasoning,

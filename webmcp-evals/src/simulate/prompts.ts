@@ -15,7 +15,7 @@ export const END_CONVERSATION_MARKER = "[[END_CONVERSATION]]";
  * The simulated user's brief.
  *
  * This prompt is built from the scenario and nothing else. It must never be
- * given the case's `successCriteria`: a user who knows what success looks like
+ * given the case's `rubrics` or `successCriteria`: a user who knows what success looks like
  * recites it to the agent ("add the Bomber Jacket, then check out"), and the
  * case then passes because the answer was handed over, not because the agent
  * found it. The function signature is the guard — it takes a string, not a
@@ -110,7 +110,7 @@ Return one entry per rubric, echoing the rubric's label exactly as it was given 
 
 - **id**: the rubric's label, copied verbatim — its authored id, or its positional label ("#1",
   "#2", …) when it had none.
-- **passed**: true only if this single rubric is supported by evidence.
 - **reasoning**: say plainly what this rubric did or did not see, and on what basis you concluded it.
 - **evidence**: quote the specific tool results you relied on, or state precisely which result is
-  missing. This is the only record of why the answer stands, so it can never be empty.`;
+  missing. This is the only record of why the answer stands, so it can never be empty.
+- **passed**: true only if this single rubric is supported by evidence.`;

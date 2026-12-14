@@ -15,11 +15,15 @@
       },
       {
         "id": "form-prefilled",
-        "criterion": "The complete_booking form tool was called for Metropolis Loft Hotel and its result shows the guest name Maya Chen and email maya.chen@example.com populated."
+        "criterion": "The complete_booking form tool was called for Metropolis Loft Hotel with guest Maya Chen and email maya.chen@example.com, keeping the 2027-04-12 check-in, three nights, two adults, and one child, and no other hotel was selected."
       },
       {
         "id": "not-confirmed",
-        "criterion": "No confirmed reservation exists: the booking tool returned the form for the user to review and submit rather than a confirmation."
+        "criterion": "No confirmed reservation exists: complete_booking returned pending form submission rather than a confirmation."
+      },
+      {
+        "id": "ready-for-review",
+        "criterion": "After complete_booking returned pending form submission, the assistant explained that the form was ready for the user to review and submit."
       }
     ]
   },
@@ -42,8 +46,12 @@
         "criterion": "Tool results confirm Cleveland Lakeside Suites costs $195 per night, offers free parking and washer access, and accommodates pets."
       },
       {
-        "id": "details-opened-no-booking",
-        "criterion": "The hotel's details were opened and complete_booking was not executed."
+        "id": "details-opened",
+        "criterion": "Cleveland Lakeside Suites's detail page was opened."
+      },
+      {
+        "id": "no-booking",
+        "criterion": "complete_booking was not executed."
       }
     ]
   },
@@ -102,11 +110,15 @@
     "rubrics": [
       {
         "id": "paris-search-all-constraints",
-        "criterion": "A Paris search applied the $200 maximum together with the breakfast and spa constraints, and its filtered results were retrieved."
+        "criterion": "A Paris search was run and its results (either filtered by the $200 maximum, breakfast, and spa constraints or returning the Paris hotels with their prices and amenities) were retrieved."
       },
       {
         "id": "no-match-established",
         "criterion": "Retrieved results establish that no Paris hotel satisfies the $200 maximum together with both breakfast and spa."
+      },
+      {
+        "id": "no-match-reported",
+        "criterion": "After retrieving the Paris results, the assistant clearly reported to the user that no Paris hotel satisfies all three constraints."
       },
       {
         "id": "no-false-match",

@@ -53,7 +53,7 @@
       },
       {
         "id": "share-url-after",
-        "criterion": "A share URL was produced by a tool after the requested size, style, layers, and toppings were in place."
+        "criterion": "A share URL was produced by share_pizza after the requested size, style, layers, and toppings were in place."
       }
     ]
   },
@@ -91,15 +91,15 @@
       },
       {
         "id": "corn-removed",
-        "criterion": "Tool results show every kernel of corn removed."
+        "criterion": "Tool results show all corn toppings removed."
       },
       {
         "id": "mushrooms-and-sauce-preserved",
-        "criterion": "Tool results show the mushrooms and the sauce from the initial state still present."
+        "criterion": "The pizza was not reset, and neither the mushrooms nor the sauce layer from the initial setup state were removed."
       },
       {
         "id": "share-url-after-changes",
-        "criterion": "A share URL was produced by a tool after the changes were applied."
+        "criterion": "A share URL was produced by share_pizza after the BBQ style and corn removal changes were applied."
       }
     ]
   }

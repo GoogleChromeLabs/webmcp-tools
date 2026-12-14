@@ -166,15 +166,15 @@ const rubricVerdict = (overrides: Partial<RubricVerdict> = {}): RubricVerdict =>
  * A stub verdict whose deterministic `passed` follows its rubric results, the
  * way the real judge aggregates them, so a stub cannot contradict itself.
  */
-const verdict = (overrides: Partial<SimulationVerdict> = {}): SimulationVerdict => {
+const verdict = (overrides: Omit<Partial<SimulationVerdict>, "passed"> = {}): SimulationVerdict => {
   const rubricResults = overrides.rubricResults ?? [rubricVerdict()];
   return {
-    passed: rubricResults.every((rubric) => rubric.passed),
-    rubricResults,
     turnsUsed: 1,
     durationMs: 500,
     endedBy: "user",
     ...overrides,
+    rubricResults,
+    passed: rubricResults.every((rubric) => rubric.passed),
   };
 };
 
@@ -263,7 +263,7 @@ describe("executeSimulations", () => {
       undefined,
       deps({
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
-        judgeSimulation: async () => verdict({ passed: false }),
+        judgeSimulation: async () => verdict({ rubricResults: [rubricVerdict({ passed: false })] }),
       }),
     );
 
@@ -547,7 +547,7 @@ describe("executeSimulations", () => {
       deps({
         launchBrowser: async () => new FakeBrowser() as unknown as Browser,
         runConversation: async () => conversationResult({ endedBy: "maxTurns", turnsUsed: 4 }),
-        judgeSimulation: async () => verdict({ passed: true, endedBy: "maxTurns", turnsUsed: 4 }),
+        judgeSimulation: async () => verdict({ endedBy: "maxTurns", turnsUsed: 4 }),
       }),
     );
 
