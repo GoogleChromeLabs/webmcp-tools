@@ -30,6 +30,8 @@ import {
   executeSmokeEvals,
 } from "../evaluator/index.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
+import type { SimulationVerdict } from "../types/simulations.js";
+import { rubricLabel } from "../simulate/judge.js";
 import { loadSimulations } from "../simulate/loadSimulations.js";
 import { renderReport, renderWebmcpReport } from "../report/report.js";
 import { renderSimulationReport } from "../report/simulationReport.js";
@@ -507,11 +509,33 @@ function summarizeResult(result: SimulationResult): string {
     : result.assertionResults?.length
       ? `${result.assertionResults.length} DOM assertion${result.assertionResults.length === 1 ? "" : "s"} passed`
       : "-";
-  const text = result.verdict?.reasoning || result.error || assertionSummary;
+  const text = verdictReason(result.verdict) || result.error || assertionSummary;
   const firstLine = text.split("\n")[0].trim();
   return firstLine.length > REASONING_PREVIEW_LENGTH
     ? `${firstLine.slice(0, REASONING_PREVIEW_LENGTH - 1)}…`
     : firstLine;
+}
+
+/**
+ * The line a reader needs to understand a verdict: the first failed rubric's
+ * reasoning, or the first rubric's when everything passed. For multi-rubric
+ * cases, prefixes the pass count (and failing rubric label) so console rows
+ * show which rubric failed without opening the HTML report.
+ */
+function verdictReason(verdict: SimulationVerdict | undefined): string {
+  if (!verdict || verdict.rubricResults.length === 0) return "";
+  const failedIndex = verdict.rubricResults.findIndex((rubric) => !rubric.passed);
+  const index = failedIndex === -1 ? 0 : failedIndex;
+  const featured = verdict.rubricResults[index];
+  const reason = featured.reasoning?.trim() || featured.criterion;
+  if (verdict.rubricResults.length === 1) return reason;
+
+  const passedCount = verdict.rubricResults.filter((rubric) => rubric.passed).length;
+  const totalCount = verdict.rubricResults.length;
+  if (failedIndex === -1) {
+    return `${passedCount}/${totalCount} rubrics passed: ${reason}`;
+  }
+  return `${passedCount}/${totalCount} rubrics (${rubricLabel(featured, index)}): ${reason}`;
 }
 
 const VERDICT_COLOURS = {
@@ -562,6 +586,104 @@ export function generateSimulationSummaryTable(results: SimulationResults): Tabl
   return table;
 }
 
+function indentMultiline(text: string, prefix: string, continuationIndent: string): string {
+  const lines = text.split("\n");
+  return lines
+    .map((line, index) => (index === 0 ? `${prefix}${line}` : `${continuationIndent}${line}`))
+    .join("\n");
+}
+
+function findMatchingRubricResult(
+  rubricResults: SimulationVerdict["rubricResults"],
+  label: string,
+  index: number,
+): SimulationVerdict["rubricResults"][number] | undefined {
+  const atIndex = rubricResults[index];
+  if (atIndex && rubricLabel(atIndex, index) === label) return atIndex;
+  return rubricResults.find(
+    (candidate, candidateIndex) => rubricLabel(candidate, candidateIndex) === label,
+  );
+}
+
+/**
+ * Formats per-rubric verdicts (status, criterion, full reasoning, and cited
+ * evidence) for console output, plus cross-run per-rubric pass rates when a
+ * simulation was judged across multiple runs. Returns an empty string when no
+ * runs have rubric verdicts.
+ */
+export function formatSimulationRubricReport(results: SimulationResults): string {
+  const grouped = new Map<string, SimulationResult[]>();
+  for (const result of results.results) {
+    const name = result.simulation.name;
+    if (!grouped.has(name)) grouped.set(name, []);
+    grouped.get(name)!.push(result);
+  }
+
+  const sections: string[] = [];
+  for (const [name, runs] of grouped.entries()) {
+    const judgedRuns = runs.filter((run) => run.verdict && run.verdict.rubricResults.length > 0);
+    if (judgedRuns.length === 0) continue;
+
+    const lines: string[] = [chalk.bold.blue(`Simulation: ${name}`)];
+
+    if (judgedRuns.length > 1) {
+      const rubrics =
+        runs[0].simulation.rubrics.length > 0
+          ? runs[0].simulation.rubrics
+          : judgedRuns[0].verdict!.rubricResults;
+      lines.push(chalk.dim(`  Rubric pass rates across ${judgedRuns.length} judged runs:`));
+      rubrics.forEach((rubric, index) => {
+        const label = rubricLabel(rubric, index);
+        let passed = 0;
+        let evaluated = 0;
+        for (const run of judgedRuns) {
+          const match = findMatchingRubricResult(run.verdict!.rubricResults, label, index);
+          if (!match) continue;
+          evaluated++;
+          if (match.passed) passed++;
+        }
+        if (evaluated === 0) return;
+        const rateText = `${passed}/${evaluated} passed`;
+        const colouredRate = passed === evaluated ? chalk.green(rateText) : chalk.red(rateText);
+        lines.push(`    [${label}] ${colouredRate} — ${rubric.criterion}`);
+      });
+    }
+
+    for (const run of judgedRuns) {
+      if (runs.length > 1) {
+        lines.push(chalk.dim(`  Run #${run.runIndex}/${runs.length}:`));
+      }
+      const baseIndent = runs.length > 1 ? "    " : "  ";
+      const detailIndent = `${baseIndent}  `;
+      run.verdict!.rubricResults.forEach((rubric, index) => {
+        const badge = rubric.passed ? chalk.green("PASS") : chalk.red("FAIL");
+        const label = rubricLabel(rubric, index);
+        lines.push(`${baseIndent}${badge} [${label}] ${rubric.criterion}`);
+        const reasoning = rubric.reasoning?.trim();
+        if (reasoning) {
+          lines.push(
+            indentMultiline(reasoning, `${detailIndent}Reasoning: `, `${detailIndent}           `),
+          );
+        }
+        const evidence = rubric.evidence
+          ?.map((item) => item.trim())
+          .filter((item) => item.length > 0);
+        if (evidence?.length) {
+          lines.push(`${detailIndent}Evidence:`);
+          for (const item of evidence) {
+            lines.push(indentMultiline(item, `${detailIndent}  - `, `${detailIndent}    `));
+          }
+        }
+      });
+    }
+
+    sections.push(lines.join("\n"));
+  }
+
+  if (sections.length === 0) return "";
+  return `${chalk.bold("Rubric details")}\n${sections.join("\n\n")}`;
+}
+
 export function printSimulationSummary(results: SimulationResults, url: string): void {
   console.log("\n" + chalk.bold.underline("Simulation summary") + ` for ${url}` + "\n");
   console.log(generateSimulationSummaryTable(results).toString());
@@ -576,6 +698,12 @@ export function printSimulationSummary(results: SimulationResults, url: string):
       (results.errorCount > 0 ? chalk.yellow(` — ${results.errorCount} ended with errors`) : "") +
       "\n",
   );
+
+  const rubricDetails = formatSimulationRubricReport(results);
+  if (rubricDetails) {
+    console.log(rubricDetails);
+    console.log("");
+  }
 
   if (results.caseMetricsSummary) {
     console.log(
@@ -635,6 +763,12 @@ export async function runSimulateCommand(
 
     const reporters = opts.reporter || ["console", "html"];
     const useConsole = reporters.includes("console");
+    const finalReporters =
+      opts.analyze && !reporters.includes("json") ? [...reporters, "json"] : reporters;
+
+    if (opts.analyze && !reporters.includes("json")) {
+      console.log(chalk.blue("ℹ Info: JSON reporter enabled automatically for report analysis."));
+    }
 
     let spinner: ReturnType<typeof ora> | undefined;
     if (useConsole) spinner = ora({ discardStdin: false });
@@ -658,7 +792,18 @@ export async function runSimulateCommand(
       printSimulationSummary(results, url);
     }
 
-    await outputReports(config, results, reporters, opts.outputDir, opts.open, "simulation");
+    const { jsonPath } = await outputReports(
+      config,
+      results,
+      finalReporters,
+      opts.outputDir,
+      opts.open,
+      "simulation",
+    );
+
+    if (opts.analyze && jsonPath) {
+      await runAnalyzeCommand(jsonPath, opts, command);
+    }
 
     // A case that never reached a verdict is not a pass, so it counts against
     // the exit code just as a failure does.

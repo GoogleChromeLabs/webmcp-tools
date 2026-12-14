@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadSimulations, parseSimulations } from "../simulate/loadSimulations.js";
+import type { Simulation } from "../types/simulations.js";
 
 const FILE = "simulations.json";
 
@@ -47,7 +48,7 @@ describe("parseSimulations", () => {
       {
         name: "Find and buy a leather jacket",
         userScenario: "You need a jacket.",
-        successCriteria: "One jacket was bought.",
+        rubrics: [{ criterion: "One jacket was bought." }],
         maxTurns: 8,
         maxDurationMs: 180000,
       },
@@ -136,17 +137,161 @@ describe("parseSimulations", () => {
 
     const [parsed] = parseSimulations([deterministic], FILE);
 
-    assert.strictEqual(parsed.successCriteria, undefined);
+    assert.deepStrictEqual(parsed.rubrics, []);
     assert.strictEqual(parsed.maxTurns, 1);
   });
 
-  it("requires assertions, successCriteria, or both", () => {
+  it("requires assertions, rubrics, or the legacy successCriteria", () => {
     const ungradable = validCase();
     delete ungradable.successCriteria;
 
     assert.throws(
       () => parseSimulations([ungradable], FILE),
-      /must define at least one of "assertions" or "successCriteria"/,
+      /must define at least one of "assertions", "rubrics", or "successCriteria"/,
+    );
+  });
+
+  it("parses rubrics written as string shorthands and as id/criterion objects", () => {
+    const withRubrics: Simulation = {
+      name: "Find and buy a leather jacket",
+      userScenario: "You need a jacket for a concert this weekend.",
+      maxTurns: 8,
+      rubrics: [
+        "  The Baseball Cap is no longer in the cart.  ",
+        { criterion: "  Checkout was not completed.  " },
+        { id: "  keeps-jacket  ", criterion: "  The Bomber Jacket is still in the cart.  " },
+      ],
+    };
+
+    const [parsed] = parseSimulations([withRubrics], FILE);
+
+    assert.deepStrictEqual(parsed.rubrics, [
+      { criterion: "The Baseball Cap is no longer in the cart." },
+      { criterion: "Checkout was not completed." },
+      { id: "keeps-jacket", criterion: "The Bomber Jacket is still in the cart." },
+    ]);
+  });
+
+  it("folds the legacy successCriteria into a single rubric", () => {
+    const [parsed] = parseSimulations([validCase()], FILE);
+
+    assert.deepStrictEqual(parsed.rubrics, [
+      { criterion: "Exactly one leather jacket was bought and checkout completed." },
+    ]);
+    assert.ok(!("successCriteria" in parsed), "the loader never carries the legacy alias forward");
+  });
+
+  it("rejects a case that defines both rubrics and successCriteria", () => {
+    assert.throws(
+      () =>
+        parseSimulations(
+          [
+            validCase({
+              rubrics: ["A jacket was added."],
+              successCriteria: "Checkout completed.",
+            }),
+          ],
+          FILE,
+        ),
+      /define either "rubrics" or "successCriteria", not both/,
+    );
+  });
+
+  it("requires a non-empty rubrics list when present", () => {
+    for (const rubrics of [[], "not an array", null, {}]) {
+      const invalid = validCase({ rubrics });
+      delete invalid.successCriteria;
+
+      assert.throws(() => parseSimulations([invalid], FILE), /"rubrics" must be a non-empty array/);
+    }
+
+    const emptyWithAssertions = validCase({
+      assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
+      rubrics: [],
+    });
+    delete emptyWithAssertions.successCriteria;
+    assert.throws(
+      () => parseSimulations([emptyWithAssertions], FILE),
+      /"rubrics" must be a non-empty array/,
+    );
+  });
+
+  it("rejects non-string or blank rubric entries", () => {
+    for (const entry of ["", "   ", 42, null, ["nested"]]) {
+      const invalid = validCase({ rubrics: [entry] });
+      delete invalid.successCriteria;
+
+      assert.throws(
+        () => parseSimulations([invalid], FILE),
+        /rubric #1 must be a non-empty criterion string or an object with a "criterion"/,
+      );
+    }
+  });
+
+  it("rejects a rubric whose criterion is blank", () => {
+    const blank = validCase({ rubrics: [{ id: "cap-out", criterion: "   " }] });
+    delete blank.successCriteria;
+
+    assert.throws(
+      () => parseSimulations([blank], FILE),
+      /rubric #1 must have a non-empty "criterion"/,
+    );
+  });
+
+  it("rejects a rubric whose id is blank or not a string", () => {
+    for (const id of ["", "   ", 123, null]) {
+      const invalid = validCase({ rubrics: [{ id, criterion: "Gone." }] });
+      delete invalid.successCriteria;
+
+      assert.throws(
+        () => parseSimulations([invalid], FILE),
+        /rubric #1 "id" must be a non-empty string when present/,
+      );
+    }
+  });
+
+  it("rejects a rubric id that is reused within one case, including after trimming", () => {
+    const duplicate = validCase({
+      rubrics: [
+        { id: "dupe", criterion: "One thing." },
+        { id: "  dupe  ", criterion: "Another thing." },
+      ],
+    });
+    delete duplicate.successCriteria;
+
+    assert.throws(
+      () => parseSimulations([duplicate], FILE),
+      /rubric id "dupe" is used more than once/,
+    );
+  });
+
+  it("rejects a rubric id that collides with another rubric's positional label", () => {
+    const collidesBefore = validCase({
+      rubrics: ["First rubric.", { id: "#1", criterion: "Second rubric." }],
+    });
+    delete collidesBefore.successCriteria;
+    assert.throws(
+      () => parseSimulations([collidesBefore], FILE),
+      /rubric id "#1" collides with the positional label of rubric #1/,
+    );
+
+    const collidesAfter = validCase({
+      rubrics: [{ id: "#2", criterion: "First rubric." }, "Second rubric."],
+    });
+    delete collidesAfter.successCriteria;
+    assert.throws(
+      () => parseSimulations([collidesAfter], FILE),
+      /rubric id "#2" collides with the positional label of rubric #2/,
+    );
+  });
+
+  it("rejects keys a rubric does not use", () => {
+    const stray = validCase({ rubrics: [{ id: "cap-out", criterion: "Gone.", weight: 2 }] });
+    delete stray.successCriteria;
+
+    assert.throws(
+      () => parseSimulations([stray], FILE),
+      /rubric #1 has keys it does not use: "weight"/,
     );
   });
 
@@ -282,14 +427,14 @@ describe("parseSimulations", () => {
     });
   });
 
-  it("points a list of criteria at the prose form", () => {
+  it("points a list of legacy successCriteria at rubrics", () => {
     assert.throws(
       () =>
         parseSimulations(
           [validCase({ successCriteria: ["A jacket was added.", "Checkout completed."] })],
           FILE,
         ),
-      /"successCriteria" must be a single prose string, not a list/,
+      /"successCriteria" must be a single prose string, not a list\. Use "rubrics" for a list of independently judged items\./,
     );
   });
 
@@ -445,7 +590,7 @@ describe("loadSimulations", () => {
     assert.strictEqual(parsed.length, 2);
     assert.strictEqual(parsed[0].name, "Find and add a leather jacket to the cart");
     assert.strictEqual(parsed[1].name, "Add a leather jacket and matching gloves to the cart");
-    assert.strictEqual(parsed[0].successCriteria, undefined);
+    assert.deepStrictEqual(parsed[0].rubrics, []);
     assert.strictEqual(
       parsed[0].userMessage,
       "Find a leather jacket and add one to my shopping bag.",
@@ -471,6 +616,8 @@ describe("loadSimulations", () => {
       selector: "#size-text",
       expect: { text: "Large" },
     });
+    assert.strictEqual(parsed[0].rubrics.length, 4);
+    assert.strictEqual(parsed[0].rubrics[0].id, "pesto-large");
     assert.strictEqual(parsed[1].name, "Revise an existing pizza and share it");
     assert.strictEqual(parsed[1].setup?.length, 5);
   });
@@ -484,8 +631,10 @@ describe("loadSimulations", () => {
 
     assert.strictEqual(parsed.length, 4);
     assert.strictEqual(parsed[0].name, "Prepare the only matching Tokyo hotel for confirmation");
+    assert.strictEqual(parsed[0].rubrics[0].id, "search-tokyo-stay");
     assert.strictEqual(parsed[2].name, "Recover from an obsolete Cleveland search");
     assert.strictEqual(parsed[2].setup?.length, 2);
+    assert.strictEqual(parsed[2].rubrics.length, 5);
   });
 
   it("reads and validates a file from disk", async () => {

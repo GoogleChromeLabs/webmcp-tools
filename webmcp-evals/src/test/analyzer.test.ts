@@ -192,6 +192,133 @@ describe("Analyzer Core Functions", () => {
         await fs.rm(tempDir, { recursive: true, force: true });
       }
     });
+
+    it("should deduplicate simulation step availableTools, strip thoughtSignature, and preserve rubricResults", async () => {
+      await fs.mkdir(tempDir, { recursive: true });
+      const jsonPath = path.join(tempDir, "report-sim-dedup.json");
+
+      const dummyTool1 = { functionName: "set_pizza_style", description: "Set pizza style" };
+      const dummyTool2 = { functionName: "share_pizza", description: "Share pizza" };
+
+      const reportData = {
+        config: { url: "http://test", simulationsFile: "simulations.json" },
+        results: {
+          results: [
+            {
+              simulation: {
+                name: "Pizza sim",
+                rubrics: [{ id: "bbq-style", criterion: "Pizza style set to BBQ." }],
+              },
+              runIndex: 1,
+              outcome: "fail",
+              verdict: {
+                passed: false,
+                rubricResults: [
+                  {
+                    id: "bbq-style",
+                    criterion: "Pizza style set to BBQ.",
+                    passed: false,
+                    reasoning: "Style remained Classic.",
+                    evidence: ["set_pizza_style was not called"],
+                  },
+                ],
+                turnsUsed: 1,
+                durationMs: 200,
+                endedBy: "user",
+              },
+              conversation: {
+                turns: [
+                  {
+                    index: 1,
+                    userMessage: "Make it BBQ",
+                    agentText: "Done",
+                    steps: [
+                      {
+                        text: "",
+                        availableTools: [dummyTool1, dummyTool2],
+                        toolCalls: [
+                          {
+                            toolName: "share_pizza",
+                            providerMetadata: {
+                              google: { thoughtSignature: "A".repeat(200) },
+                            },
+                          },
+                        ],
+                        toolResults: [
+                          {
+                            toolName: "share_pizza",
+                            output: "Share URL: https://example.test",
+                            providerMetadata: {
+                              google: { thoughtSignature: "B".repeat(200), keepMe: true },
+                            },
+                          },
+                        ],
+                      },
+                      {
+                        text: "Done",
+                        availableTools: [dummyTool1],
+                        toolCalls: [],
+                        toolResults: [],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      };
+
+      await fs.writeFile(jsonPath, JSON.stringify(reportData), "utf-8");
+
+      let capturedPromptPayload: any = null;
+      const mockModel = {
+        modelId: "mock-model",
+        specificationVersion: "v2" as const,
+        provider: "mock-provider",
+        doGenerate: async (options: any) => {
+          capturedPromptPayload = options;
+          return {
+            text: "Mocked simulation analysis.",
+            content: [{ type: "text" as const, text: "Mocked simulation analysis." }],
+            finishReason: "stop" as const,
+            usage: { promptTokens: 10, completionTokens: 10 },
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            responseMessages: [],
+          };
+        },
+      };
+
+      try {
+        const result = await analyzeEvalReport(jsonPath, { model: ANALYZER_MODEL_DEFAULT } as any, {
+          _testModel: mockModel,
+        });
+
+        assert.strictEqual(result, "Mocked simulation analysis.");
+        const systemMsg = capturedPromptPayload.prompt.find((msg: any) => msg.role === "system");
+        assert.match(systemMsg.content, /verdict\.rubricResults/);
+
+        const userMsg = capturedPromptPayload.prompt.find((msg: any) => msg.role === "user");
+        const jsonMatch = userMsg.content[0].text.match(/```json\n([\s\S]+?)\n```/);
+        assert.ok(jsonMatch);
+        const parsedPayload = JSON.parse(jsonMatch[1]);
+
+        const steps = parsedPayload.results.results[0].conversation.turns[0].steps;
+        assert.strictEqual(steps[0].availableTools, undefined);
+        assert.strictEqual(steps[1].availableTools, undefined);
+        assert.strictEqual(steps[0].toolCalls[0].providerMetadata, undefined);
+        assert.deepStrictEqual(steps[0].toolResults[0].providerMetadata, {
+          google: { keepMe: true },
+        });
+        assert.deepStrictEqual(parsedPayload.results.availableTools, [dummyTool1, dummyTool2]);
+        assert.strictEqual(
+          parsedPayload.results.results[0].verdict.rubricResults[0].id,
+          "bbq-style",
+        );
+      } finally {
+        await fs.rm(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe("loadWebMcpContext", () => {
