@@ -20,9 +20,7 @@ export class SearchStateService {
     const searchTerms = q ? q.split(/\s+/) : [];
 
     return this.productsResource.value().filter((p) => {
-      const matchesQuery =
-        searchTerms.length === 0 ||
-        searchTerms.every(
+      const matchesQuery = searchTerms.every(
           (term) =>
             p.name.toLowerCase().includes(term) ||
             p.description.toLowerCase().includes(term) ||

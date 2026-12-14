@@ -287,7 +287,7 @@
       description: "Navigates the boutique to find a product and opens its page.",
       inputSchema: { 
         type: "object", 
-        properties: { query: { type: "string" } },
+        properties: { query: { type: "string", description: "Product name or keyword to search for in the boutique catalog." } },
         required: ["query"]
       },
       execute: (params) => {
@@ -325,7 +325,7 @@
       description: "Adds an item to the cart and visually updates the UI bag icon.",
       inputSchema: { 
         type: "object", 
-        properties: { item_id: { type: "string" } },
+        properties: { item_id: { type: "string", description: "Catalog identifier of the product to reorder (e.g. 'DR-001')." } },
         required: ["item_id"]
       },
       execute: (params) => {

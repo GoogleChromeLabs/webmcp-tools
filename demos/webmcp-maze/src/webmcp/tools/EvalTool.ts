@@ -204,9 +204,8 @@ export function createEvalTool() {
       code: {
         type: "string",
         description:
-          "JavaScript code to execute. Runs as an async function body; may use await. " +
-          "Call tools via window.gameTools.executeTool(name, args). " +
-          "The result is a plain JS object — no JSON.parse needed.",
+          "Async JS function body that calls window.gameTools.executeTool(name, args) " +
+          "(returns plain objects) and ends with an explicit return.",
       },
     },
     required: ["code"],
@@ -215,23 +214,12 @@ export function createEvalTool() {
   return {
     name: "eval_code",
     description:
-      "Use this tool to SOLVE THE MAZE automatically by writing a JavaScript algorithm. " +
-      "This is the BEST tool when asked to 'solve', 'escape', 'find the exit', or 'play the game'. " +
-      "Write an algorithm that calls game tools in a loop until atExit is true — do NOT make moves one by one. " +
-      "\n\nThe code runs as an async function body (await is supported). " +
-      "Call tools via window.gameTools.executeTool(name, args) — returns a parsed JS object directly (no JSON.parse needed).\n" +
-      "\nTool signatures:\n" +
-      "  look({})                   -> { position:{row,col}, openDirections:string[], blockedDirections?:{[dir]:blockerType}, collectibleHere:string|null, inventory:string|null, atExit:bool, exitPosition:{row,col}|string, mazeSize:{rows,cols}, moveCount:number }\n" +
-      "  move({direction})          -> { success:bool, position?:{row,col}, atExit?:bool, moveCount?:number, reason?:string, blocker?:string }\n" +
-      "  pickup({})                 -> { success:bool, item?:string, reason?:string }\n" +
-      "  drop({})                   -> { success:bool, reason?:string }\n" +
-      "  use({direction})           -> { success:bool, reason?:string }\n" +
-      "  direction values: 'north' | 'south' | 'east' | 'west'\n" +
-      "  blockerType values: 'door_red' | 'door_blue' | 'door_green' | 'rock'\n" +
-      "  collectibleType values: 'key_red' | 'key_blue' | 'key_green' | 'dynamite'\n" +
-      "  Keys open matching doors; dynamite clears rocks. Call use({direction}) BEFORE move({direction}) to clear a blocker.\n" +
-      "\nIMPORTANT: The code runs inside a function body — values are NOT returned automatically. " +
-      "Always end with an explicit `return` statement. For async functions, use `return await myFn()`.",
+      "Solve or play the maze by running an async JS algorithm instead of single moves. " +
+      "Call window.gameTools.executeTool(name, args) in a loop until atExit is true (returns plain objects):\n" +
+      "look({}), move({direction}), pickup({}), drop({}), use({direction}).\n" +
+      "directions: north|south|east|west; blockers: door_red|door_blue|door_green|rock; " +
+      "items: key_red|key_blue|key_green|dynamite (call use before move to clear blockers).\n" +
+      "Always end with an explicit `return` (or `return await ...`).",
     inputSchema,
     execute(input, options): Promise<object> {
       const code = input.code;

@@ -155,6 +155,7 @@ export function structureTools(host: ToolHost): ToolSpec[] {
     }),
     defineTool({
       name: "resize_columns",
+      // oxlint-disable-next-line webmcp/no-interpolated-text -- build-time constant
       description: `Sets column widths in pixels, or fits columns to their widest value. New columns are ${DEFAULT_WIDTH} pixels wide.`,
       inputSchema: object(
         {

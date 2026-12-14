@@ -168,7 +168,7 @@ export const setFiltersTool = {
       departureTime: {
         type: "array",
         description:
-          "The departure time range in minutes from the start of the day (0-1439). For example, to filter for flights departing between 9:00 AM and 5:00 PM, you would use `[540, 1020]`.",
+          "Departure time range in minutes since midnight (0-1439), e.g. [540, 1020] for 9:00 AM–5:00 PM.",
         items: {
           type: "number",
         },
@@ -176,7 +176,7 @@ export const setFiltersTool = {
       arrivalTime: {
         type: "array",
         description:
-          "The arrival time range in minutes from the start of the day (0-1439). For example, to filter for flights arriving between 9:00 AM and 5:00 PM, you would use `[540, 1020]`.",
+          "Arrival time range in minutes since midnight (0-1439), e.g. [540, 1020] for 9:00 AM–5:00 PM.",
         items: {
           type: "number",
         },
@@ -259,7 +259,7 @@ export const searchFlightsTool = {
       destination: {
         type: "string",
         description:
-          "City or airport IATA code for the destination airport. Prefer city IATA codes when a specific airport is not provided. Example: 'RIO' for 'Rio de Janeiro'",
+          "City or airport IATA code for the destination. Prefer city IATA codes when a specific airport is not provided. Example: 'RIO' for 'Rio de Janeiro'",
         pattern: "^[A-Z]{3}$",
         minLength: 3,
         maxLength: 3,

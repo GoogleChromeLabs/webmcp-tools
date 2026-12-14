@@ -1,0 +1,13 @@
+{
+  "name": "webmcp-static-demos-lint",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@swissspidy/eslint-plugin-webmcp": "^0.5.2",
+    "eslint": "^10.0.1",
+    "eslint-plugin-html": "^8.2.1"
+  }
+}

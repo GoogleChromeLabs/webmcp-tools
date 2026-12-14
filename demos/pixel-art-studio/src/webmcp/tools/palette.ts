@@ -14,6 +14,7 @@ export function paletteTools({ studio }: ToolContext, helpers: Helpers): ToolSpe
   return [
     {
       name: "set_palette",
+      // oxlint-disable-next-line webmcp/no-interpolated-text -- build-time constant
       description: `Replace the working palette with a curated preset or a custom list of colors (max ${MAX_PALETTE}). Palette order defines the paint chars (0-9, a-z, A-Z, …). Existing pixels are not recolored.`,
       inputSchema: {
         type: "object",
