@@ -66,7 +66,7 @@ A curated list of awesome WebMCP demos, libraries, and tools.
   - **Example Prompt:** "Search BestPrice for an iPhone 16 and show me the most relevant results."
 - [WebMCP Smart Home](https://googlechromelabs.github.io/webmcp-tools/demos/smart-home/) - A sleek, interactive dashboard where an AI agent can dynamically reconfigure home control components (e.g., front door cameras, thermostats, smart lights, energy distribution) based on user intents.
   - **Example Prompt:** "Someone is at the door. Show me."
-- [WebMCP Page Agent](https://googlechromelabs.github.io/webmcp-tools/demos/page-agent/) - A Gemini-powered meta-demo that lets you control any WebMCP-enabled website using simple natural language commands.
+- [WebMCP Page Agent](https://googlechromelabs.github.io/webmcp-tools/demos/page-agent/) - A Gemini-powered demo that lets you control any WebMCP-enabled website using simple natural language commands.
   - **Example Prompt:** "Make me a large BBQ pizza with sauce, pineapple and extra bacon."
 - [webmcp.com](https://webmcp.com/) *(by Nekuda)* - A live directory of websites exposing WebMCP tools, with a tool map per site, an ecosystem adoption tracker, and a JSON API for agent-side discovery. Hosts [WindTunnel](https://webmcp.com/benchmark), an open benchmark of WebMCP against other agent interfaces.
   - **Example Prompt:** "Find WebMCP-enabled travel sites in the directory and show me what tools they expose."
@@ -80,6 +80,8 @@ A curated list of awesome WebMCP demos, libraries, and tools.
   contracts, and discover what any URL exposes before visiting it.
   - **Example Prompt:** "Search the WebMCP Registry for domains with a checkout tool" or 
     "What tools does webmcp-registry.dev expose?"
+- [WebMCP Window Agent](https://googlechromelabs.github.io/webmcp-tools/demos/window-agent/) - A Gemini-powered demo that lets you control any WebMCP-enabled website loaded in a separate window (Popup or Document Picture-in-Picture) using simple natural language commands.
+  - **Example Prompt:** "Make me a large BBQ pizza with sauce, pineapple and extra bacon."
 - [JSON-stat WebMCP Explorer](https://jsonstat.com/webmcp/) - A JSON-stat viewer that lets you fetch a dataset from an official statistical office (like Eurostat), view and filter its data as a list or a cross-tabulation and download them as CSV using a web interface or natural language.
   - **Example Prompt:** "Load dataset https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/lfsi_emp_a?lang=en&lastTimePeriod=3&indic_em=ACT&age=Y15-64&unit=THS_PER and select the data for Germany and Ireland and the last period available. Display a cross-tabulation with sex as rows and countries as columns and download a CSV file with this info."
 - [Stacktree](https://stacktr.ee/) - Private hosting for the HTML that AI agents generate. Registers `stacktree_publish_html` via `document.modelContext`, so a browser agent can hand over a complete HTML document and get back a live, shareable URL with no account or sign-in. Anonymous sites are unlisted and the response includes a claim URL to keep the page permanently in a free account.
