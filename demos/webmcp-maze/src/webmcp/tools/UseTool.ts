@@ -34,6 +34,41 @@ export function createUseTool(game: Game) {
     required: ["direction"],
   } as const;
 
+  const outputSchema = {
+    type: "object",
+    properties: {
+      success: {
+        type: "boolean",
+        description: "Whether the held item cleared the blocker.",
+      },
+      message: {
+        type: "string",
+        description: "Confirmation message on success.",
+      },
+      direction: {
+        type: "string",
+        enum: ["north", "south", "east", "west"],
+        description: "Direction in which the blocker was cleared.",
+      },
+      reason: {
+        type: "string",
+        description: "Explanation when using the item fails.",
+      },
+      holding: {
+        type: "string",
+        enum: ["key_red", "key_blue", "key_green", "dynamite"],
+        description: "Item currently held when it cannot clear the blocker.",
+      },
+      blocker: {
+        type: "string",
+        enum: ["door_red", "door_blue", "door_green", "rock"],
+        description: "Blocker encountered when the held item cannot clear it.",
+      },
+    },
+    required: ["success"],
+    additionalProperties: false,
+  } as const;
+
   return {
     name: "use",
     description:
@@ -41,6 +76,7 @@ export function createUseTool(game: Game) {
       "Keys open matching colored doors. Dynamite destroys rocks. " +
       "The item is consumed on success.",
     inputSchema,
+    outputSchema,
     async execute(input) {
       const dir = input.direction;
 

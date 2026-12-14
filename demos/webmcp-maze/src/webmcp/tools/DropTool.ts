@@ -19,6 +19,43 @@ export function createDropTool(game: Game): WebMCP.ModelContextTool {
     description:
       "Drop your currently held item at your current location. " +
       "The item will remain on this cell and can be picked up again later.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        success: {
+          type: "boolean",
+          description: "Whether the held item was dropped.",
+        },
+        item: {
+          type: "string",
+          enum: ["key_red", "key_blue", "key_green", "dynamite"],
+          description: "The item that was dropped on success.",
+        },
+        message: {
+          type: "string",
+          description: "Confirmation message on success.",
+        },
+        position: {
+          type: "object",
+          properties: {
+            row: { type: "integer", description: "Row index where dropped." },
+            col: {
+              type: "integer",
+              description: "Column index where dropped.",
+            },
+          },
+          required: ["row", "col"],
+          additionalProperties: false,
+          description: "Cell coordinates where the item was dropped.",
+        },
+        reason: {
+          type: "string",
+          description: "Explanation when dropping fails.",
+        },
+      },
+      required: ["success"],
+      additionalProperties: false,
+    },
     async execute() {
       if (game.player.inventory === null) {
         return {

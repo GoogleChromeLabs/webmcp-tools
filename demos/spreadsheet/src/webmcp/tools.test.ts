@@ -479,3 +479,105 @@ test("unexpected failures still come back as errors and roll back", (t) => {
   );
   assert.deepEqual(wb.active.widths, before);
 });
+
+test("every tool defines an outputSchema in the supported JSON Schema subset", () => {
+  const { tools } = setup();
+  const ALLOWED = new Set([
+    "type",
+    "enum",
+    "const",
+    "properties",
+    "required",
+    "additionalProperties",
+    "items",
+    "minItems",
+    "maxItems",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "title",
+    "description",
+    "format",
+    "default",
+    "examples",
+  ]);
+  const TYPES = new Set(["null", "boolean", "object", "array", "number", "integer", "string"]);
+
+  const checkSchema = (node: unknown, path: string, root = false) => {
+    if (typeof node === "boolean") {
+      assert.ok(!root, `${path} root must be an object`);
+      return;
+    }
+    assert.ok(
+      node && typeof node === "object" && !Array.isArray(node),
+      `${path} must be an object`,
+    );
+    const obj = node as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      assert.ok(ALLOWED.has(key), `${path} uses unsupported keyword "${key}"`);
+    }
+    if ("type" in obj) {
+      if (typeof obj.type === "string") {
+        assert.ok(TYPES.has(obj.type), `${path}.type invalid: ${obj.type}`);
+      } else {
+        assert.ok(Array.isArray(obj.type) && obj.type.length > 0, `${path}.type must be non-empty`);
+        assert.equal(new Set(obj.type).size, obj.type.length, `${path}.type must be distinct`);
+        for (const t of obj.type) {
+          assert.ok(
+            typeof t === "string" && TYPES.has(t),
+            `${path}.type invalid entry: ${String(t)}`,
+          );
+        }
+      }
+    }
+    if ("required" in obj) {
+      assert.ok(Array.isArray(obj.required), `${path}.required must be an array`);
+      assert.equal(
+        new Set(obj.required).size,
+        obj.required.length,
+        `${path}.required must be distinct`,
+      );
+      for (const r of obj.required) assert.equal(typeof r, "string", `${path}.required string`);
+    }
+    if ("items" in obj) {
+      assert.ok(!Array.isArray(obj.items), `${path}.items must not be an array`);
+      checkSchema(obj.items, `${path}.items`);
+    }
+    if ("properties" in obj) {
+      assert.ok(
+        obj.properties && typeof obj.properties === "object" && !Array.isArray(obj.properties),
+        `${path}.properties must be an object`,
+      );
+      for (const [k, v] of Object.entries(obj.properties as Record<string, unknown>)) {
+        checkSchema(v, `${path}.properties.${k}`);
+      }
+    }
+    if ("additionalProperties" in obj) {
+      checkSchema(obj.additionalProperties, `${path}.additionalProperties`);
+    }
+    if ("not" in obj) {
+      checkSchema(obj.not, `${path}.not`);
+    }
+    for (const kw of ["allOf", "anyOf", "oneOf"] as const) {
+      if (kw in obj) {
+        const arr = obj[kw];
+        assert.ok(Array.isArray(arr) && arr.length > 0, `${path}.${kw} must be a non-empty array`);
+        arr.forEach((sub, i) => checkSchema(sub, `${path}.${kw}[${i}]`));
+      }
+    }
+  };
+
+  for (const tool of tools) {
+    assert.ok(tool.outputSchema, `${tool.name} is missing outputSchema`);
+    checkSchema(JSON.parse(JSON.stringify(tool.outputSchema)), `${tool.name}.outputSchema`, true);
+  }
+});

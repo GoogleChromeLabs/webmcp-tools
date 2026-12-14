@@ -60,6 +60,14 @@ export class SearchComponent implements OnInit {
         },
         required: ["priceRange"]
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" }
+        },
+        required: ["success", "message"]
+      },
       execute: (params) => {
         const success = this.setPriceRange(params.priceRange);
         if (success) {
@@ -90,6 +98,14 @@ export class SearchComponent implements OnInit {
           }
         }
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" }
+        },
+        required: ["success", "message"]
+      },
       execute: (params) => {
         const product = findMatchingProduct(this.filteredProducts, params);
 
@@ -106,6 +122,32 @@ export class SearchComponent implements OnInit {
       name: "get_current_search_results",
       description: "Returns the current search results displayed on the page.",
       inputSchema: { type: "object", properties: {} },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" },
+          results: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                name: { type: "string" },
+                price: { type: "number" },
+                category: { type: "string" },
+                description: { type: "string" },
+                image: { type: "string" },
+                size: { type: "string" },
+                tags: { type: "array", items: { type: "string" } },
+                availability: { type: "integer" }
+              },
+              required: ["id", "name", "price", "category", "description", "image"]
+            }
+          }
+        },
+        required: ["success", "message", "results"]
+      },
       execute: () => {
         return { 
           success: true, 

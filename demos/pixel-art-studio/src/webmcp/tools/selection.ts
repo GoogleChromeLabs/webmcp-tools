@@ -13,10 +13,13 @@ import {
   DITHER,
   LAYER,
   LEGEND,
+  okResult,
   oneOf,
   RECT,
   ROWS,
+  SELECTION_INFO,
   str,
+  withError,
 } from "../schema";
 import { ditherSize, rowLengthWarning, type Helpers } from "../helpers";
 import { normalizeSvg, quantize, renderSvg } from "../svg";
@@ -31,6 +34,12 @@ export function selectionTools({ studio, view }: ToolContext, helpers: Helpers):
       name: "get_pixel_art_selection",
       description:
         'Return the rectangular or lasso selection the user drew with the mouse (bounds, pixel count; lasso also returns mask_rows). Use this when the user says "the selected area". Returns null when nothing is selected.',
+      outputSchema: withError({
+        type: "object",
+        properties: { selection: SELECTION_INFO },
+        required: ["selection"],
+        additionalProperties: false,
+      }),
       execute: () => ({
         result: { selection: helpers.selectionInfo() },
         summary: studio.selection
@@ -57,6 +66,7 @@ export function selectionTools({ studio, view }: ToolContext, helpers: Helpers):
           clear: bool("Remove the selection."),
         },
       },
+      outputSchema: okResult({ selection: SELECTION_INFO }, ["selection"]),
       execute: (input) => {
         if (input.clear) studio.selection = null;
         else if (input.all) studio.setRectSelection(0, 0, studio.w, studio.h);
@@ -112,6 +122,14 @@ export function selectionTools({ studio, view }: ToolContext, helpers: Helpers):
         },
         required: ["mode"],
       },
+      outputSchema: okResult(
+        {
+          changed: { type: "integer", minimum: 0 },
+          selection: SELECTION_INFO,
+          warning: { type: "string" },
+        },
+        ["changed", "selection"],
+      ),
       execute: async (input, { signal }) => {
         const selection = studio.selection;
         if (!selection)
@@ -241,6 +259,19 @@ export function selectionTools({ studio, view }: ToolContext, helpers: Helpers):
           layer: LAYER,
         },
       },
+      outputSchema: withError({
+        type: "object",
+        properties: {
+          x: { type: "integer" },
+          y: { type: "integer" },
+          width: { type: "integer", minimum: 0 },
+          height: { type: "integer", minimum: 0 },
+          rows: { type: "array", items: { type: "string" } },
+          legend: { type: "object", additionalProperties: { type: "string" } },
+        },
+        required: ["x", "y", "width", "height", "rows", "legend"],
+        additionalProperties: false,
+      }),
       execute: (input) => {
         const region = helpers.regionOf(
           input.width

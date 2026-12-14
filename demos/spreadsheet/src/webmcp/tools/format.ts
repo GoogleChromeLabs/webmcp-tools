@@ -13,7 +13,17 @@ import {
   type FormatPatch,
   type RuleCondition,
 } from "../../model/workbook.ts";
-import { readColor, readRange, RETURNS_CONTENT, ruleInfo, where } from "../refs.ts";
+import {
+  outputWithError,
+  readColor,
+  readRange,
+  RETURNS_CONTENT,
+  RULE_INFO_PROPERTIES,
+  RULE_INFO_REQUIRED,
+  ruleInfo,
+  SHEET_ERROR_DETAILS,
+  where,
+} from "../refs.ts";
 import { defineTool, type ToolHost, type ToolSpec } from "../runtime.ts";
 import { bool, int, num, object, oneOf, str } from "../schema.ts";
 
@@ -74,6 +84,17 @@ export function formatTools(host: ToolHost): ToolSpec[] {
           ),
         },
         ["range"],
+      ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            formatted: { type: "string" },
+            changed: { type: "array", items: { type: "string" } },
+          },
+          required: ["formatted", "changed"],
+        },
+        SHEET_ERROR_DETAILS,
       ),
       execute: ({ range, ...formats }) => {
         const changed = Object.entries(formats).flatMap(([key, value]) =>
@@ -141,6 +162,17 @@ export function formatTools(host: ToolHost): ToolSpec[] {
         },
         ["range", "condition"],
       ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            ...RULE_INFO_PROPERTIES,
+            sheet: { type: "string" },
+          },
+          required: [...RULE_INFO_REQUIRED, "sheet"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: (input) => {
         const { condition } = input;
         const target = readRange(wb, input.range);
@@ -197,6 +229,31 @@ export function formatTools(host: ToolHost): ToolSpec[] {
         id: str("Id of the rule to remove, like rule2. get_workbook_info lists the rules."),
         range: str("Remove every rule that overlaps this range instead, like G2:G20 or Sales!A:Z."),
       }),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            removed: { type: "array", items: { type: "string" } },
+            sheet: { type: "string" },
+          },
+          required: ["removed", "sheet"],
+        },
+        {
+          ...SHEET_ERROR_DETAILS,
+          rules: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                sheet: { type: "string" },
+                id: { type: "string" },
+                range: { type: "string" },
+              },
+              required: ["sheet", "id", "range"],
+            },
+          },
+        },
+      ),
       execute: ({ id, range }) => {
         if (id !== undefined && range !== undefined)
           throw new SpreadsheetError("Pass id or range, not both.");

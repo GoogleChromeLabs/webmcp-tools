@@ -6,7 +6,14 @@
 /** Tools that change a sheet's grid: insert and delete rows and columns, and resize columns. */
 import { columnName, MAX_COLS, MAX_ROWS, quoteSheet, type Range } from "../../engine/address.ts";
 import { DEFAULT_WIDTH, SpreadsheetError, type Sheet } from "../../model/workbook.ts";
-import { plural, readColumn, readColumns, RETURNS_CONTENT } from "../refs.ts";
+import {
+  outputWithError,
+  plural,
+  readColumn,
+  readColumns,
+  RETURNS_CONTENT,
+  SHEET_ERROR_DETAILS,
+} from "../refs.ts";
 import { defineTool, type ToolHost, type ToolSpec } from "../runtime.ts";
 import { bool, int, object, str } from "../schema.ts";
 
@@ -46,6 +53,14 @@ export function structureTools(host: ToolHost): ToolSpec[] {
         },
         ["row"],
       ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: { inserted: { type: "string" } },
+          required: ["inserted"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: ({ row, count, sheet: name }) => {
         const sheet = wb.sheet(name);
         if (row > sheet.rows + 1)
@@ -76,6 +91,14 @@ export function structureTools(host: ToolHost): ToolSpec[] {
         },
         ["column"],
       ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: { inserted: { type: "string" } },
+          required: ["inserted"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: ({ column, count, sheet: name }) => {
         const sheet = wb.sheet(name);
         const col = readColumn(column);
@@ -104,6 +127,14 @@ export function structureTools(host: ToolHost): ToolSpec[] {
           sheet: SHEET,
         },
         ["row"],
+      ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: { deleted: { type: "string" } },
+          required: ["deleted"],
+        },
+        SHEET_ERROR_DETAILS,
       ),
       execute: ({ row, count, sheet: name }) => {
         const sheet = wb.sheet(name);
@@ -135,6 +166,14 @@ export function structureTools(host: ToolHost): ToolSpec[] {
         },
         ["column"],
       ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: { deleted: { type: "string" } },
+          required: ["deleted"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: ({ column, count, sheet: name }) => {
         const sheet = wb.sheet(name);
         const col = readColumn(column);
@@ -163,6 +202,17 @@ export function structureTools(host: ToolHost): ToolSpec[] {
           fit_to_content: bool("Fit each column to its widest value instead of a fixed width."),
         },
         ["columns"],
+      ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            columns: { type: "string" },
+            widths: { type: "object", additionalProperties: { type: "number" } },
+          },
+          required: ["columns", "widths"],
+        },
+        SHEET_ERROR_DETAILS,
       ),
       execute: ({ columns, width, fit_to_content }) => {
         if (width === undefined && !fit_to_content)

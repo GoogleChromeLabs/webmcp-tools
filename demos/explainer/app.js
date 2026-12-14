@@ -363,6 +363,7 @@
           title: spec.title,
           description: spec.description,
           inputSchema: spec.inputSchema,
+          outputSchema: spec.outputSchema,
           annotations: spec.annotations || {},
           execute: wrappedExecute,
         });
@@ -392,6 +393,14 @@
       },
       required: ["startDate", "endDate"],
     },
+    outputSchema: {
+      type: "object",
+      description: "Available 24h HH:MM time slots keyed by ISO date.",
+      additionalProperties: {
+        type: "array",
+        items: { type: "string" },
+      },
+    },
     annotations: { readOnlyHint: true },
     async execute({ startDate, endDate }) {
       const out = {};
@@ -415,6 +424,17 @@
         email: { type: "string", format: "email", description: "Confirmation email address." },
       },
       required: ["date", "time", "name", "email"],
+    },
+    outputSchema: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        confirmationId: { type: "string" },
+        date: { type: "string", format: "date" },
+        time: { type: "string" },
+        error: { type: "string" },
+      },
+      required: ["ok"],
     },
     annotations: { readOnlyHint: false },
     async execute({ date, time, name, email }) {
@@ -440,6 +460,15 @@
         confirmationId: { type: "string", description: "Confirmation id returned by bookSlot, e.g. 'BK-AB12CD'." },
       },
       required: ["confirmationId"],
+    },
+    outputSchema: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        cancelled: { type: "string" },
+        error: { type: "string" },
+      },
+      required: ["ok"],
     },
     annotations: { readOnlyHint: false },
     execute({ confirmationId }) {

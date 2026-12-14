@@ -211,6 +211,16 @@
     document.modelContext.registerTool({
         name: "get_machine_specifications",
         description: "Provides technical dimensions, height, and water tank capacity for the Alchemist machine.",
+        outputSchema: {
+            type: "object",
+            properties: {
+                product: { type: "string" },
+                height: { type: "string" },
+                water_tank_capacity: { type: "string" },
+                cabinet_fit: { type: "string" }
+            },
+            required: ["product", "height", "water_tank_capacity", "cabinet_fit"]
+        },
         execute: () => {
         const specsSection = document.getElementById('specs-section');
         if (specsSection) {

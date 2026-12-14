@@ -49,6 +49,14 @@ export class CartModalComponent {
           }
         }
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" }
+        },
+        required: ["success", "message"]
+      },
       execute: (params) => {
         const products = this.cartService.cart().map(item => item.product);
         const product = findMatchingProduct(products, params);
@@ -66,6 +74,14 @@ export class CartModalComponent {
       name: "start_checkout",
       description: "Processes the items in the cart and completes the order. Only available when the cart is open and in summary state.",
       inputSchema: { type: "object", properties: {} },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" }
+        },
+        required: ["success", "message"]
+      },
       execute: () => {
         if (this.checkoutState !== 'summary') {
           return { success: false, message: "Checkout already in progress or completed." };
@@ -80,6 +96,14 @@ export class CartModalComponent {
       name: "confirm_order",
       description: "Closes the checkout success screen. Only available after a successful checkout.",
       inputSchema: { type: "object", properties: {} },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" }
+        },
+        required: ["success", "message"]
+      },
       execute: () => {
         if (this.checkoutState !== 'success') {
           return { success: false, message: "Order not yet successful." };
@@ -112,6 +136,14 @@ export class CartModalComponent {
         },
         required: ["option"]
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" }
+        },
+        required: ["success", "message"]
+      },
       execute: (params) => {
         let idx = params.index;
         if (typeof idx !== 'number' && params.productId) {
@@ -137,6 +169,32 @@ export class CartModalComponent {
       name: "get_cart",
       description: "Returns the list of items in the cart, their delivery options, subtotal, applied discounts, and final total price.",
       inputSchema: { type: "object", properties: {} },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          items: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                index: { type: "integer" },
+                productId: { type: "string" },
+                name: { type: "string" },
+                price: { type: "number" },
+                category: { type: "string" },
+                deliveryOption: { type: "string", enum: ["ship", "pickup"] },
+                eligibleForPickup: { type: "boolean" }
+              },
+              required: ["index", "productId", "name", "price", "category", "deliveryOption", "eligibleForPickup"]
+            }
+          },
+          subtotal: { type: "number" },
+          discount: { type: "number" },
+          totalPrice: { type: "number" }
+        },
+        required: ["success", "items", "subtotal", "discount", "totalPrice"]
+      },
       execute: () => {
         return {
           success: true,
