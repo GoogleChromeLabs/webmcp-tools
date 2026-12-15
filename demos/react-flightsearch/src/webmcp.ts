@@ -47,54 +47,48 @@ export const listFlightsTool = {
   description: "Returns the flights currently visible on the results page after all filters have been applied.",
   inputSchema: {},
   outputSchema: {
-    type: "object",
-    properties: {
-      result: {
-        type: "array",
-        description: "The list of flights.",
-        items: {
-          type: "object",
-          properties: {
-            id: {
-              type: "number",
-              description: "The unique identifier for the flight.",
-            },
-            airline: {
-              type: "string",
-              description: "The airline of the flight.",
-            },
-            origin: { type: "string", description: "The origin airport." },
-            destination: {
-              type: "string",
-              description: "The destination airport.",
-            },
-            departureTime: {
-              type: "string",
-              description: "The departure time.",
-            },
-            arrivalTime: { type: "string", description: "The arrival time." },
-            duration: {
-              type: "string",
-              description: "The duration of the flight.",
-            },
-            stops: { type: "number", description: "The number of stops." },
-            price: { type: "number", description: "The price of the flight." },
-          },
-          required: [
-            "id",
-            "airline",
-            "origin",
-            "destination",
-            "departureTime",
-            "arrivalTime",
-            "duration",
-            "stops",
-            "price",
-          ],
+    type: "array",
+    description: "The list of flights.",
+    items: {
+      type: "object",
+      properties: {
+        id: {
+          type: "number",
+          description: "The unique identifier for the flight.",
         },
+        airline: {
+          type: "string",
+          description: "The airline of the flight.",
+        },
+        origin: { type: "string", description: "The origin airport." },
+        destination: {
+          type: "string",
+          description: "The destination airport.",
+        },
+        departureTime: {
+          type: "string",
+          description: "The departure time.",
+        },
+        arrivalTime: { type: "string", description: "The arrival time." },
+        duration: {
+          type: "string",
+          description: "The duration of the flight.",
+        },
+        stops: { type: "number", description: "The number of stops." },
+        price: { type: "number", description: "The price of the flight." },
       },
+      required: [
+        "id",
+        "airline",
+        "origin",
+        "destination",
+        "departureTime",
+        "arrivalTime",
+        "duration",
+        "stops",
+        "price",
+      ],
     },
-    required: ["result"],
   },
   annotations: {
     readOnlyHint: true,

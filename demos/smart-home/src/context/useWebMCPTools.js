@@ -38,6 +38,19 @@ export function useWebMCPTools({
     name: 'getPlaylistQueue',
     description:
       'Returns the list of songs and artist metadata currently queued in the Living Room Soniq collaborative party playlist.',
+    outputSchema: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          position: { type: 'integer' },
+          title: { type: 'string' },
+          artist: { type: 'string' },
+          duration: { type: 'string' },
+        },
+        required: ['position', 'title', 'artist', 'duration'],
+      },
+    },
     annotations: getToolAnnotations({
       readOnlyHint: true,
       untrustedContentHint: true,
@@ -158,6 +171,18 @@ export function useWebMCPTools({
     name: 'getGuestMessages',
     description:
       'Reads visitor and guest sticky notes left on the smart home digital message board.',
+    outputSchema: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          author: { type: 'string' },
+          timestamp: { type: 'string' },
+          text: { type: 'string' },
+        },
+        required: ['author', 'timestamp', 'text'],
+      },
+    },
     annotations: getToolAnnotations({
       readOnlyHint: true,
       untrustedContentHint: true,
