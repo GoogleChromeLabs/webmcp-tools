@@ -79,6 +79,8 @@ export type WebmcpConfig = ExtensionConfigOptions & {
   debug?: boolean;
   runs?: number;
   maxSteps?: number;
+  /** Run the built-in agent in code mode via `@swissspidy/webmcp-codemode` (cannot be combined with `--extension`). */
+  codemode?: boolean;
   /** Custom system prompt text (replaces default SYSTEM_PROMPT when set). */
   systemPrompt?: string;
   /** Override the date injected into the default system prompt (e.g. `"2026-09-30"`). */
@@ -114,6 +116,8 @@ export type SimulationConfig = ExtensionConfigOptions & {
   runs?: number;
   /** Cap on the agent's tool-calling steps within one turn. */
   maxSteps?: number;
+  /** Run the built-in agent in code mode via `@swissspidy/webmcp-codemode` (cannot be combined with `--extension`). */
+  codemode?: boolean;
   /** Custom system prompt text for the built-in agent (replaces default SYSTEM_PROMPT). */
   systemPrompt?: string;
   /** Override the date injected into the default agent system prompt (e.g. `"2026-09-30"`). */

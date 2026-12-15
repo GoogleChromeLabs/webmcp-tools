@@ -33,6 +33,7 @@
     "@ai-sdk/google": "^4.0.107",
     "@ai-sdk/openai": "^4.0.104",
     "@google/genai": "^3.0.0",
+    "@swissspidy/webmcp-codemode": "^0.2.1",
     "@types/cli-progress": "^3.11.6",
     "ai": "^7.0.156",
     "chalk": "^6.0.0",
