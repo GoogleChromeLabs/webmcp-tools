@@ -300,6 +300,8 @@ describe("executeExtensionBrowserEvals", () => {
       [["ext-1", "addTopping", { topping: "pepperoni" }, "completed", "number"]],
     );
     assert.strictEqual(metrics.attempted, 1);
+    assert.strictEqual(metrics.callEfficiency, 1);
+    assert.strictEqual(metrics.argumentAccuracy, 1);
     // The extension uses its own model, which the harness cannot observe.
     assert.ok(!("llmSteps" in metrics));
     assert.ok(!("tokenUsage" in metrics));
@@ -310,6 +312,10 @@ describe("executeExtensionBrowserEvals", () => {
     assert.strictEqual(summary.totalDurationMs, metrics.durationMs);
     assert.strictEqual(summary.attempted, 1);
     assert.strictEqual(summary.toolSuccessRate, 1);
+    assert.strictEqual(summary.casesWithCallEfficiency, 1);
+    assert.strictEqual(summary.callEfficiency, 1);
+    assert.strictEqual(summary.casesWithArgumentAccuracy, 1);
+    assert.strictEqual(summary.argumentAccuracy, 1);
     assert.deepStrictEqual(
       summary.toolBreakdown?.map((tool) => tool.functionName),
       ["addTopping"],
@@ -405,6 +411,8 @@ describe("executeExtensionBrowserEvals", () => {
     assert.strictEqual(typeof results.results[0]?.metrics?.durationMs, "number");
     assert.deepStrictEqual(results.results[0]?.metrics?.toolAttempts, []);
     assert.strictEqual(results.results[0]?.metrics?.attempted, 0);
+    assert.strictEqual(results.results[0]?.metrics?.callEfficiency, undefined);
+    assert.strictEqual(results.results[0]?.metrics?.argumentAccuracy, undefined);
     assert.strictEqual(results.caseMetricsSummary?.toolSuccessRate, null);
   });
 
@@ -754,9 +762,13 @@ describe("executeSimulations with extension agent", () => {
     );
     assert.ok(!("llmSteps" in metrics));
     assert.ok(!("tokenUsage" in metrics));
+    assert.ok(!("callEfficiency" in metrics));
+    assert.ok(!("argumentAccuracy" in metrics));
     const summary = results.caseMetricsSummary;
     assert.strictEqual(summary?.attempted, 1);
     assert.strictEqual(summary?.toolSuccessRate, 1);
+    assert.ok(!("callEfficiency" in (summary ?? {})));
+    assert.ok(!("argumentAccuracy" in (summary ?? {})));
     // Goal-oriented, so recovery is reported; no attempt failed, so there is no rate.
     assert.strictEqual(summary?.casesWithFailedAttempts, 0);
     assert.strictEqual(summary?.recoveryRate, null);

@@ -115,7 +115,7 @@ npx webmcp-evals local -b gemini -m gemini-3.5-flash -t examples/pizza-maker/sch
 
 `local` exits with code 1 when any case fails or errors, so CI jobs and scripts can gate on the run. Tool `annotations` (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`) in `schema.json` are surfaced to the model automatically.
 
-Reports include [case metrics](#case-metrics): case duration, tool calls, LLM steps, and token usage.
+Reports include [case metrics](#case-metrics): case duration, tool calls, call efficiency, argument accuracy, LLM steps, and token usage.
 
 ---
 
@@ -149,7 +149,7 @@ npx webmcp-evals browser -u https://example.com/demo -e examples/pizza-maker/eva
 
 Like `simulate`, `browser` exits with code 1 when any case fails or errors, so CI jobs and scripts can check the exit code.
 
-Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, LLM steps, and token usage.
+Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, call efficiency, argument accuracy, LLM steps, and token usage.
 
 ---
 
@@ -266,6 +266,8 @@ Reports also show what each case cost, to help you spot slow tool handlers, tool
 | ------------------------------------ | ----------------- | --------- | --------------------- | ---------- | ---------------------- |
 | Case duration                        | Yes               | Yes       | Yes                   | Yes        | Yes                    |
 | Tool calls                           | Yes               | Yes       | Yes                   | Yes        | Yes                    |
+| Call efficiency                      | Yes               | Yes       | Yes                   | No         | No                     |
+| Argument accuracy                    | Yes               | Yes       | Yes                   | No         | No                     |
 | Tool outcomes and tool success rate  | No (no live page) | Yes       | Yes                   | Yes        | Yes                    |
 | Per-tool breakdown and tool duration | No (no live page) | Yes       | Yes                   | Yes        | Yes                    |
 | Recovery                             | No                | No        | No                    | Yes        | Yes                    |
@@ -296,6 +298,10 @@ Two kinds of calls are not counted as agent tool calls. Calls that `webmcp-evals
 
 **Recovery** is reported by `simulate` only. Of the case runs that got a verdict and had at least one tool call that reported a failure or ended in an error, it is the share that still passed. `browser` does not report it: there a pass means that the calls matched the expected trajectory, and a retry after a failed call changes that match, so the number would describe the matcher instead of the tools.
 
+**Call efficiency** is reported by `local` and `browser` (trajectory-matched evals). For a no-call case (`expectedCall` is `null`, or `[]` in `"exact"` mode without `maxCalls`), it is `1` when no tool calls were made and `0` otherwise. Otherwise it is `0` when no calls were made, or `min(1, expectedCalls / effectiveCalls)` where `effectiveCalls` is `min(actualCalls, expectedCalls)` when `matchMode` is `"prefix"` and `actualCalls` in `"exact"` mode (under-calling caps at `1` while missing calls lower argument accuracy and fail the case). Skipped or failing `optional` expected calls are excluded, and passing `optional` calls count toward `expectedCalls`.
+
+**Argument accuracy** is reported by `local` and `browser`. Across active expected calls (excluding skipped or failing `optional` calls), each actual call is paired to at most one expected call of the same tool (within the expected prefix in `"prefix"` mode), and the score is field-weighted across all active expected calls: `sum(matchedFields) / sum(max(1, expectedFields))` (an expected call with no argument constraints scores `1/1` when paired). For a no-call case, it is `1` when no tool calls were made and `0` otherwise. Both metrics are omitted on errored runs and on open-ended cases with no active expected calls (`matchMode: "prefix"` or `maxCalls`).
+
 **LLM steps** are the steps of the agent's model that finished. A step is one request to the model and the tool calls it asked for. A request that fails is not a step, and neither is a step that was cut off while one of its tool calls was still running. A case run in which the agent ran but no step finished reports 0.
 
 **Token usage** is the input, output, and total tokens of those steps, as the model provider reports them. In `simulate`, LLM steps and token usage cover the agent only, not the simulated user or the judge.
@@ -305,9 +311,9 @@ Where to find them:
 - **HTML report**: the summary shows the totals and the per-tool breakdown, and every run has a "Case metrics" box, which lists the run's tool calls when there is a page.
 - **Console**: the totals, then one row per case run, then one row per tool.
 - **JSON report**: each entry of `results.results` has `metrics`, and `results.caseMetricsSummary` has the totals.
-  - `metrics` has `durationMs`, `llmSteps`, `tokenUsage`, `attempted`, and — when tools ran on a live page — the `toolAttempts` list and the outcome counts `completed`, `errors`, `reportedFailures`, `pending`, and `unanswered`. `completed` counts every call the tool answered, so succeeded is `completed - reportedFailures`. `unanswered` counts the pending calls that are not a form waiting to be submitted.
+  - `metrics` has `durationMs`, `llmSteps`, `tokenUsage`, `attempted`, `callEfficiency`, `argumentAccuracy` (`local` and `browser` only), and — when tools ran on a live page — the `toolAttempts` list and the outcome counts `completed`, `errors`, `reportedFailures`, `pending`, and `unanswered`. `completed` counts every call the tool answered, so succeeded is `completed - reportedFailures`. `unanswered` counts the pending calls that are not a form waiting to be submitted.
   - In `local` and `browser` reports, `results.results` has one entry for each step of a case, and every entry of a case repeats the same `metrics`. Count a case once, or read `caseMetricsSummary`.
-  - `caseMetricsSummary` has `caseCount`, `totalDurationMs`, `totalLlmSteps`, `tokenUsage`, `attempted`, and — when tools ran on a live page — the outcome counts, `toolSuccessRate`, and `toolBreakdown`. Each total comes with the number of case runs it covers, for example `casesWithDuration` or `casesWithToolAttempts`. `simulate` reports add `casesWithFailedAttempts`, `recoveredCases`, and `recoveryRate`.
+  - `caseMetricsSummary` has `caseCount`, `totalDurationMs`, `totalLlmSteps`, `tokenUsage`, `attempted`, and — for `local` and `browser` — `casesWithCallEfficiency`, `callEfficiency`, `casesWithArgumentAccuracy`, and `argumentAccuracy`; and — when tools ran on a live page — the outcome counts, `toolSuccessRate`, and `toolBreakdown`. Each total comes with the number of case runs it covers, for example `casesWithDuration` or `casesWithToolAttempts`. `simulate` reports add `casesWithFailedAttempts`, `recoveredCases`, and `recoveryRate`.
   - In `simulate` reports, `conversation.turns` also has the `llmSteps` and `tokenUsage` of each turn.
 
 A measurement that is not available is left out or shown as unavailable. It is never shown as zero. When case runs are added up, a token count is included only if every case run that reported token usage reported that count. A case that fails part-way keeps what was measured until then.

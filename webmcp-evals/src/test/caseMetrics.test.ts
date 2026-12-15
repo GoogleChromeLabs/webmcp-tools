@@ -9,10 +9,12 @@ import { buildTestResults } from "../evaluator/browserEvaluator.js";
 import {
   buildCaseRunMetrics,
   type CaseMetricsRow,
+  scoreTrajectoryMetrics,
   sumLlmMetrics,
   summarizeCaseMetrics,
   toolSuccessRate,
 } from "../evaluator/caseMetrics.js";
+import { evaluateExecutionTrajectory } from "../utils.js";
 import { renderReport, renderWebmcpReport } from "../report/report.js";
 import {
   extractTokenUsage,
@@ -873,5 +875,273 @@ describe("case metrics in the HTML reports", () => {
     assert.doesNotMatch(html, /LLM steps:/);
     assert.doesNotMatch(html, /tokens:/);
     assert.doesNotMatch(renderWebmcpReport(mockBrowserConfig, results), /uses its own model/);
+  });
+});
+
+describe("call efficiency and argument accuracy", () => {
+  it("scores exact, extra-call, prefix-mode, and zero-call trajectories", () => {
+    const expected = [
+      { functionName: "search", arguments: { query: "shoes", maxPrice: { $lte: 120 } } },
+    ];
+
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(expected, [
+        { functionName: "search", args: { query: "shoes", maxPrice: 99 } },
+      ]),
+      { callEfficiency: 1, argumentAccuracy: 1 },
+    );
+
+    // Extra call halves efficiency in exact mode while picking the best-matching call for arg accuracy.
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(expected, [
+        { functionName: "search", args: { query: "shoes", maxPrice: 200 } },
+        { functionName: "search", args: { query: "shoes", maxPrice: 100 } },
+      ]),
+      { callEfficiency: 0.5, argumentAccuracy: 1 },
+    );
+
+    // Prefix mode ignores trailing calls in efficiency.
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(
+        expected,
+        [
+          { functionName: "search", args: { query: "shoes", maxPrice: 150 } },
+          { functionName: "get_cart", args: {} },
+        ],
+        { matchMode: "prefix" },
+      ),
+      { callEfficiency: 1, argumentAccuracy: 0.5 },
+    );
+
+    // Expected a call, got none.
+    assert.deepStrictEqual(scoreTrajectoryMetrics(expected, []), {
+      callEfficiency: 0,
+      argumentAccuracy: 0,
+    });
+  });
+
+  it("scores no-call cases and calls without argument constraints", () => {
+    assert.deepStrictEqual(scoreTrajectoryMetrics(null, []), {
+      callEfficiency: 1,
+      argumentAccuracy: 1,
+    });
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(null, [{ functionName: "search", args: { q: "x" } }]),
+      { callEfficiency: 0, argumentAccuracy: 0 },
+    );
+    assert.deepStrictEqual(scoreTrajectoryMetrics([], []), {
+      callEfficiency: 1,
+      argumentAccuracy: 1,
+    });
+
+    // Unconstrained arguments count as 1/1 when the expected tool was called, 0/1 otherwise.
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(
+        [{ functionName: "get_cart" }],
+        [{ functionName: "get_cart", args: {} }],
+      ),
+      { callEfficiency: 1, argumentAccuracy: 1 },
+    );
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics([{ functionName: "get_cart" }], [{ functionName: "other", args: {} }]),
+      { callEfficiency: 1, argumentAccuracy: 0 },
+    );
+  });
+
+  it("handles nested ordered/unordered groups and optional expected calls", () => {
+    const optionalCall = { functionName: "get_summary", optional: true };
+    const expected = [
+      {
+        unordered: [
+          { functionName: "set_crust", arguments: { crust: "thin" } },
+          { functionName: "add_topping", arguments: { topping: "basil" } },
+        ],
+      },
+      optionalCall,
+    ];
+
+    // Skipped optional does not penalize efficiency or argument accuracy.
+    const withoutOptional = [
+      { functionName: "add_topping", args: { topping: "basil" } },
+      { functionName: "set_crust", args: { crust: "thin" } },
+    ];
+    const trajWithout = evaluateExecutionTrajectory(expected, withoutOptional);
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(expected, withoutOptional, { trajectories: trajWithout }),
+      { callEfficiency: 1, argumentAccuracy: 1 },
+    );
+
+    // Matched optional is counted in active expected calls so taking it stays 100% efficient.
+    const withOptional = [...withoutOptional, { functionName: "get_summary", args: {} }];
+    const trajWith = evaluateExecutionTrajectory(expected, withOptional);
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(expected, withOptional, { trajectories: trajWith }),
+      { callEfficiency: 1, argumentAccuracy: 1 },
+    );
+  });
+
+  it("rolls up call efficiency and argument accuracy and renders them in HTML reports", () => {
+    const m1 = buildCaseRunMetrics({
+      durationMs: 50,
+      toolCalls: 1,
+      callEfficiency: 1,
+      argumentAccuracy: 1,
+    });
+    const m2 = buildCaseRunMetrics({
+      durationMs: 70,
+      toolCalls: 2,
+      callEfficiency: 0.5,
+      argumentAccuracy: 0.5,
+    });
+    // Errored case omits both metrics and is not counted as zero in the mean.
+    const errored = buildCaseRunMetrics({ durationMs: 20 });
+
+    const rows = [
+      caseRow("clean", m1, "pass"),
+      caseRow("noisy", m2, "fail"),
+      caseRow("crashed", errored, "error"),
+    ];
+    const summary = summarizeCaseMetrics(rows);
+    assert.strictEqual(summary?.casesWithCallEfficiency, 2);
+    assert.strictEqual(summary?.callEfficiency, 0.75);
+    assert.strictEqual(summary?.casesWithArgumentAccuracy, 2);
+    assert.strictEqual(summary?.argumentAccuracy, 0.75);
+
+    const html = renderReport(mockConfig, resultsOf(rows));
+    assert.match(html, /call efficiency: average 75\.0% \(2\/3 case runs\)/);
+    assert.match(html, /argument accuracy: average 75\.0% \(2\/3 case runs\)/);
+    assert.match(
+      html,
+      /duration: 70 ms · tool calls: 2 · call efficiency: 50\.0% · argument accuracy: 50\.0%/,
+    );
+    assert.match(
+      html,
+      /Call efficiency compares expected calls to calls made; argument accuracy is the share of expected argument fields matched\./,
+    );
+  });
+
+  it("pairs actual calls 1-to-1 when the same tool is expected multiple times", () => {
+    const repeatedExpected = [
+      { functionName: "add_topping", arguments: { topping: "pepperoni", side: "whole" } },
+      { functionName: "add_topping", arguments: { topping: "mushrooms", side: "whole" } },
+    ];
+    const singleActual = [
+      { functionName: "add_topping", args: { topping: "pepperoni", side: "whole" } },
+    ];
+    const singleTraj = evaluateExecutionTrajectory(repeatedExpected, singleActual);
+    // Missing second call must not reuse the first call's shared `side` field.
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(repeatedExpected, singleActual, { trajectories: singleTraj }),
+      { callEfficiency: 1, argumentAccuracy: 0.5 },
+    );
+
+    // Repeated unconstrained calls with only one actual call score 0.5, not 1.
+    const repeatedUnconstrained = [
+      { functionName: "toggle_layer" },
+      { functionName: "toggle_layer" },
+    ];
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(repeatedUnconstrained, [{ functionName: "toggle_layer", args: {} }]),
+      { callEfficiency: 1, argumentAccuracy: 0.5 },
+    );
+
+    // One matching call and one wrong call to the same tool scores 0.5.
+    const sameExpected = [
+      { functionName: "add_topping", arguments: { topping: "pepperoni" } },
+      { functionName: "add_topping", arguments: { topping: "pepperoni" } },
+    ];
+    const mixedActual = [
+      { functionName: "add_topping", args: { topping: "pepperoni" } },
+      { functionName: "add_topping", args: { topping: "olives" } },
+    ];
+    const mixedTraj = evaluateExecutionTrajectory(sameExpected, mixedActual);
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(sameExpected, mixedActual, { trajectories: mixedTraj }),
+      { callEfficiency: 1, argumentAccuracy: 0.5 },
+    );
+  });
+
+  it("excludes optional calls that failed maxCalls or forbiddenTools", () => {
+    const expected = [
+      { functionName: "search", arguments: { q: "shoes" } },
+      { functionName: "get_summary", optional: true },
+    ];
+    const actual = [
+      { functionName: "search", args: { q: "shoes" } },
+      { functionName: "get_summary", args: {} },
+    ];
+
+    const maxCallsTraj = evaluateExecutionTrajectory(expected, actual, { maxCalls: 1 });
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(expected, actual, { maxCalls: 1, trajectories: maxCallsTraj }),
+      { callEfficiency: 0.5, argumentAccuracy: 1 },
+    );
+
+    const forbiddenTraj = evaluateExecutionTrajectory(expected, actual, {
+      forbiddenTools: ["get_summary"],
+    });
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(expected, actual, { trajectories: forbiddenTraj }),
+      { callEfficiency: 0.5, argumentAccuracy: 1 },
+    );
+  });
+
+  it("handles prefix argument scope, open-ended empty expectations, malformed constraints, and errored rollups", () => {
+    // Prefix mode must not look past the prefix window for argument accuracy.
+    const prefixExpected = [{ functionName: "search", arguments: { q: "shoes", color: "red" } }];
+    const prefixActual = [
+      { functionName: "search", args: { q: "hats", color: "blue" } },
+      { functionName: "search", args: { q: "shoes", color: "red" } },
+    ];
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(prefixExpected, prefixActual, { matchMode: "prefix" }),
+      { callEfficiency: 1, argumentAccuracy: 0 },
+    );
+
+    // Open-ended cases with no active expected calls (`[]`, empty groups, or all-skipped
+    // optionals under prefix or maxCalls) omit trajectory scores.
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics([], [{ functionName: "search", args: { q: "x" } }], {
+        matchMode: "prefix",
+      }),
+      {},
+    );
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics([], [{ functionName: "search", args: { q: "x" } }], { maxCalls: 2 }),
+      {},
+    );
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics(
+        [{ functionName: "get_summary", optional: true }],
+        [{ functionName: "search", args: { q: "x" } }],
+        { matchMode: "prefix" },
+      ),
+      {},
+    );
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics([{ unordered: [] }], [{ functionName: "search", args: { q: "x" } }], {
+        maxCalls: 2,
+      }),
+      {},
+    );
+
+    // Invalid constraints do not crash metric scoring when trajectory matching already returned fail.
+    assert.deepStrictEqual(
+      scoreTrajectoryMetrics([{ functionName: "search", arguments: { $unknown: 1 } }], []),
+      { callEfficiency: 0, argumentAccuracy: 0 },
+    );
+
+    // Errored cases are excluded from summary averages even if metrics were already attached.
+    const erroredWithMetrics = buildCaseRunMetrics({
+      durationMs: 20,
+      callEfficiency: 1,
+      argumentAccuracy: 1,
+    });
+    const summary = summarizeCaseMetrics([
+      caseRow("errored after step", erroredWithMetrics, "error"),
+    ]);
+    assert.ok(summary);
+    assert.strictEqual("callEfficiency" in summary, false);
+    assert.strictEqual("argumentAccuracy" in summary, false);
   });
 });

@@ -208,6 +208,25 @@ export type CaseRunMetrics = {
    * to observe (`local`, which still records `attempted`).
    */
   toolAttempts?: AttemptedToolCallMetric[];
+  /**
+   * Call efficiency of a trajectory-matched case (`local` and `browser`), from 0 to 1.
+   * For a no-call case (`expectedCall` is null, or `[]` in exact mode without `maxCalls`):
+   * 1 when 0 calls were made, else 0. Otherwise 0 when no calls were made, or
+   * `min(1, expectedCalls / effectiveCalls)` where `effectiveCalls` is
+   * `min(actualCalls, expectedCalls)` in `"prefix"` mode and `actualCalls` in `"exact"` mode.
+   * Omitted for errored runs, `simulate`, and open-ended cases with no active expected calls
+   * (`prefix`/`maxCalls`).
+   */
+  callEfficiency?: number;
+  /**
+   * Argument accuracy of a trajectory-matched case (`local` and `browser`), from 0 to 1.
+   * Field-weighted across active expected calls (excluding skipped or failing optional calls),
+   * pairing each actual call to at most one expected call of the same tool (1/1 for an
+   * expected call with no argument constraints when paired). For a no-call case: 1 when 0
+   * calls were made, else 0. Omitted for errored runs, `simulate`, and open-ended cases with
+   * no active expected calls (`prefix`/`maxCalls`).
+   */
+  argumentAccuracy?: number;
 } & Partial<ToolAttemptCounts>;
 
 export type TestResult = {
@@ -301,6 +320,14 @@ export type CaseMetricsSummary = {
   recoveredCases?: number;
   /** `recoveredCases / casesWithFailedAttempts`, from 0 to 1; null when no case qualified. */
   recoveryRate?: number | null;
+  /** Number of cases that reported `callEfficiency`; omitted when none did. */
+  casesWithCallEfficiency?: number;
+  /** Mean `callEfficiency` across `casesWithCallEfficiency`, from 0 to 1; omitted when none did. */
+  callEfficiency?: number;
+  /** Number of cases that reported `argumentAccuracy`; omitted when none did. */
+  casesWithArgumentAccuracy?: number;
+  /** Mean `argumentAccuracy` across `casesWithArgumentAccuracy`, from 0 to 1; omitted when none did. */
+  argumentAccuracy?: number;
 } & Partial<ToolAttemptCounts>;
 
 export type TestResults = {
