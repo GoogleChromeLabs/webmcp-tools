@@ -53,6 +53,7 @@ describe("runAgentTurn", () => {
     t.mock.method(ai.ToolLoopAgent.prototype, "generate", async () => ({
       steps: [],
       text: "Added.",
+      responseMessages: generatedMessages,
       response: { messages: generatedMessages },
     }));
 
@@ -60,6 +61,72 @@ describe("runAgentTurn", () => {
 
     assert.deepStrictEqual(result.responseMessages, generatedMessages);
     assert.strictEqual(result.text, "Added.");
+  });
+
+  it("preserves tool call and result when the turn ends with assistant text", async (t) => {
+    // AI SDK: response.messages is the final step only; responseMessages keeps
+    // every step. A cart id must survive into the next turn's history.
+    const fullHistory = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "call-cart-42",
+            toolName: "addToCart",
+            input: { productId: "cart-42" },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-cart-42",
+            toolName: "addToCart",
+            output: { type: "json", value: { ok: true, cartId: "cart-42" } },
+          },
+        ],
+      },
+      { role: "assistant", content: "Added cart-42 to your cart." },
+    ];
+    const finalStepOnly = [{ role: "assistant", content: "Added cart-42 to your cart." }];
+    t.mock.method(ai.ToolLoopAgent.prototype, "generate", async () => ({
+      steps: [
+        {
+          text: "",
+          toolCalls: [
+            {
+              toolName: "addToCart",
+              toolCallId: "call-cart-42",
+              input: { productId: "cart-42" },
+            },
+          ],
+          toolResults: [
+            {
+              toolName: "addToCart",
+              toolCallId: "call-cart-42",
+              result: { ok: true, cartId: "cart-42" },
+            },
+          ],
+        },
+        { text: "Added cart-42 to your cart.", toolCalls: [], toolResults: [] },
+      ],
+      text: "Added cart-42 to your cart.",
+      responseMessages: fullHistory,
+      response: { messages: finalStepOnly },
+    }));
+
+    const result = await runAgentTurn(turn());
+
+    assert.deepStrictEqual(result.responseMessages, fullHistory);
+    assert.strictEqual(result.responseMessages.length, 3);
+    assert.notDeepStrictEqual(
+      result.responseMessages,
+      finalStepOnly,
+      "must not keep only the final-step response.messages",
+    );
   });
 
   it("pairs each tool call with its own result when one tool is called twice", async (t) => {
