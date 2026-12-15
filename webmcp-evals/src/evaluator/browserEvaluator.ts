@@ -13,7 +13,11 @@ import {
   TestResults,
 } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
-import { countExpectedCalls, evaluateExecutionTrajectory } from "../utils.js";
+import {
+  countExpectedCalls,
+  evaluateExecutionTrajectory,
+  type TrajectoryResult,
+} from "../utils.js";
 
 import { Backend, RunEvent } from "../backends/index.js";
 import {
@@ -23,7 +27,12 @@ import {
   launchBrowser,
   PUPPETEER_FLAGS,
 } from "./browser.js";
-import { buildCaseRunMetrics, type CaseLlmMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
+import {
+  buildCaseRunMetrics,
+  type CaseLlmMetrics,
+  scoreTrajectoryMetrics,
+  summarizeCaseMetrics,
+} from "./caseMetrics.js";
 import { logger } from "../utils/logger.js";
 
 /**
@@ -136,10 +145,21 @@ async function runSingleBrowserTest(
       throw evalResult.error;
     }
 
+    const trajectories = evaluateExecutionTrajectory(test.expectedCall, evalResult.toolCalls, {
+      forbiddenTools: test.forbiddenTools,
+      matchMode: test.matchMode,
+      maxCalls: test.maxCalls,
+    });
+    const trajectoryMetrics = scoreTrajectoryMetrics(test.expectedCall, evalResult.toolCalls, {
+      matchMode: test.matchMode,
+      maxCalls: test.maxCalls,
+      trajectories,
+    });
     const metrics = buildCaseRunMetrics({
       durationMs: Math.round(performance.now() - caseStartedAt),
       llm,
       toolAttempts: registry.getToolAttemptMetrics(),
+      ...trajectoryMetrics,
     });
 
     return buildTestResults(
@@ -150,6 +170,7 @@ async function runSingleBrowserTest(
       runIndex,
       browserConsoleErrors,
       metrics,
+      trajectories,
     );
   } catch (e: any) {
     browserConsoleErrors = registry?.getBrowserConsoleErrors() || browserConsoleErrors;
@@ -199,13 +220,16 @@ export function buildTestResults(
   runIndex: number,
   browserConsoleErrors: BrowserConsoleError[],
   metrics?: CaseRunMetrics,
+  precomputedTrajectories?: TrajectoryResult[],
 ): TestResult[] {
   const testResults: TestResult[] = [];
-  const trajectories = evaluateExecutionTrajectory(test.expectedCall, executedCalls, {
-    forbiddenTools: test.forbiddenTools,
-    matchMode: test.matchMode,
-    maxCalls: test.maxCalls,
-  });
+  const trajectories =
+    precomputedTrajectories ??
+    evaluateExecutionTrajectory(test.expectedCall, executedCalls, {
+      forbiddenTools: test.forbiddenTools,
+      matchMode: test.matchMode,
+      maxCalls: test.maxCalls,
+    });
 
   if (trajectories.length === 0) {
     const response: any = { text: resultPayload.text };

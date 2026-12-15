@@ -45,6 +45,27 @@ describe("mappers", () => {
       });
     });
 
+    it("should preserve default values including falsy and nested defaults", () => {
+      const input = {
+        type: "object",
+        properties: {
+          limit: { type: "integer", default: 20 },
+          includeArchived: { type: "boolean", default: false },
+          offset: { type: "integer", default: 0 },
+          prefix: { type: "string", default: "" },
+          filters: {
+            type: "object",
+            properties: {
+              currency: { type: "string", default: "USD" },
+              tags: { type: "array", items: { type: "string" }, default: ["featured"] },
+            },
+          },
+        },
+      };
+
+      assert.deepStrictEqual(sanitizeSchema(input), input);
+    });
+
     it("should safely handle null or raw schemas", () => {
       assert.deepStrictEqual(sanitizeSchema(null), null);
       assert.deepStrictEqual(sanitizeSchema("string"), "string");
@@ -137,6 +158,26 @@ describe("mappers", () => {
       assert.strictEqual(typeof mapped.search, "object");
       assert.strictEqual(mapped.search.description, "Search items");
       assert.strictEqual(mapped.search.execute, undefined);
+    });
+
+    it("should preserve default values in inputSchema", () => {
+      const tools: Tool[] = [
+        {
+          functionName: "list_hotels",
+          description: "List hotels",
+          parameters: {
+            type: "object",
+            properties: {
+              currency: { type: "string", default: "USD" },
+              adults: { type: "integer", default: 2 },
+              freeCancellation: { type: "boolean", default: false },
+            },
+          },
+        },
+      ];
+
+      const mapped = mapJsonSchemaToVercelTools(tools);
+      assert.deepStrictEqual(mapped.list_hotels.inputSchema.jsonSchema, tools[0].parameters);
     });
 
     it("should attach execute function when execute callback is provided", async () => {

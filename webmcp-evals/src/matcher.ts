@@ -19,6 +19,79 @@ export function matchesArgument(expected: any, actual: any): boolean {
   return matchesArgumentInternal(expected, actual);
 }
 
+/**
+ * Counts the number of top-level argument fields in `expected` without evaluating
+ * any constraint operators or regexes.
+ *
+ * Returns `0` for `null`, `undefined`, or `{}`; `1` for an array or top-level
+ * constraint object (all keys start with `$`); otherwise `Object.keys(expected).length`.
+ */
+export function countExpectedArgumentFields(expected: unknown): number {
+  if (expected == null || typeof expected !== "object") {
+    return 0;
+  }
+  if (Array.isArray(expected) || isConstraintObject(expected)) {
+    return 1;
+  }
+  return Object.keys(expected).length;
+}
+
+function safeMatchesArgumentInternal(expected: any, actual: any): boolean {
+  try {
+    return matchesArgumentInternal(expected, actual);
+  } catch {
+    // `matchesArgument` short-circuits on the first mismatch, so a failing case can
+    // still contain an invalid later constraint. Metric scoring must not turn a
+    // completed `fail` result into a case-level error.
+    return false;
+  }
+}
+
+/**
+ * Scores how many top-level expected argument fields match `actual`.
+ *
+ * - Returns `{ matched: 0, total: 0 }` when `expected` is null, undefined, or `{}`
+ *   (no argument constraints).
+ * - Treats an array or top-level constraint object (all keys start with `$`) as a
+ *   single constraint (`total: 1`).
+ * - Otherwise checks each top-level key of `expected` against `actual` using the same
+ *   subset and absent-property rules as `matchesArgument`.
+ */
+export function scoreArgumentMatch(
+  expected: object | null | undefined,
+  actual: unknown,
+): { matched: number; total: number } {
+  if (expected == null || typeof expected !== "object") {
+    return { matched: 0, total: 0 };
+  }
+  if (Array.isArray(expected) || isConstraintObject(expected)) {
+    return { matched: safeMatchesArgumentInternal(expected, actual) ? 1 : 0, total: 1 };
+  }
+  const keys = Object.keys(expected);
+  if (keys.length === 0) {
+    return { matched: 0, total: 0 };
+  }
+  const isActualObject = actual !== null && typeof actual === "object" && !Array.isArray(actual);
+  let matched = 0;
+  for (const key of keys) {
+    if (!isActualObject) {
+      continue;
+    }
+    const expectedVal = (expected as Record<string, unknown>)[key];
+    const hasKey = Object.prototype.hasOwnProperty.call(actual, key);
+    if (!hasKey) {
+      if (canMatchAbsent(expectedVal) && safeMatchesArgumentInternal(expectedVal, ABSENT)) {
+        matched += 1;
+      }
+      continue;
+    }
+    if (safeMatchesArgumentInternal(expectedVal, (actual as Record<string, unknown>)[key])) {
+      matched += 1;
+    }
+  }
+  return { matched, total: keys.length };
+}
+
 function matchesArgumentInternal(expected: any, actual: any): boolean {
   if (isConstraintObject(expected)) {
     return matchesConstraint(expected, actual);

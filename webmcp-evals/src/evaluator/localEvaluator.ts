@@ -8,7 +8,12 @@ import { CaseRunMetrics, Eval, TestResult, TestResults } from "../types/evals.js
 import { Tool, ToolCall } from "../types/tools.js";
 import { evaluateExecutionTrajectory } from "../utils.js";
 import { Backend, RunEvent } from "../backends/index.js";
-import { buildCaseRunMetrics, type CaseLlmMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
+import {
+  buildCaseRunMetrics,
+  type CaseLlmMetrics,
+  scoreTrajectoryMetrics,
+  summarizeCaseMetrics,
+} from "./caseMetrics.js";
 import { MockResolver } from "./mockResolver.js";
 import { LocalToolRegistry } from "./toolRegistry.js";
 
@@ -53,6 +58,7 @@ export async function executeLocalEvals(
     const caseStartedAt = performance.now();
     let llm: CaseLlmMetrics | undefined;
     let toolCalls: number | undefined;
+    let trajectoryMetrics: { callEfficiency?: number; argumentAccuracy?: number } | undefined;
     let metrics: CaseRunMetrics | undefined;
     // Built once: every row of this case shares one object, so the rollup counts the
     // case once, also when an error row follows its step rows. `local` does not
@@ -62,6 +68,7 @@ export async function executeLocalEvals(
         durationMs: Math.round(performance.now() - caseStartedAt),
         llm,
         toolCalls,
+        ...trajectoryMetrics,
       }));
 
     const rows: TestResult[] = [];
@@ -96,6 +103,11 @@ export async function executeLocalEvals(
         forbiddenTools: test.forbiddenTools,
         matchMode: test.matchMode,
         maxCalls: test.maxCalls,
+      });
+      trajectoryMetrics = scoreTrajectoryMetrics(test.expectedCall, executedCalls, {
+        matchMode: test.matchMode,
+        maxCalls: test.maxCalls,
+        trajectories,
       });
 
       const caseNum = progressNumber();
@@ -156,6 +168,13 @@ export async function executeLocalEvals(
       }
 
       errorCount++;
+      // Keep row metrics aligned with `summarizeCaseMetrics`, which omits trajectory
+      // rates on errored cases even if a step row was already emitted before the error.
+      trajectoryMetrics = undefined;
+      if (metrics) {
+        delete metrics.callEfficiency;
+        delete metrics.argumentAccuracy;
+      }
       const result: TestResult = {
         test,
         response: null as any,
