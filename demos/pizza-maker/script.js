@@ -195,7 +195,7 @@ function loadPizzaStateFromURL() {
 // Load state on startup
 loadPizzaStateFromURL();
 
-if (document.modelContext) {
+if (window.toolManager) {
   const urlParams = new URLSearchParams(window.location.search);
   if (!urlParams.has('showButtons')) {
     document.body.classList.add('webmcp-supported');
@@ -203,22 +203,25 @@ if (document.modelContext) {
 
   const toolOptions = { exposedTo: ["http://localhost:8080", "http://127.0.0.1:8080", "https://chrome.dev"] };
 
-  document.modelContext.registerTool({
+  window.toolManager.registerTool({
     name: 'set_pizza_size',
-    description: 'Set the pizza size directly or infer it based on the number of people.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        size: {
-          type: 'string',
-          enum: ['Small', 'Medium', 'Large', 'Extra Large'],
-          description: 'The specific size name.',
-        },
-        number_of_persons: {
-          type: 'number',
-          description: 'The number of people eating to help infer the correct size.',
+    naturalLanguageProperties: {
+      description: 'Set the pizza size directly or infer it based on the number of people.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          size: {
+            type: 'string',
+            enum: ['Small', 'Medium', 'Large', 'Extra Large'],
+            description: 'The specific size name.',
+          },
+          number_of_persons: {
+            type: 'number',
+            description: 'The number of people eating to help infer the correct size.',
+          },
         },
       },
+      outputSchema: { type: 'string' },
     },
     execute: ({ size, number_of_persons }) => {
       let finalSize = size;
@@ -240,15 +243,18 @@ if (document.modelContext) {
     },
   }, toolOptions);
 
-  document.modelContext.registerTool({
+  window.toolManager.registerTool({
     name: 'set_pizza_style',
-    description: 'Set the style of the pizza (colors/theme)',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        style: { type: 'string', enum: ['Classic', 'Bianca', 'BBQ', 'Pesto', 'Wales'] },
+    naturalLanguageProperties: {
+      description: 'Set the style of the pizza (colors/theme)',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          style: { type: 'string', enum: ['Classic', 'Bianca', 'BBQ', 'Pesto', 'Wales'] },
+        },
+        required: ['style'],
       },
-      required: ['style'],
+      outputSchema: { type: 'string' },
     },
     execute: ({ style }) => {
       if (styles[style]) {
@@ -259,16 +265,19 @@ if (document.modelContext) {
     },
   }, toolOptions);
 
-  document.modelContext.registerTool({
+  window.toolManager.registerTool({
     name: 'toggle_layer',
-    description: 'Control pizza layers (sauce, cheese). Use "add", "remove", or "toggle".',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        layer: { type: 'string', enum: VALID_LAYERS },
-        action: { type: 'string', enum: ['add', 'remove', 'toggle'] },
+    naturalLanguageProperties: {
+      description: 'Control pizza layers (sauce, cheese). Use "add", "remove", or "toggle".',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          layer: { type: 'string', enum: VALID_LAYERS },
+          action: { type: 'string', enum: ['add', 'remove', 'toggle'] },
+        },
+        required: ['layer'],
       },
-      required: ['layer'],
+      outputSchema: { type: 'string' },
     },
     execute: ({ layer, action }) => {
       if (!VALID_LAYERS.includes(layer)) {
@@ -279,25 +288,28 @@ if (document.modelContext) {
     },
   }, toolOptions);
 
-  document.modelContext.registerTool({
+  window.toolManager.registerTool({
     name: 'add_topping',
-    description: 'Add one or more toppings to the pizza',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        topping: {
-          type: 'string',
-          enum: VALID_TOPPINGS,
+    naturalLanguageProperties: {
+      description: 'Add one or more toppings to the pizza',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          topping: {
+            type: 'string',
+            enum: VALID_TOPPINGS,
+          },
+          size: { type: 'string', enum: ['Small', 'Medium', 'Large', 'Extra Large'] },
+          count: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_TOPPING_COUNT,
+            description: 'Number of toppings to add',
+          },
         },
-        size: { type: 'string', enum: ['Small', 'Medium', 'Large', 'Extra Large'] },
-        count: {
-          type: 'integer',
-          minimum: 1,
-          maximum: MAX_TOPPING_COUNT,
-          description: 'Number of toppings to add',
-        },
+        required: ['topping'],
       },
-      required: ['topping'],
+      outputSchema: { type: 'string' },
     },
     execute: ({ topping, size = 'Medium', count = 5 }) => {
       if (!VALID_TOPPINGS.includes(topping)) {
@@ -312,22 +324,25 @@ if (document.modelContext) {
     },
   }, toolOptions);
 
-  document.modelContext.registerTool({
+  window.toolManager.registerTool({
     name: 'remove_topping',
-    description: 'Remove a specific topping from the pizza',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        topping: {
-          type: 'string',
-          enum: VALID_TOPPINGS,
+    naturalLanguageProperties: {
+      description: 'Remove a specific topping from the pizza',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          topping: {
+            type: 'string',
+            enum: VALID_TOPPINGS,
+          },
+          all: {
+            type: 'boolean',
+            description: 'Remove all toppings of this type',
+          },
         },
-        all: {
-          type: 'boolean',
-          description: 'Remove all toppings of this type',
-        },
+        required: ['topping'],
       },
-      required: ['topping'],
+      outputSchema: { type: 'string' },
     },
     execute: ({ topping, all }) => {
       if (!VALID_TOPPINGS.includes(topping)) {
@@ -341,15 +356,18 @@ if (document.modelContext) {
     },
   }, toolOptions);
 
-  document.modelContext.registerTool({
+  window.toolManager.registerTool({
     name: 'manage_pizza',
-    description: 'Manage pizza state',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['remove_last', 'reset'] },
+    naturalLanguageProperties: {
+      description: 'Manage pizza state',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['remove_last', 'reset'] },
+        },
+        required: ['action'],
       },
-      required: ['action'],
+      outputSchema: { type: 'string' },
     },
     execute: ({ action }) => {
       if (action === 'remove_last') {
@@ -363,9 +381,13 @@ if (document.modelContext) {
     },
   }, toolOptions);
 
-  document.modelContext.registerTool({
+  window.toolManager.registerTool({
     name: 'share_pizza',
-    description: 'Get a shareable URL for the current pizza creation',
+    naturalLanguageProperties: {
+      description: 'Get a shareable URL for the current pizza creation',
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'string' },
+    },
     execute: () => {
       const url = sharePizza();
       return `Share URL: ${url}`;
