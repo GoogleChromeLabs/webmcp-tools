@@ -8,6 +8,7 @@ import { executeExtensionBrowserEvals } from "./extensionBrowserEvaluator.js";
 import { executeLocalEvals } from "./localEvaluator.js";
 import { executeSmokeEvals } from "./smokeEvaluator.js";
 import { executeSimulations } from "./simulationEvaluator.js";
+import { isTurnsEval, validateEvalCase, validateEvals } from "./evalsLoader.js";
 
 export {
   executeExtensionBrowserEvals,
@@ -15,4 +16,7 @@ export {
   executeLocalEvals,
   executeSimulations,
   executeSmokeEvals,
+  isTurnsEval,
+  validateEvalCase,
+  validateEvals,
 };

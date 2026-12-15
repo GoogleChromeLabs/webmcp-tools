@@ -125,7 +125,7 @@ export type AgentRunOptions = {
  * step, avoiding both false positives and false negatives from inspecting
  * `finishReason`.
  */
-function createStepLimitCondition(maxSteps: number): {
+export function createStepLimitCondition(maxSteps: number): {
   stopWhen: StopCondition<any>;
   wasHit: () => boolean;
 } {

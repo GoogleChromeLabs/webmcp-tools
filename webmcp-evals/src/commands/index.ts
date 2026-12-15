@@ -21,7 +21,7 @@ import {
   SimulationConfig,
   WebmcpConfig,
 } from "../types/config.js";
-import { type CaseMetricsSummary, Eval, FunctionCall, type TestResult } from "../types/evals.js";
+import { type CaseMetricsSummary, FunctionCall, type TestResult } from "../types/evals.js";
 import { Tool, ToolsSchema } from "../types/tools.js";
 import {
   executeLocalEvals,
@@ -30,6 +30,7 @@ import {
   executeSimulations,
   executeSmokeEvals,
 } from "../evaluator/index.js";
+import { isTurnsEval, validateEvals } from "../evaluator/evalsLoader.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
 import type { SimulationVerdict } from "../types/simulations.js";
 import { rubricLabel } from "../simulate/judge.js";
@@ -246,10 +247,8 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
     );
     const tools: Array<Tool> = mapToolSchemaEntriesToTools(toolsSchema.tools);
 
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "local"), opts.filter);
 
     const reporters = opts.reporter || ["console", "html"];
     const useConsole = reporters.includes("console");
@@ -390,10 +389,15 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
       ...extOptions,
     };
 
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "browser"), opts.filter);
+
+    if (config.extension && tests.some(isTurnsEval)) {
+      throw new Error(
+        'Browser "turns" cases are not supported with --extension yet. ' +
+          "Run without --extension, or convert the case to legacy messages/expectedCall.",
+      );
+    }
 
     const reporters = opts.reporter || ["console", "html"];
     const useConsole = reporters.includes("console");
@@ -476,10 +480,8 @@ export async function runSmokeCommand(options: CommandOptions, command?: Command
   const evalsFile = opts.evals!;
 
   try {
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "smoke"), opts.filter);
     const finalResults = await executeSmokeEvals(tests, {
       url,
       timeoutMs: opts.timeout,
@@ -933,8 +935,10 @@ export function generateConsoleSummaryTable(finalResults: any): Table.Table {
 
       for (const res of steps) {
         const passed = res.outcome === "pass";
+        const stepLabel =
+          res.turnIndex !== undefined ? `T${res.turnIndex} · ${res.stepIndex}` : res.stepIndex;
         table.push([
-          res.stepIndex,
+          stepLabel,
           passed ? chalk.green("PASS") : chalk.red(res.outcome.toUpperCase()),
           (res.test.expectedCall?.[0] as FunctionCall)?.functionName || "-",
           res.response?.functionName || "-",

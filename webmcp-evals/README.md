@@ -413,6 +413,43 @@ When `webmcp-evals` launches Chrome (Options A and C), it uses the `--chrome-cha
 ]
 ```
 
+### Multi-turn browser cases (`turns`)
+
+For the `browser` command only (built-in agent; `--extension` is not supported yet), a
+case may use a nonempty `turns` array instead of `messages` / `expectedCall`. Each entry
+is one live user message; after that turn the existing trajectory matcher scores only
+that turn's tool calls. `expectedCall: null` means the turn must make no tool calls. Each
+turn defaults to `6` tool-calling steps (`DEFAULT_MAX_STEPS`, overridable via
+`--max-steps`, vs `20` for legacy `browser`). Do not mix `turns` with legacy fields on
+the same case. `local` and `smoke` reject `turns` with an actionable error.
+
+Each executed turn records its own `termination` (`"completed"`, `"step-limit"`, or
+`"error"`); unexecuted turns after an earlier failure or error omit `termination`.
+`callEfficiency` and `argumentAccuracy` are scored independently per turn (never aligned
+across turns) and averaged across turns when every turn executes without error, or omitted
+when any turn errors or is left unexecuted.
+
+See the runnable [swatch-turns example](examples/swatch-turns/).
+
+```json
+{
+  "name": "Prepare then apply",
+  "turns": [
+    {
+      "message": "Prepare ivory.",
+      "expectedCall": [{ "functionName": "prepare", "arguments": { "color": "ivory" } }]
+    },
+    {
+      "message": "Make it blue and apply.",
+      "expectedCall": [
+        { "functionName": "prepare", "arguments": { "color": "blue" } },
+        { "functionName": "apply", "arguments": {} }
+      ]
+    }
+  ]
+}
+```
+
 ## Simulation Suite Schema (`simulations.json`)
 
 Each simulation supplies exactly one kind of user input:

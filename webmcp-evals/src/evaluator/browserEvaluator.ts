@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { LanguageModel } from "ai";
+import type { LanguageModel, ModelMessage } from "ai";
 import chalk from "chalk";
 import type { ChromeReleaseChannel } from "puppeteer-core";
 import { WebmcpConfig } from "../types/config.js";
@@ -12,14 +12,19 @@ import {
   CaseRunMetrics,
   Eval,
   EvalTermination,
+  EvalTurn,
+  ExpectedCallNode,
+  FunctionCall,
   TestResult,
   TestResults,
   TrajectoryStep,
 } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
 import {
-  countExpectedCalls,
   evaluateExecutionTrajectory,
+  isFunctionCall,
+  isOrderedGroup,
+  isUnorderedGroup,
   type TrajectoryResult,
 } from "../utils.js";
 
@@ -29,6 +34,7 @@ import {
   Browser,
   BrowserPage,
   BrowserToolRegistry,
+  DEFAULT_SETTLE_TIMEOUT_MS,
   launchBrowser,
   PUPPETEER_FLAGS,
 } from "./browser.js";
@@ -36,10 +42,14 @@ import {
   buildCaseRunMetrics,
   type CaseLlmMetrics,
   scoreTrajectoryMetrics,
+  sumLlmMetrics,
   summarizeCaseMetrics,
 } from "./caseMetrics.js";
+import { isTurnsEval } from "./evalsLoader.js";
 import { getModel } from "./models.js";
+import { buildSystemPrompt } from "./prompts.js";
 import type { ToolRegistry } from "./toolRegistry.js";
+import { runAgentTurn, type AgentTurnResult } from "../simulate/agentTurn.js";
 import { logger } from "../utils/logger.js";
 
 /**
@@ -48,10 +58,20 @@ import { logger } from "../utils/logger.js";
  */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
+/** Cap on tool-calling steps within one turn; matches `local` and `simulate`. */
+export const DEFAULT_MAX_STEPS = 6;
+
+/**
+ * Optional test-only hooks. Production CLI leaves these unset. Injecting a
+ * LanguageModel or runAgentTurn here is how keyless regressions drive the real
+ * browser path without a public CLI flag.
+ */
 export type BrowserEvalDependencies = {
   launchBrowser?: (chromeChannel?: ChromeReleaseChannel) => Promise<Browser>;
   model?: LanguageModel;
+  getModel?: (config: WebmcpConfig) => LanguageModel;
   runBrowserCase?: (test: Eval, registry: ToolRegistry) => Promise<BrowserEvalResult>;
+  runAgentTurn?: typeof runAgentTurn;
 };
 
 export async function executeInBrowserEvals(
@@ -62,20 +82,22 @@ export async function executeInBrowserEvals(
 ): Promise<TestResults> {
   const runs = config.runs || 1;
   const openBrowser = dependencies.launchBrowser ?? launchBrowser;
+  let cachedModel: LanguageModel | undefined;
+  const resolveModel = () =>
+    (cachedModel ??=
+      dependencies.model ??
+      (dependencies.getModel ? dependencies.getModel(config) : getModel(config)));
   const runCase =
     dependencies.runBrowserCase ??
-    (() => {
-      const model = dependencies.model ?? getModel(config);
-      return (test: Eval, registry: ToolRegistry) =>
-        runBrowserEval(test, registry, {
-          model,
-          maxSteps: config.maxSteps,
-          debug: config.debug,
-          timeoutMs: config.timeoutMs,
-          systemPrompt: config.systemPrompt,
-          today: config.today,
-        });
-    })();
+    ((test: Eval, registry: ToolRegistry) =>
+      runBrowserEval(test, registry, {
+        model: resolveModel(),
+        maxSteps: config.maxSteps,
+        debug: config.debug,
+        timeoutMs: config.timeoutMs,
+        systemPrompt: config.systemPrompt,
+        today: config.today,
+      }));
 
   if (onEvent) {
     onEvent({
@@ -96,7 +118,15 @@ export async function executeInBrowserEvals(
     for (let r = 0; r < runs; r++) {
       for (const test of tests) {
         testCount++;
-        const results = await runSingleBrowserTest(test, browser, runCase, config, r + 1);
+        const results = await runSingleBrowserTest(
+          test,
+          browser,
+          runCase,
+          config,
+          r + 1,
+          dependencies,
+          resolveModel,
+        );
 
         for (const result of results) {
           testResults.push(result);
@@ -130,19 +160,14 @@ export async function executeInBrowserEvals(
   };
 }
 
-function calculateTotalSteps(tests: Array<Eval>, runs: number): number {
-  const testsBaseTotal = tests.reduce((sum, test) => {
-    return sum + (test.expectedCall ? countExpectedCalls(test.expectedCall) : 1);
-  }, 0);
-  return testsBaseTotal * runs;
-}
-
 async function runSingleBrowserTest(
   test: Eval,
   browser: Browser,
   runCase: (test: Eval, registry: ToolRegistry) => Promise<BrowserEvalResult>,
   config: WebmcpConfig,
   runIndex: number,
+  dependencies: BrowserEvalDependencies,
+  resolveModel: () => LanguageModel,
 ): Promise<TestResult[]> {
   let page: BrowserPage | null = null;
   let registry: BrowserToolRegistry | undefined;
@@ -165,6 +190,18 @@ async function runSingleBrowserTest(
     if (currentTools.length === 0) {
       throw new Error(
         `WebMCP Tools are not available on ${config.url} (0 tools registered on page). Debug info: [URL="${config.url}", Channel="${config.chromeChannel || "chrome-canary"}", Flags="${PUPPETEER_FLAGS.join(" ")}"]`,
+      );
+    }
+
+    if (isTurnsEval(test)) {
+      return await runTurnsBrowserTest(
+        test,
+        registry,
+        config,
+        runIndex,
+        caseStartedAt,
+        dependencies,
+        resolveModel,
       );
     }
 
@@ -236,6 +273,272 @@ async function runSingleBrowserTest(
   }
 }
 
+/**
+ * Aggregates per-turn trajectory metrics into a case-level rate without ever
+ * aligning calls across turn boundaries. When any turn errored or was left
+ * unexecuted, returns `{}` so case metrics never fabricate or skew rates for
+ * missing turns.
+ */
+function aggregateTurnTrajectoryMetrics(
+  perTurnScores: Array<{ callEfficiency?: number; argumentAccuracy?: number }>,
+  hasErrorOrUnexecuted: boolean,
+): { callEfficiency?: number; argumentAccuracy?: number } {
+  if (hasErrorOrUnexecuted || perTurnScores.length === 0) {
+    return {};
+  }
+  const efficiencies = perTurnScores
+    .map((s) => s.callEfficiency)
+    .filter((v): v is number => typeof v === "number");
+  const accuracies = perTurnScores
+    .map((s) => s.argumentAccuracy)
+    .filter((v): v is number => typeof v === "number");
+  return {
+    ...(efficiencies.length > 0
+      ? { callEfficiency: efficiencies.reduce((a, b) => a + b, 0) / efficiencies.length }
+      : {}),
+    ...(accuracies.length > 0
+      ? { argumentAccuracy: accuracies.reduce((a, b) => a + b, 0) / accuracies.length }
+      : {}),
+  };
+}
+
+async function runTurnsBrowserTest(
+  test: Eval,
+  registry: BrowserToolRegistry,
+  config: WebmcpConfig,
+  runIndex: number,
+  caseStartedAt: number,
+  dependencies: BrowserEvalDependencies,
+  resolveModel: () => LanguageModel,
+): Promise<TestResult[]> {
+  const turns = test.turns!;
+  const runTurn = dependencies.runAgentTurn ?? runAgentTurn;
+  const model =
+    dependencies.model || dependencies.getModel || !dependencies.runAgentTurn
+      ? resolveModel()
+      : ({} as LanguageModel);
+  const systemPrompt = buildSystemPrompt({
+    systemPrompt: test.systemPrompt ?? config.systemPrompt,
+    today: config.today,
+    context: test.context,
+  });
+  const maxSteps = config.maxSteps ?? DEFAULT_MAX_STEPS;
+
+  let history: ModelMessage[] = [];
+  const results: TestResult[] = [];
+  const llmParts: CaseLlmMetrics[] = [];
+  const perTurnScores: Array<{ callEfficiency?: number; argumentAccuracy?: number }> = [];
+  let stopReason: "fail" | "error" | null = null;
+  let firstFailingTurn: number | undefined;
+  let hasErrorOrUnexecuted = false;
+  let stepIndex = 1;
+  let consoleErrorOffset = 0;
+
+  for (let turnOffset = 0; turnOffset < turns.length; turnOffset++) {
+    const turnIndex = turnOffset + 1;
+    const turn = turns[turnOffset];
+
+    if (stopReason) {
+      hasErrorOrUnexecuted = true;
+      const unexecutedRows = buildUnexecutedTurnResults(
+        test,
+        turn,
+        turnIndex,
+        runIndex,
+        stepIndex,
+        stopReason,
+        firstFailingTurn,
+      );
+      results.push(...unexecutedRows);
+      stepIndex += unexecutedRows.length;
+      continue;
+    }
+
+    if (turnOffset > 0) {
+      await registry.waitForToolsToSettle(
+        config.timeoutMs !== undefined && config.timeoutMs > 0
+          ? { timeoutMs: Math.min(config.timeoutMs, DEFAULT_SETTLE_TIMEOUT_MS) }
+          : undefined,
+      );
+    }
+
+    history = [...history, { role: "user", content: turn.message }];
+
+    const turnResult: AgentTurnResult = await runTurn({
+      messages: history,
+      registry,
+      model,
+      systemPrompt,
+      maxSteps,
+    });
+
+    const allConsoleErrors = registry.getBrowserConsoleErrors();
+    const turnConsoleErrors = allConsoleErrors.slice(consoleErrorOffset);
+    consoleErrorOffset = allConsoleErrors.length;
+
+    llmParts.push({
+      llmSteps: turnResult.llmSteps,
+      tokenUsage: turnResult.tokenUsage,
+    });
+
+    if (turnResult.error) {
+      stopReason = "error";
+      hasErrorOrUnexecuted = true;
+      firstFailingTurn = turnIndex;
+      const message =
+        turnResult.error instanceof Error ? turnResult.error.message : String(turnResult.error);
+      results.push({
+        test: turnScopedTest(test, turn),
+        response: null as any,
+        outcome: "error",
+        error: message,
+        termination: "error",
+        failureReason: `Turn ${turnIndex} failed before trajectory matching: ${message}`,
+        ...(turnResult.steps?.length ? { trajectory: turnResult.steps } : {}),
+        runIndex,
+        stepIndex: stepIndex++,
+        turnIndex,
+        turnStatus: "executed",
+        ...(turnConsoleErrors.length > 0 ? { browserConsoleErrors: turnConsoleErrors } : {}),
+      });
+      continue;
+    }
+
+    // Carry the real generated history (tool calls + results + text) forward.
+    history = [...history, ...turnResult.responseMessages];
+
+    const scopedTest = turnScopedTest(test, turn);
+    const turnTrajectories = evaluateExecutionTrajectory(
+      scopedTest.expectedCall,
+      turnResult.toolCalls,
+      {
+        forbiddenTools: scopedTest.forbiddenTools,
+        matchMode: scopedTest.matchMode,
+        maxCalls: scopedTest.maxCalls,
+      },
+    );
+    perTurnScores.push(
+      scoreTrajectoryMetrics(scopedTest.expectedCall, turnResult.toolCalls, {
+        matchMode: scopedTest.matchMode,
+        maxCalls: scopedTest.maxCalls,
+        trajectories: turnTrajectories,
+      }),
+    );
+
+    const turnRows = buildTestResults(
+      scopedTest,
+      turnResult.toolCalls,
+      { text: turnResult.text },
+      turnResult.steps || [],
+      runIndex,
+      turnConsoleErrors,
+      undefined,
+      turnTrajectories,
+      turnResult.termination,
+      { turnIndex, turnStatus: "executed", startingStepIndex: stepIndex },
+    );
+    stepIndex += turnRows.length || 1;
+    results.push(...turnRows);
+
+    if (turnRows.some((row) => row.outcome === "fail")) {
+      stopReason = "fail";
+      firstFailingTurn = turnIndex;
+    }
+  }
+
+  const trajectoryMetrics = aggregateTurnTrajectoryMetrics(perTurnScores, hasErrorOrUnexecuted);
+  const metrics = buildCaseRunMetrics({
+    durationMs: Math.round(performance.now() - caseStartedAt),
+    llm: sumLlmMetrics(llmParts),
+    toolAttempts: registry.getToolAttemptMetrics(),
+    ...trajectoryMetrics,
+  });
+
+  // Attach case metrics once (shared object) so summarizeCaseMetrics counts the case once.
+  for (const row of results) {
+    row.metrics = metrics;
+  }
+
+  return results;
+}
+
+function flattenRequiredExpectedCalls(nodes: ExpectedCallNode[]): FunctionCall[] {
+  const leaves: FunctionCall[] = [];
+  for (const node of nodes) {
+    if (isFunctionCall(node)) {
+      if (!node.optional) {
+        leaves.push(node);
+      }
+    } else if (isOrderedGroup(node)) {
+      leaves.push(...flattenRequiredExpectedCalls(node.ordered));
+    } else if (isUnorderedGroup(node)) {
+      leaves.push(...flattenRequiredExpectedCalls(node.unordered));
+    }
+  }
+  return leaves;
+}
+
+function turnScopedTest(test: Eval, turn: EvalTurn): Eval {
+  return {
+    name: test.name,
+    messages: [{ role: "user", type: "message", content: turn.message }],
+    expectedCall: turn.expectedCall,
+    ...(test.context ? { context: test.context } : {}),
+    ...(test.systemPrompt ? { systemPrompt: test.systemPrompt } : {}),
+    ...(test.forbiddenTools ? { forbiddenTools: test.forbiddenTools } : {}),
+    ...(test.matchMode ? { matchMode: test.matchMode } : {}),
+    ...(test.maxCalls !== undefined ? { maxCalls: test.maxCalls } : {}),
+    ...(test.turns ? { turns: test.turns } : {}),
+  };
+}
+
+function buildUnexecutedTurnResults(
+  test: Eval,
+  turn: EvalTurn,
+  turnIndex: number,
+  runIndex: number,
+  startingStepIndex: number,
+  stopReason: "fail" | "error",
+  firstFailingTurn?: number,
+): TestResult[] {
+  const outcome = stopReason === "error" ? "error" : "fail";
+  const verb = stopReason === "error" ? "errored" : "did not pass";
+  const reason = firstFailingTurn
+    ? `Turn ${turnIndex} was not executed because turn ${firstFailingTurn} ${verb}.`
+    : `Turn ${turnIndex} was not executed because an earlier turn ${verb}.`;
+  const scoped = turnScopedTest(test, turn);
+  const requiredCalls = turn.expectedCall ? flattenRequiredExpectedCalls(turn.expectedCall) : [];
+  if (requiredCalls.length === 0) {
+    return [
+      {
+        test: scoped,
+        response: { missing: "Turn not executed" } as any,
+        outcome,
+        ...(outcome === "error" ? { error: reason } : {}),
+        failureReason: reason,
+        runIndex,
+        stepIndex: startingStepIndex,
+        turnIndex,
+        turnStatus: "unexecuted",
+      },
+    ];
+  }
+  return requiredCalls.map((call, offset) => ({
+    test: {
+      ...scoped,
+      expectedCall: [call],
+    },
+    response: { missing: "Turn not executed" } as any,
+    outcome,
+    ...(outcome === "error" ? { error: reason } : {}),
+    failureReason: reason,
+    runIndex,
+    stepIndex: startingStepIndex + offset,
+    turnIndex,
+    turnStatus: "unexecuted" as const,
+  }));
+}
+
 async function setupBrowserPage(
   browser: Browser,
   url: string,
@@ -259,6 +562,11 @@ export function buildTestResults(
   metrics?: CaseRunMetrics,
   precomputedTrajectories?: TrajectoryResult[],
   termination?: EvalTermination,
+  turnMeta?: {
+    turnIndex: number;
+    turnStatus: "executed" | "unexecuted";
+    startingStepIndex?: number;
+  },
 ): TestResult[] {
   const testResults: TestResult[] = [];
   const trajectories =
@@ -268,6 +576,7 @@ export function buildTestResults(
       matchMode: test.matchMode,
       maxCalls: test.maxCalls,
     });
+  const startingStepIndex = turnMeta?.startingStepIndex ?? 1;
 
   if (trajectories.length === 0) {
     const response: any = { text: resultPayload.text };
@@ -280,10 +589,11 @@ export function buildTestResults(
       ...(browserConsoleErrors.length > 0 ? { browserConsoleErrors } : {}),
       ...(metrics ? { metrics } : {}),
       runIndex,
-      stepIndex: 1,
+      stepIndex: startingStepIndex,
+      ...(turnMeta ? { turnIndex: turnMeta.turnIndex, turnStatus: turnMeta.turnStatus } : {}),
     });
   } else {
-    let stepIndex = 1;
+    let stepIndex = startingStepIndex;
     for (const traj of trajectories) {
       const currentStepIndex = stepIndex++;
       let response: any = traj.actual;
@@ -302,18 +612,20 @@ export function buildTestResults(
           ...(test.forbiddenTools ? { forbiddenTools: test.forbiddenTools } : {}),
           ...(test.matchMode ? { matchMode: test.matchMode } : {}),
           ...(test.maxCalls !== undefined ? { maxCalls: test.maxCalls } : {}),
+          ...(test.turns ? { turns: test.turns } : {}),
         },
         response,
         outcome: traj.outcome,
         ...(traj.failureReason ? { failureReason: traj.failureReason } : {}),
         ...(termination ? { termination } : {}),
         trajectory,
-        ...(currentStepIndex === 1 && browserConsoleErrors.length > 0
+        ...(currentStepIndex === startingStepIndex && browserConsoleErrors.length > 0
           ? { browserConsoleErrors }
           : {}),
         ...(metrics ? { metrics } : {}),
         runIndex,
         stepIndex: currentStepIndex,
+        ...(turnMeta ? { turnIndex: turnMeta.turnIndex, turnStatus: turnMeta.turnStatus } : {}),
       });
     }
   }

@@ -4,18 +4,24 @@
  */
 
 /**
- * Runs the agent for one turn of a simulated conversation: the simulated user
- * has just said something, and the agent answers — over as many tool-calling
- * steps as it needs — until it produces text.
+ * Runs the agent for one turn: the user has just said something, and the agent
+ * answers — over as many tool-calling steps as it needs — until it produces text.
  *
- * Kept separate from `evaluator/agentRunner.ts#runBrowserEval` because a
- * simulation maintains conversation `responseMessages` across turns, supports
- * cooperative `abortSignal` cancellation, and streams `onProgress` snapshots.
+ * Used by `simulate` conversations and by browser `turns` evals (issue #197).
+ * Kept separate from `evaluator/agentRunner.ts#runBrowserEval` because callers
+ * maintain `responseMessages` across turns, support cooperative `abortSignal`
+ * cancellation, and stream `onProgress` snapshots.
  */
 
-import { LanguageModel, ModelMessage, stepCountIs, ToolLoopAgent } from "ai";
-import { BrowserConsoleError, LlmTokenUsage, TrajectoryStep } from "../types/evals.js";
+import { LanguageModel, ModelMessage, ToolLoopAgent } from "ai";
+import {
+  BrowserConsoleError,
+  EvalTermination,
+  LlmTokenUsage,
+  TrajectoryStep,
+} from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
+import { createStepLimitCondition } from "../evaluator/agentRunner.js";
 import { BrowserToolRegistry } from "../evaluator/browser.js";
 import { mapJsonSchemaToAiToolsWithDiagnostics } from "../evaluator/mappers.js";
 import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
@@ -65,6 +71,8 @@ export type AgentTurnResult = {
   /** Aggregated LLM token usage across steps in this turn; omitted when unavailable. */
   tokenUsage?: LlmTokenUsage;
   browserConsoleErrors?: BrowserConsoleError[];
+  /** How the turn's tool-calling loop ended (`"completed"`, `"step-limit"`, or `"error"`). */
+  termination?: EvalTermination;
   /**
    * Set when the turn did not finish. `steps` still holds whatever the agent
    * managed beforehand: a half-finished turn is exactly what the judge has to
@@ -130,6 +138,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
     rebuildTools(registry.getCurrentTools());
 
     const providerOptions = getOpenAIResponsesProviderOptions(model);
+    const stepLimit = createStepLimitCondition(maxSteps);
 
     const agent = new ToolLoopAgent({
       model,
@@ -138,7 +147,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       ...(providerOptions ? { providerOptions } : {}),
       // A simulation runs one of these per turn and several turns per case, so
       // cap each turn explicitly rather than falling back to the 20-step default.
-      stopWhen: stepCountIs(maxSteps),
+      stopWhen: stepLimit.stopWhen,
       onStepFinish: (event: any) => {
         if (event.usage) {
           stepUsages.push(event.usage);
@@ -193,6 +202,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       responseMessages: generated.responseMessages ?? [],
       llmSteps: rawSteps.length,
       ...(tokenUsage ? { tokenUsage } : {}),
+      termination: stepLimit.wasHit() ? "step-limit" : "completed",
       ...(browserConsoleErrors?.length ? { browserConsoleErrors } : {}),
     };
   } catch (error) {
@@ -209,6 +219,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       responseMessages: [],
       llmSteps: stepsHistory.length,
       ...(tokenUsage ? { tokenUsage } : {}),
+      termination: "error",
       ...(browserConsoleErrors?.length ? { browserConsoleErrors } : {}),
       error,
     };
