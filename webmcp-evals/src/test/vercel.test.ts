@@ -186,6 +186,19 @@ describe("VercelBackend", () => {
         ["add_topping"],
       );
       assert.strictEqual(result.steps?.length, 2);
+      assert.strictEqual(result.termination, "completed");
+      assert.strictEqual(result.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(result.steps?.[0]?.usage, {
+        inputTokens: 100,
+        outputTokens: 20,
+        totalTokens: 120,
+      });
+      assert.strictEqual(result.steps?.[1]?.finishReason, "stop");
+      assert.deepStrictEqual(result.steps?.[1]?.usage, {
+        inputTokens: 150,
+        outputTokens: 30,
+        totalTokens: 180,
+      });
       assert.strictEqual(result.llmSteps, 2);
       assert.deepStrictEqual(result.tokenUsage, {
         inputTokens: 250,
@@ -203,7 +216,15 @@ describe("VercelBackend", () => {
 
       assert.ok(result.error instanceof Error);
       assert.strictEqual(result.error.message, "provider failure");
+      assert.strictEqual(result.termination, "error");
       assert.deepStrictEqual(result.toolCalls, []);
+      assert.strictEqual(result.steps?.length, 1);
+      assert.strictEqual(result.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(result.steps?.[0]?.usage, {
+        inputTokens: 100,
+        outputTokens: 20,
+        totalTokens: 120,
+      });
       assert.strictEqual(result.llmSteps, 1);
       assert.deepStrictEqual(result.tokenUsage, {
         inputTokens: 100,
@@ -224,6 +245,8 @@ describe("VercelBackend", () => {
 
       assert.strictEqual(result.error, undefined);
       assert.strictEqual(result.llmSteps, 2);
+      assert.strictEqual(result.steps?.[1]?.finishReason, "stop");
+      assert.strictEqual("usage" in (result.steps?.[1] ?? {}), false);
       // The first step used 120 tokens. Reporting 120 would look like the total of both.
       assert.ok(!("tokenUsage" in result));
     });
@@ -239,10 +262,47 @@ describe("VercelBackend", () => {
       );
 
       assert.ok(result.error instanceof Error);
+      assert.strictEqual(result.termination, "error");
       assert.deepStrictEqual(result.toolCalls, []);
+      assert.deepStrictEqual(result.steps, []);
       // No step finished: a real zero, and the same for every backend.
       assert.strictEqual(result.llmSteps, 0);
       assert.ok(!("tokenUsage" in result));
+    });
+
+    it("marks termination as step-limit when maxSteps caps a tool-calling loop", async () => {
+      const backend = new VercelBackend({ model: "gemini-3-flash-preview", maxSteps: 1 } as any);
+      (backend as any).aiModel = new MockLanguageModelV3({
+        doGenerate: async () => ({
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call-loop",
+              toolName: "add_topping",
+              input: JSON.stringify({ topping: "onion" }),
+            },
+          ],
+          finishReason: { unified: "tool-calls", raw: "tool_calls" },
+          usage: usage(50, 10),
+          warnings: [],
+        }),
+      });
+      const registry = new LocalToolRegistry(
+        [toppingTool],
+        new MockResolver(evalCase.expectedCall),
+      );
+
+      const result = await backend.executeLocalEvals(evalCase, registry);
+
+      assert.strictEqual(result.error, undefined);
+      assert.strictEqual(result.termination, "step-limit");
+      assert.strictEqual(result.llmSteps, 1);
+      assert.strictEqual(result.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(result.steps?.[0]?.usage, {
+        inputTokens: 50,
+        outputTokens: 10,
+        totalTokens: 60,
+      });
     });
   });
 
@@ -612,6 +672,13 @@ describe("VercelBackend", () => {
       );
       const okResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
       assert.strictEqual(okResult.llmSteps, 2);
+      assert.strictEqual(okResult.termination, "completed");
+      assert.strictEqual(okResult.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(okResult.steps?.[0]?.usage, {
+        inputTokens: 100,
+        outputTokens: 25,
+        totalTokens: 125,
+      });
       assert.deepStrictEqual(okResult.tokenUsage, {
         inputTokens: 220,
         outputTokens: 60,
@@ -644,6 +711,14 @@ describe("VercelBackend", () => {
 
       const errResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
       assert.ok(errResult.error instanceof Error);
+      assert.strictEqual(errResult.termination, "error");
+      assert.strictEqual(errResult.steps?.length, 1);
+      assert.strictEqual(errResult.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(errResult.steps?.[0]?.usage, {
+        inputTokens: 90,
+        outputTokens: 15,
+        totalTokens: 105,
+      });
       assert.strictEqual(errResult.llmSteps, 1);
       assert.deepStrictEqual(errResult.tokenUsage, {
         inputTokens: 90,

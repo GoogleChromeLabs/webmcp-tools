@@ -6,6 +6,7 @@
 import {
   BrowserConsoleError,
   Eval,
+  EvalTermination,
   LlmTokenUsage,
   TestResult,
   TestResults,
@@ -46,6 +47,7 @@ export type LocalEvalResult = {
   steps?: TrajectoryStep[];
   llmSteps: number;
   tokenUsage?: LlmTokenUsage;
+  termination?: EvalTermination;
   error?: unknown;
 };
 
@@ -59,6 +61,7 @@ export type BrowserEvalResult = {
   steps?: TrajectoryStep[];
   llmSteps: number;
   tokenUsage?: LlmTokenUsage;
+  termination?: EvalTermination;
   browserConsoleErrors?: BrowserConsoleError[];
   error?: unknown;
 };

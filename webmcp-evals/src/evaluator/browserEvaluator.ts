@@ -9,8 +9,10 @@ import {
   BrowserConsoleError,
   CaseRunMetrics,
   Eval,
+  EvalTermination,
   TestResult,
   TestResults,
+  TrajectoryStep,
 } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
 import {
@@ -118,6 +120,7 @@ async function runSingleBrowserTest(
   let registry: BrowserToolRegistry | undefined;
   let browserConsoleErrors: BrowserConsoleError[] = [];
   let llm: CaseLlmMetrics | undefined;
+  let partialTrajectory: TrajectoryStep[] | undefined;
   const caseStartedAt = performance.now();
   try {
     if (config.verbose) {
@@ -140,6 +143,7 @@ async function runSingleBrowserTest(
     const evalResult = await backend.executeInBrowserEval(test, registry);
     browserConsoleErrors = evalResult.browserConsoleErrors || [];
     llm = evalResult;
+    partialTrajectory = evalResult.steps;
 
     if (evalResult.error) {
       throw evalResult.error;
@@ -171,8 +175,10 @@ async function runSingleBrowserTest(
       browserConsoleErrors,
       metrics,
       trajectories,
+      evalResult.termination,
     );
   } catch (e: any) {
+    const message = e instanceof Error ? e.message : String(e);
     browserConsoleErrors = registry?.getBrowserConsoleErrors() || browserConsoleErrors;
     logger.warn("Error running browser test:", e);
     const metrics = buildCaseRunMetrics({
@@ -186,6 +192,9 @@ async function runSingleBrowserTest(
         test,
         response: null as any,
         outcome: "error",
+        error: message,
+        termination: "error",
+        ...(partialTrajectory?.length ? { trajectory: partialTrajectory } : {}),
         runIndex,
         stepIndex: 1,
         metrics,
@@ -221,6 +230,7 @@ export function buildTestResults(
   browserConsoleErrors: BrowserConsoleError[],
   metrics?: CaseRunMetrics,
   precomputedTrajectories?: TrajectoryResult[],
+  termination?: EvalTermination,
 ): TestResult[] {
   const testResults: TestResult[] = [];
   const trajectories =
@@ -237,6 +247,7 @@ export function buildTestResults(
       test,
       response,
       outcome: "pass",
+      ...(termination ? { termination } : {}),
       trajectory,
       ...(browserConsoleErrors.length > 0 ? { browserConsoleErrors } : {}),
       ...(metrics ? { metrics } : {}),
@@ -267,6 +278,7 @@ export function buildTestResults(
         response,
         outcome: traj.outcome,
         ...(traj.failureReason ? { failureReason: traj.failureReason } : {}),
+        ...(termination ? { termination } : {}),
         trajectory,
         ...(currentStepIndex === 1 && browserConsoleErrors.length > 0
           ? { browserConsoleErrors }

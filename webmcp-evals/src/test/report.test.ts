@@ -273,4 +273,42 @@ describe("Report Grouping & Rendering", () => {
     assert.match(html, /Uncaught exception/);
     assert.strictEqual(html.match(/Failed to render/g)?.length, 1);
   });
+
+  it("renders partial trajectory and step finishReason badges on errored runs", () => {
+    const results: TestResult[] = [
+      {
+        test: {
+          name: "Mid-run failure",
+          messages: [{ role: "user", type: "message", content: "Look up order" }],
+          expectedCall: [{ functionName: "get_order", arguments: {} }],
+        },
+        response: null,
+        outcome: "error",
+        error: "provider 429",
+        termination: "error",
+        trajectory: [
+          {
+            text: "Checking order",
+            finishReason: "tool-calls",
+            toolCalls: [{ toolName: "get_order", input: {} }],
+          },
+        ],
+        runIndex: 1,
+        stepIndex: 1,
+      },
+    ];
+
+    const html = renderReport(mockConfig, {
+      results,
+      testCount: 1,
+      passCount: 0,
+      failCount: 0,
+      errorCount: 1,
+    });
+
+    assert.match(html, /provider 429/);
+    assert.match(html, /Step 1/);
+    assert.match(html, /tool-calls/);
+    assert.match(html, /Checking order/);
+  });
 });

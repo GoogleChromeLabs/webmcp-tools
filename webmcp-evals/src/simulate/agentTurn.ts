@@ -111,13 +111,23 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
     registry instanceof BrowserToolRegistry ? registry.getBrowserConsoleErrors() : undefined;
 
   const asTrajectory = (steps: any[]): TrajectoryStep[] =>
-    steps.map((step, index) => ({
-      text: step.text,
-      reasoningText: step.reasoningText,
-      toolCalls: step.toolCalls,
-      toolResults: step.toolResults,
-      availableTools: availableToolsPerStep[index] || [],
-    }));
+    steps.map((step, index) => {
+      const fallback = stepsHistory[index];
+      const finishReason =
+        typeof step.finishReason === "string" && step.finishReason.length > 0
+          ? step.finishReason
+          : fallback?.finishReason;
+      const usage = extractTokenUsage(step.usage) ?? fallback?.usage;
+      return {
+        text: step.text,
+        reasoningText: step.reasoningText,
+        toolCalls: step.toolCalls,
+        toolResults: step.toolResults,
+        availableTools: availableToolsPerStep[index] || [],
+        ...(finishReason !== undefined ? { finishReason } : {}),
+        ...(usage !== undefined ? { usage } : {}),
+      };
+    });
 
   try {
     const executableTools: Record<string, any> = {};
@@ -148,11 +158,18 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
         if (event.usage) {
           stepUsages.push(event.usage);
         }
+        const finishReason =
+          typeof event.finishReason === "string" && event.finishReason.length > 0
+            ? event.finishReason
+            : undefined;
+        const usage = extractTokenUsage(event.usage);
         stepsHistory.push({
           text: event.text,
           reasoningText: event.reasoningText,
           toolCalls: event.toolCalls,
           toolResults: event.toolResults,
+          ...(finishReason !== undefined ? { finishReason } : {}),
+          ...(usage !== undefined ? { usage } : {}),
         });
         const progressTokenUsage = extractTokenUsage(undefined, stepUsages);
         onProgress?.({

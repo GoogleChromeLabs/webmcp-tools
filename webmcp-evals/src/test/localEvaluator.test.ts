@@ -182,8 +182,18 @@ describe("executeLocalEvals case metrics", () => {
     t.mock.method(console, "error", () => {});
     const backend = backendThat(() => ({
       toolCalls: [],
+      steps: [
+        {
+          text: "",
+          finishReason: "tool-calls",
+          usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+          toolCalls: [{ toolName: "search", input: { q: "a" } }],
+          toolResults: [{ toolName: "search", result: {} }],
+        },
+      ],
       llmSteps: 1,
       tokenUsage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+      termination: "error",
       error: new Error("rate limited"),
     }));
 
@@ -198,6 +208,9 @@ describe("executeLocalEvals case metrics", () => {
     assert.strictEqual(results.results.length, 1);
     const row = results.results[0]!;
     assert.strictEqual(row.outcome, "error");
+    assert.strictEqual(row.termination, "error");
+    assert.strictEqual(row.trajectory?.length, 1);
+    assert.strictEqual(row.trajectory?.[0]?.finishReason, "tool-calls");
     assert.ok(row.metrics);
     assert.strictEqual(typeof row.metrics.durationMs, "number");
     assert.strictEqual(row.metrics.llmSteps, 1);
@@ -392,5 +405,18 @@ describe("executeLocalEvals case metrics", () => {
     assert.strictEqual(results.caseMetricsSummary?.callEfficiency, 0.75);
     assert.strictEqual(results.caseMetricsSummary?.casesWithArgumentAccuracy, 2);
     assert.strictEqual(results.caseMetricsSummary?.argumentAccuracy, 0.75);
+  });
+
+  it("propagates backend termination status onto local result rows", async () => {
+    const backend = backendThat(() => ({
+      toolCalls: searchCalls(["a"]),
+      steps: [{ finishReason: "tool-calls" }],
+      llmSteps: 1,
+      termination: "step-limit",
+    }));
+
+    const results = await executeLocalEvals([searchCase("capped", ["a"])], backend, [], config);
+
+    assert.strictEqual(results.results[0]?.termination, "step-limit");
   });
 });

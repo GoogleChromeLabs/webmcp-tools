@@ -292,6 +292,9 @@ function renderDetails(testResults: Array<TestResult>): string {
     if (result.browserConsoleErrors?.length) {
       run.browserConsoleErrors = result.browserConsoleErrors;
     }
+    if (!run.trajectory?.length && result.trajectory?.length) {
+      run.trajectory = result.trajectory;
+    }
     if (result.error) {
       run.error = result.error;
     }
@@ -753,11 +756,16 @@ export function renderTrajectory(trajectory?: any[]): string {
       <div class="p-4 space-y-6">
         ${trajectory
           .map((step, index) => {
+            const finishBadge =
+              typeof step.finishReason === "string" && step.finishReason.length > 0
+                ? `<span class="ml-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-normal bg-slate-100 text-slate-600 border border-slate-200">${escapeHtml(step.finishReason)}</span>`
+                : "";
             let html =
               '<div class="relative pl-6 border-l-2 border-slate-200 space-y-3 pb-6 last:pb-0">' +
               '<div class="absolute w-3 h-3 bg-slate-200 rounded-full -left-[7px] top-1"></div>' +
               '<strong class="block text-sm text-slate-900 font-semibold mb-2">Step ' +
               (index + 1) +
+              finishBadge +
               "</strong>";
 
             const thoughts = step.reasoningText || step.text;
