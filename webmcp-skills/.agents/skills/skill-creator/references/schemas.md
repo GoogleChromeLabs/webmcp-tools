@@ -42,7 +42,7 @@ Defines test cases for a skill. In this repository, test cases are authored in m
 
 - `skill_name`: String matching the skill's directory name and frontmatter `name`.
 - `suite`: (Optional in bundled `evals.json`, required in `suites/*.json`) Identifier for the modular topic or stage.
-- `evals[].id`: Unique string or integer identifier.
+- `evals[].id`: Unique non-empty string identifier.
 - `evals[].prompt`: The user task or prompt to execute.
 - `evals[].expected_output`: Human-readable summary of expected results.
 - `evals[].files`: Optional array of input fixture file paths relative to skill directory.
@@ -104,7 +104,7 @@ Output from the Grader agent or automated grading runner. Located at `<run-dir>/
 
 ```json
 {
-  "expectations": [
+  "assertion_results": [
     {
       "text": "The output uses useWebMCP from use-webmcp-tool",
       "passed": true,
@@ -170,7 +170,7 @@ Output from the Grader agent or automated grading runner. Located at `<run-dir>/
 
 ### Fields:
 
-- `expectations[]`: Array of graded assertions with `text`, `passed`, and `evidence`. **The viewer strictly requires these exact keys.**
+- `assertion_results[]`: Array of graded assertions with `text`, `passed`, and `evidence`. **The viewer strictly requires these exact keys.**
 - `summary`: Aggregate counts (`passed`, `failed`, `total`, `pass_rate`).
 - `execution_metrics`: Tool call counts and character volumes.
 - `timing`: Wall clock timing.
@@ -231,38 +231,18 @@ Aggregated output produced by `npm run eval:full`. Located at `evals-workspace/<
   "metadata": {
     "skill_name": "build-webmcp-tools",
     "skill_path": "skills/build-webmcp-tools",
-    "executor_model": "gemini-2.5-pro",
-    "grader_model": "gemini-2.5-pro",
+    "iteration": 1,
+    "model": "gemini-3.5-flash-lite",
+    "executor_model": "gemini-3.5-flash-lite",
+    "grader_model": "gemini-3.5-flash-lite",
     "timestamp": "2026-03-20T14:35:00Z",
     "evals_run": ["search-flow", "cart-mutation", "dynamic-tools"],
-    "runs_per_configuration": 1
+    "runs_per_configuration": 3,
+    "total_runs": 18
   },
-  "runs": [
-    {
-      "eval_id": "search-flow",
-      "eval_name": "React Read-Only Search Tool",
-      "configuration": "with_skill",
-      "run_number": 1,
-      "result": {
-        "pass_rate": 1.0,
-        "passed": 3,
-        "failed": 0,
-        "total": 3,
-        "time_seconds": 12.4,
-        "tokens": 14250,
-        "tool_calls": 5,
-        "errors": 0
-      },
-      "expectations": [
-        {
-          "text": "The output uses useWebMCP from use-webmcp-tool",
-          "passed": true,
-          "evidence": "Found import on line 1"
-        }
-      ],
-      "notes": []
-    }
-  ],
+  "skill_name": "build-webmcp-tools",
+  "iteration": 1,
+  "timestamp": "2026-03-20T14:35:00Z",
   "run_summary": {
     "with_skill": {
       "pass_rate": { "mean": 0.94, "stddev": 0.05, "min": 0.88, "max": 1.0 },
@@ -275,20 +255,37 @@ Aggregated output produced by `npm run eval:full`. Located at `evals-workspace/<
       "tokens": { "mean": 8200, "stddev": 400, "min": 7800, "max": 8900 }
     },
     "delta": {
-      "pass_rate": "+0.56",
-      "time_seconds": "+4.1",
-      "tokens": "+5600"
+      "pass_rate": 0.56,
+      "time_seconds": 4.1,
+      "tokens": 5600
     }
   },
-  "notes": [
-    "Assertion 'The output includes readOnlyHint: true' passes 100% with skill and 0% without skill",
-    "Without-skill runs consistently fail on client-side lifecycle cleanup"
+  "eval_results": [
+    {
+      "id": "search-flow",
+      "with_skill": {
+        "passed": true,
+        "pass_rate": 1.0,
+        "time_seconds": 12.4,
+        "tokens": 14250
+      },
+      "without_skill": {
+        "passed": false,
+        "pass_rate": 0.3333,
+        "time_seconds": 9.8,
+        "tokens": 8100
+      },
+      "delta_pass_rate": 0.6667
+    }
+  ],
+  "diagnostics": [
+    "Non-discriminating eval 'cart-mutation': without_skill already passed at 100% (delta: +0%)."
   ]
 }
 ```
 
 > [!IMPORTANT]
-> The Vite evaluation viewer depends on exact field naming: `configuration` must be `"with_skill"` or `"without_skill"`, and individual run metrics must be nested inside `result`.
+> The Vite evaluation viewer reads `run_summary` (with `with_skill`, optional `without_skill`, and numeric `delta`), `eval_results[]` (keyed by `id` with `with_skill` and optional `without_skill` summaries), and optional `diagnostics`.
 
 ---
 
@@ -376,19 +373,8 @@ Recorded in the Vite evaluation viewer when a user submits human review notes. L
 
 ```json
 {
-  "reviews": [
-    {
-      "run_id": "eval-0-with_skill",
-      "feedback": "Great implementation, but add a fallback for React 18 compatibility.",
-      "timestamp": "2026-03-20T14:40:00Z"
-    },
-    {
-      "run_id": "eval-1-with_skill",
-      "feedback": "",
-      "timestamp": "2026-03-20T14:40:00Z"
-    }
-  ],
-  "status": "complete"
+  "eval-0": "Great implementation, but add a fallback for React 18 compatibility.",
+  "eval-1": ""
 }
 ```
 
