@@ -8,6 +8,7 @@ import {
   BrowserConsoleError,
   CaseMetricsSummary,
   CaseRunMetrics,
+  EvalTermination,
   FunctionCall,
   Message,
   TestResult,
@@ -234,6 +235,7 @@ interface TestRun {
   trajectory?: any[];
   browserConsoleErrors?: BrowserConsoleError[];
   error?: string;
+  termination?: EvalTermination;
   setupCalls?: ToolCallOutcome[];
   /**
    * One entry per case/run. Runs are grouped by case name, which need not be
@@ -292,8 +294,20 @@ function renderDetails(testResults: Array<TestResult>): string {
     if (result.browserConsoleErrors?.length) {
       run.browserConsoleErrors = result.browserConsoleErrors;
     }
+    if (!run.trajectory?.length && result.trajectory?.length) {
+      run.trajectory = result.trajectory;
+    }
     if (result.error) {
       run.error = result.error;
+    }
+    if (result.termination) {
+      if (
+        result.termination === "error" ||
+        (result.termination === "step-limit" && run.termination !== "error") ||
+        !run.termination
+      ) {
+        run.termination = result.termination;
+      }
     }
     if (result.setupCalls?.length) {
       run.setupCalls = result.setupCalls;
@@ -422,6 +436,13 @@ function renderRunIteration(run: TestRun, totalRuns: number): string {
             <span class="font-semibold">Run #${run.runIndex}/${totalRuns}</span>
           </div>
           <div class="flex items-center gap-2">
+            ${
+              run.termination === "step-limit"
+                ? `<span class="px-2.5 py-0.5 rounded text-xs font-semibold border bg-amber-100 text-amber-800 border-amber-200">
+                    step-limit
+                  </span>`
+                : ""
+            }
             ${
               browserErrorCount > 0
                 ? `<span class="px-2.5 py-0.5 rounded text-xs font-semibold border bg-amber-100 text-amber-800 border-amber-200">
@@ -753,11 +774,16 @@ export function renderTrajectory(trajectory?: any[]): string {
       <div class="p-4 space-y-6">
         ${trajectory
           .map((step, index) => {
+            const finishBadge =
+              typeof step.finishReason === "string" && step.finishReason.length > 0
+                ? `<span class="ml-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-normal bg-slate-100 text-slate-600 border border-slate-200">${escapeHtml(step.finishReason)}</span>`
+                : "";
             let html =
               '<div class="relative pl-6 border-l-2 border-slate-200 space-y-3 pb-6 last:pb-0">' +
               '<div class="absolute w-3 h-3 bg-slate-200 rounded-full -left-[7px] top-1"></div>' +
               '<strong class="block text-sm text-slate-900 font-semibold mb-2">Step ' +
               (index + 1) +
+              finishBadge +
               "</strong>";
 
             const thoughts = step.reasoningText || step.text;

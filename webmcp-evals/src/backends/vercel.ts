@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { generateText, stepCountIs, ToolLoopAgent } from "ai";
+import { generateText, stepCountIs, type StopCondition, ToolLoopAgent } from "ai";
 import { Config, WebmcpConfig } from "../types/config.js";
-import { Eval, TrajectoryStep } from "../types/evals.js";
+import { Eval, EvalTermination, TrajectoryStep } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 
 import { Backend, BrowserEvalResult, LocalEvalResult } from "../backends/index.js";
@@ -15,6 +15,7 @@ import { getModel, getOpenAIResponsesProviderOptions } from "../evaluator/models
 import { buildSystemPrompt } from "../evaluator/prompts.js";
 import { ConsoleLogger } from "../utils/logger.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
+import { toTrajectoryStep } from "../utils/trajectory.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
 
 // Default upper bound on the local agent loop's step count. Large enough for
@@ -22,11 +23,39 @@ import { ToolRegistry } from "../evaluator/toolRegistry.js";
 // terminates without burning tokens. Overridable via `--max-steps=N`.
 const DEFAULT_MAX_STEPS = 6;
 
+// Matches `ToolLoopAgent`'s built-in 20-step default for browser evals when
+// `--max-steps` is not specified.
+const DEFAULT_BROWSER_MAX_STEPS = 20;
+
+/**
+ * Wraps `stepCountIs(maxSteps)` so callers can tell exactly whether the AI SDK
+ * stopped because the step limit was reached (rather than exiting normally).
+ * The AI SDK only invokes `stopWhen` when the loop would otherwise take another
+ * step, avoiding both false positives and false negatives from inspecting
+ * `finishReason`.
+ */
+function createStepLimitCondition(maxSteps: number): {
+  stopWhen: StopCondition<any>;
+  wasHit: () => boolean;
+} {
+  let hitStepLimit = false;
+  const base = stepCountIs(maxSteps);
+  const stopWhen: StopCondition<any> = async (options) => {
+    const reached = await base(options);
+    if (reached) {
+      hitStepLimit = true;
+    }
+    return reached;
+  };
+  return { stopWhen, wasHit: () => hitStepLimit };
+}
+
 export class VercelBackend implements Backend {
   private aiModel: any;
   private modelName: string;
   private debug: boolean;
   private maxSteps: number;
+  private browserMaxSteps: number;
   private timeoutMs?: number;
   private systemPrompt?: string;
   private today?: string;
@@ -38,6 +67,7 @@ export class VercelBackend implements Backend {
     this.aiModel = getModel(config);
     this.debug = !!config.debug;
     this.maxSteps = config.maxSteps ?? DEFAULT_MAX_STEPS;
+    this.browserMaxSteps = config.maxSteps ?? DEFAULT_BROWSER_MAX_STEPS;
     this.timeoutMs = "timeoutMs" in config ? config.timeoutMs : undefined;
     this.systemPrompt = config.systemPrompt;
     this.today = config.today;
@@ -47,6 +77,7 @@ export class VercelBackend implements Backend {
 
   async executeLocalEvals(test: Eval, registry: ToolRegistry): Promise<LocalEvalResult> {
     const aiMessages = mapMessages(test.messages);
+    const stepsHistory: TrajectoryStep[] = [];
     const stepUsages: RawTokenUsage[] = [];
     const system = buildSystemPrompt({
       systemPrompt: test.systemPrompt ?? this.systemPrompt,
@@ -58,6 +89,7 @@ export class VercelBackend implements Backend {
       registry.executeTool(fnName, args),
     );
     const providerOptions = getOpenAIResponsesProviderOptions(this.aiModel);
+    const stepLimit = createStepLimitCondition(this.maxSteps);
 
     const pendingResult = generateText({
       model: this.aiModel,
@@ -68,7 +100,7 @@ export class VercelBackend implements Backend {
       // Enables multi-step trajectories. Tools have execute functions now,
       // so without a stopWhen the loop would run until the model itself
       // stops calling tools — which can be never. Cap it explicitly.
-      stopWhen: stepCountIs(this.maxSteps),
+      stopWhen: stepLimit.stopWhen,
       onToolExecutionStart: (event) => {
         this.logger.debug(`\n[DEBUG] Tool "${event.toolCall.toolName}" starting...`);
         this.logger.dir((event.toolCall as any).args || (event.toolCall as any).input, {
@@ -92,9 +124,12 @@ export class VercelBackend implements Backend {
       },
       onStepFinish: (event) => {
         this.logger.debug(
-          `[DEBUG] Step ${event.stepNumber} finished (${event.finishReason}). Total Tokens: ${event.usage.totalTokens}`,
+          `[DEBUG] Step ${event.stepNumber} finished (${event.finishReason}). Total Tokens: ${event.usage?.totalTokens}`,
         );
-        stepUsages.push(event.usage);
+        if (event.usage) {
+          stepUsages.push(event.usage);
+        }
+        stepsHistory.push(toTrajectoryStep(event));
       },
     });
 
@@ -102,12 +137,15 @@ export class VercelBackend implements Backend {
     try {
       aiResult = await pendingResult;
     } catch (error) {
-      // The steps that finished before the failure still used tokens.
+      // The steps that finished before the failure still used tokens and hold
+      // partial trajectory evidence for debugging.
       const tokenUsage = extractTokenUsage(undefined, stepUsages);
       return {
         toolCalls: [],
-        llmSteps: stepUsages.length,
+        steps: stepsHistory,
+        llmSteps: stepsHistory.length,
         ...(tokenUsage ? { tokenUsage } : {}),
+        termination: "error",
         error,
       };
     }
@@ -140,14 +178,12 @@ export class VercelBackend implements Backend {
       }
     }
 
-    const steps: TrajectoryStep[] = (aiResult.steps ?? []).map((step) => ({
-      text: step.text,
-      reasoningText: step.reasoningText,
-      toolCalls: step.toolCalls,
-      toolResults: step.toolResults,
-    }));
+    const steps: TrajectoryStep[] = (aiResult.steps ?? []).map((step, idx) =>
+      toTrajectoryStep(step, { fallback: stepsHistory[idx] }),
+    );
 
     const tokenUsage = extractTokenUsage(aiResult.usage, stepUsages);
+    const termination: EvalTermination = stepLimit.wasHit() ? "step-limit" : "completed";
 
     return {
       toolCalls,
@@ -155,6 +191,7 @@ export class VercelBackend implements Backend {
       steps,
       llmSteps: steps.length,
       ...(tokenUsage ? { tokenUsage } : {}),
+      termination,
     };
   }
 
@@ -167,10 +204,7 @@ export class VercelBackend implements Backend {
 
     const buildErrorTrajectory = () => {
       return stepsHistory.map((step, idx) => ({
-        text: step.text,
-        reasoningText: step.reasoningText,
-        toolCalls: step.toolCalls,
-        toolResults: step.toolResults,
+        ...step,
         availableTools: availableToolsPerStep[idx] || [],
       }));
     };
@@ -198,12 +232,14 @@ export class VercelBackend implements Backend {
       });
 
       const providerOptions = getOpenAIResponsesProviderOptions(this.aiModel);
+      const stepLimit = createStepLimitCondition(this.browserMaxSteps);
 
       const agentWithExec = new ToolLoopAgent({
         model: this.aiModel,
         tools: aiToolsWithExecution,
         instructions: system,
         ...(providerOptions ? { providerOptions } : {}),
+        stopWhen: stepLimit.stopWhen,
         onToolExecutionStart: (event) => {
           this.logger.debug(`\n[DEBUG] Tool "${event.toolCall.toolName}" starting...`);
           this.logger.dir((event.toolCall as any).args || (event.toolCall as any).input, {
@@ -232,12 +268,7 @@ export class VercelBackend implements Backend {
           if (event.usage) {
             stepUsages.push(event.usage);
           }
-          stepsHistory.push({
-            text: event.text,
-            reasoningText: event.reasoningText,
-            toolCalls: event.toolCalls,
-            toolResults: event.toolResults,
-          });
+          stepsHistory.push(toTrajectoryStep(event));
         },
         prepareStep: async (opts) => {
           if (opts.stepNumber > 0) {
@@ -289,18 +320,18 @@ export class VercelBackend implements Backend {
       const rawSteps =
         resultPayload.steps && resultPayload.steps.length > 0 ? resultPayload.steps : stepsHistory;
 
-      const steps = rawSteps.map((step, idx) => ({
-        text: step.text,
-        reasoningText: step.reasoningText,
-        toolCalls: step.toolCalls,
-        toolResults: step.toolResults,
-        availableTools: availableToolsPerStep[idx] || [],
-      }));
+      const steps = rawSteps.map((step, idx) =>
+        toTrajectoryStep(step, {
+          availableTools: availableToolsPerStep[idx] || [],
+          fallback: stepsHistory[idx],
+        }),
+      );
 
       const tokenUsage = extractTokenUsage(
         resultPayload.usage,
         stepUsages.length > 0 ? stepUsages : (resultPayload.steps ?? []).map((step) => step.usage),
       );
+      const termination: EvalTermination = stepLimit.wasHit() ? "step-limit" : "completed";
 
       return {
         toolCalls: executedCalls,
@@ -308,6 +339,7 @@ export class VercelBackend implements Backend {
         steps,
         llmSteps: steps.length,
         ...(tokenUsage ? { tokenUsage } : {}),
+        termination,
         browserConsoleErrors: getBrowserConsoleErrors(),
       };
     } catch (e: unknown) {
@@ -319,6 +351,7 @@ export class VercelBackend implements Backend {
         steps: buildErrorTrajectory(),
         llmSteps: stepsHistory.length,
         ...(tokenUsage ? { tokenUsage } : {}),
+        termination: "error",
         browserConsoleErrors: getBrowserConsoleErrors(),
         error: e,
       };

@@ -4,13 +4,16 @@
  */
 
 import chalk from "chalk";
+import type { ChromeReleaseChannel } from "puppeteer-core";
 import { WebmcpConfig } from "../types/config.js";
 import {
   BrowserConsoleError,
   CaseRunMetrics,
   Eval,
+  EvalTermination,
   TestResult,
   TestResults,
+  TrajectoryStep,
 } from "../types/evals.js";
 import { ToolCall } from "../types/tools.js";
 import {
@@ -41,13 +44,19 @@ import { logger } from "../utils/logger.js";
  */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
+export type BrowserEvalDependencies = {
+  launchBrowser?: (chromeChannel?: ChromeReleaseChannel) => Promise<Browser>;
+};
+
 export async function executeInBrowserEvals(
   tests: Array<Eval>,
   backend: Backend,
   config: WebmcpConfig,
   onEvent?: (event: RunEvent) => void,
+  dependencies: BrowserEvalDependencies = {},
 ): Promise<TestResults> {
   const runs = config.runs || 1;
+  const openBrowser = dependencies.launchBrowser ?? launchBrowser;
 
   if (onEvent) {
     onEvent({
@@ -63,7 +72,7 @@ export async function executeInBrowserEvals(
   let errorCount = 0;
   const testResults: Array<TestResult> = [];
 
-  const browser = await launchBrowser(config.chromeChannel);
+  const browser = await openBrowser(config.chromeChannel);
   try {
     for (let r = 0; r < runs; r++) {
       for (const test of tests) {
@@ -118,6 +127,7 @@ async function runSingleBrowserTest(
   let registry: BrowserToolRegistry | undefined;
   let browserConsoleErrors: BrowserConsoleError[] = [];
   let llm: CaseLlmMetrics | undefined;
+  let partialTrajectory: TrajectoryStep[] | undefined;
   const caseStartedAt = performance.now();
   try {
     if (config.verbose) {
@@ -140,6 +150,7 @@ async function runSingleBrowserTest(
     const evalResult = await backend.executeInBrowserEval(test, registry);
     browserConsoleErrors = evalResult.browserConsoleErrors || [];
     llm = evalResult;
+    partialTrajectory = evalResult.steps;
 
     if (evalResult.error) {
       throw evalResult.error;
@@ -171,8 +182,10 @@ async function runSingleBrowserTest(
       browserConsoleErrors,
       metrics,
       trajectories,
+      evalResult.termination,
     );
   } catch (e: any) {
+    const message = e instanceof Error ? e.message : String(e);
     browserConsoleErrors = registry?.getBrowserConsoleErrors() || browserConsoleErrors;
     logger.warn("Error running browser test:", e);
     const metrics = buildCaseRunMetrics({
@@ -186,6 +199,9 @@ async function runSingleBrowserTest(
         test,
         response: null as any,
         outcome: "error",
+        error: message,
+        termination: "error",
+        ...(partialTrajectory?.length ? { trajectory: partialTrajectory } : {}),
         runIndex,
         stepIndex: 1,
         metrics,
@@ -221,6 +237,7 @@ export function buildTestResults(
   browserConsoleErrors: BrowserConsoleError[],
   metrics?: CaseRunMetrics,
   precomputedTrajectories?: TrajectoryResult[],
+  termination?: EvalTermination,
 ): TestResult[] {
   const testResults: TestResult[] = [];
   const trajectories =
@@ -237,6 +254,7 @@ export function buildTestResults(
       test,
       response,
       outcome: "pass",
+      ...(termination ? { termination } : {}),
       trajectory,
       ...(browserConsoleErrors.length > 0 ? { browserConsoleErrors } : {}),
       ...(metrics ? { metrics } : {}),
@@ -267,6 +285,7 @@ export function buildTestResults(
         response,
         outcome: traj.outcome,
         ...(traj.failureReason ? { failureReason: traj.failureReason } : {}),
+        ...(termination ? { termination } : {}),
         trajectory,
         ...(currentStepIndex === 1 && browserConsoleErrors.length > 0
           ? { browserConsoleErrors }

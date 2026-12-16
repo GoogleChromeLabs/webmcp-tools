@@ -186,6 +186,19 @@ describe("VercelBackend", () => {
         ["add_topping"],
       );
       assert.strictEqual(result.steps?.length, 2);
+      assert.strictEqual(result.termination, "completed");
+      assert.strictEqual(result.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(result.steps?.[0]?.usage, {
+        inputTokens: 100,
+        outputTokens: 20,
+        totalTokens: 120,
+      });
+      assert.strictEqual(result.steps?.[1]?.finishReason, "stop");
+      assert.deepStrictEqual(result.steps?.[1]?.usage, {
+        inputTokens: 150,
+        outputTokens: 30,
+        totalTokens: 180,
+      });
       assert.strictEqual(result.llmSteps, 2);
       assert.deepStrictEqual(result.tokenUsage, {
         inputTokens: 250,
@@ -203,7 +216,15 @@ describe("VercelBackend", () => {
 
       assert.ok(result.error instanceof Error);
       assert.strictEqual(result.error.message, "provider failure");
+      assert.strictEqual(result.termination, "error");
       assert.deepStrictEqual(result.toolCalls, []);
+      assert.strictEqual(result.steps?.length, 1);
+      assert.strictEqual(result.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(result.steps?.[0]?.usage, {
+        inputTokens: 100,
+        outputTokens: 20,
+        totalTokens: 120,
+      });
       assert.strictEqual(result.llmSteps, 1);
       assert.deepStrictEqual(result.tokenUsage, {
         inputTokens: 100,
@@ -224,6 +245,8 @@ describe("VercelBackend", () => {
 
       assert.strictEqual(result.error, undefined);
       assert.strictEqual(result.llmSteps, 2);
+      assert.strictEqual(result.steps?.[1]?.finishReason, "stop");
+      assert.strictEqual("usage" in (result.steps?.[1] ?? {}), false);
       // The first step used 120 tokens. Reporting 120 would look like the total of both.
       assert.ok(!("tokenUsage" in result));
     });
@@ -239,10 +262,99 @@ describe("VercelBackend", () => {
       );
 
       assert.ok(result.error instanceof Error);
+      assert.strictEqual(result.termination, "error");
       assert.deepStrictEqual(result.toolCalls, []);
+      assert.deepStrictEqual(result.steps, []);
       // No step finished: a real zero, and the same for every backend.
       assert.strictEqual(result.llmSteps, 0);
       assert.ok(!("tokenUsage" in result));
+    });
+
+    it("marks termination as step-limit when maxSteps caps a tool-calling loop", async () => {
+      const backend = new VercelBackend({ model: "gemini-3-flash-preview", maxSteps: 1 } as any);
+      (backend as any).aiModel = new MockLanguageModelV3({
+        doGenerate: async () => ({
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call-loop",
+              toolName: "add_topping",
+              input: JSON.stringify({ topping: "onion" }),
+            },
+          ],
+          finishReason: { unified: "tool-calls", raw: "tool_calls" },
+          usage: usage(50, 10),
+          warnings: [],
+        }),
+      });
+      const registry = new LocalToolRegistry(
+        [toppingTool],
+        new MockResolver(evalCase.expectedCall),
+      );
+
+      const result = await backend.executeLocalEvals(evalCase, registry);
+
+      assert.strictEqual(result.error, undefined);
+      assert.strictEqual(result.termination, "step-limit");
+      assert.strictEqual(result.llmSteps, 1);
+      assert.strictEqual(result.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(result.steps?.[0]?.usage, {
+        inputTokens: 50,
+        outputTokens: 10,
+        totalTokens: 60,
+      });
+    });
+
+    it("detects step-limit via stopWhen even when a tool-call step reports finishReason stop", async () => {
+      const backend = new VercelBackend({ model: "gemini-3-flash-preview", maxSteps: 1 } as any);
+      (backend as any).aiModel = new MockLanguageModelV3({
+        doGenerate: async () => ({
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call-stop-reason",
+              toolName: "add_topping",
+              input: JSON.stringify({ topping: "onion" }),
+            },
+          ],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: usage(40, 10),
+          warnings: [],
+        }),
+      });
+      const registry = new LocalToolRegistry(
+        [toppingTool],
+        new MockResolver(evalCase.expectedCall),
+      );
+
+      const result = await backend.executeLocalEvals(evalCase, registry);
+
+      assert.strictEqual(result.error, undefined);
+      assert.strictEqual(result.termination, "step-limit");
+      assert.strictEqual(result.llmSteps, 1);
+      assert.strictEqual(result.steps?.[0]?.finishReason, "stop");
+    });
+
+    it("marks termination as completed when the loop exits naturally without executing tools", async () => {
+      const backend = new VercelBackend({ model: "gemini-3-flash-preview", maxSteps: 1 } as any);
+      (backend as any).aiModel = new MockLanguageModelV3({
+        doGenerate: async () => ({
+          content: [],
+          finishReason: { unified: "tool-calls", raw: "tool_calls" },
+          usage: usage(30, 5),
+          warnings: [],
+        }),
+      });
+      const registry = new LocalToolRegistry(
+        [toppingTool],
+        new MockResolver(evalCase.expectedCall),
+      );
+
+      const result = await backend.executeLocalEvals(evalCase, registry);
+
+      assert.strictEqual(result.error, undefined);
+      assert.strictEqual(result.termination, "completed");
+      assert.strictEqual(result.llmSteps, 1);
     });
   });
 
@@ -587,10 +699,15 @@ describe("VercelBackend", () => {
         url: "http://localhost:3000",
       } as any);
 
+      let generateImpl: (this: any) => Promise<any>;
+      t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+        return generateImpl.call(this);
+      });
+
       const step = { text: "Done", toolCalls: [], toolResults: [] };
       /** A run whose steps report the given usages, and whose SDK total is `total`. */
-      const runWith = (stepUsages: unknown[], total: unknown) =>
-        t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+      const runWith = (stepUsages: unknown[], total: unknown) => {
+        generateImpl = async function (this: any) {
           stepUsages.forEach((usage, index) =>
             this.settings.onStepFinish({
               stepNumber: index,
@@ -600,7 +717,8 @@ describe("VercelBackend", () => {
             }),
           );
           return { steps: stepUsages.map(() => step), text: "Done", usage: total };
-        });
+        };
+      };
 
       runWith(
         [
@@ -612,6 +730,13 @@ describe("VercelBackend", () => {
       );
       const okResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
       assert.strictEqual(okResult.llmSteps, 2);
+      assert.strictEqual(okResult.termination, "completed");
+      assert.strictEqual(okResult.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(okResult.steps?.[0]?.usage, {
+        inputTokens: 100,
+        outputTokens: 25,
+        totalTokens: 125,
+      });
       assert.deepStrictEqual(okResult.tokenUsage, {
         inputTokens: 220,
         outputTokens: 60,
@@ -630,7 +755,7 @@ describe("VercelBackend", () => {
       assert.strictEqual(partial.llmSteps, 2);
       assert.ok(!("tokenUsage" in partial));
 
-      t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+      generateImpl = async function (this: any) {
         this.settings.onStepFinish({
           stepNumber: 1,
           finishReason: "tool-calls",
@@ -640,10 +765,18 @@ describe("VercelBackend", () => {
           usage: { inputTokens: 90, outputTokens: 15 },
         });
         throw new Error("provider failure");
-      });
+      };
 
       const errResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
       assert.ok(errResult.error instanceof Error);
+      assert.strictEqual(errResult.termination, "error");
+      assert.strictEqual(errResult.steps?.length, 1);
+      assert.strictEqual(errResult.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(errResult.steps?.[0]?.usage, {
+        inputTokens: 90,
+        outputTokens: 15,
+        totalTokens: 105,
+      });
       assert.strictEqual(errResult.llmSteps, 1);
       assert.deepStrictEqual(errResult.tokenUsage, {
         inputTokens: 90,
@@ -651,14 +784,74 @@ describe("VercelBackend", () => {
         totalTokens: 105,
       });
 
-      t.mock.method(ai.ToolLoopAgent.prototype, "generate", async () => {
+      generateImpl = async () => {
         throw new Error("invalid API key");
-      });
+      };
 
       const failedAtOnce = await backend.executeInBrowserEval(evalCase, dummyRegistry);
       assert.ok(failedAtOnce.error instanceof Error);
+      assert.strictEqual(failedAtOnce.termination, "error");
       assert.strictEqual(failedAtOnce.llmSteps, 0);
       assert.ok(!("tokenUsage" in failedAtOnce));
+    });
+
+    it("marks termination as step-limit when ToolLoopAgent hits maxSteps in executeInBrowserEval", async () => {
+      const backend = new VercelBackend({
+        url: "https://example.test",
+        evalsFile: "evals.json",
+        backend: "vercel",
+        model: "gemini-3-flash-preview",
+        maxSteps: 2,
+      });
+      (backend as any).aiModel = new MockLanguageModelV3({
+        doGenerate: async () => ({
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call-browser-loop",
+              toolName: "add_topping",
+              input: JSON.stringify({ topping: "mushroom" }),
+            },
+          ],
+          finishReason: { unified: "tool-calls", raw: "tool_calls" },
+          usage: {
+            inputTokens: { total: 40, noCache: 40, cacheRead: undefined, cacheWrite: undefined },
+            outputTokens: { total: 10, text: 10, reasoning: undefined },
+          },
+          warnings: [],
+        }),
+      });
+
+      const dummyRegistry = {
+        getCurrentTools: () => [
+          {
+            functionName: "add_topping",
+            description: "Adds a topping",
+            parameters: { type: "object", properties: { topping: { type: "string" } } },
+          },
+        ],
+        executeTool: async () => ({ ok: true }),
+      };
+
+      const result = await backend.executeInBrowserEval(
+        {
+          messages: [{ type: "message", role: "user", content: "Add mushroom" }],
+          expectedCall: null,
+        },
+        dummyRegistry,
+      );
+
+      assert.strictEqual(result.error, undefined);
+      assert.strictEqual(result.termination, "step-limit");
+      assert.strictEqual(result.llmSteps, 2);
+      assert.strictEqual(result.toolCalls.length, 2);
+      assert.strictEqual(result.steps?.length, 2);
+      assert.strictEqual(result.steps?.[0]?.finishReason, "tool-calls");
+      assert.deepStrictEqual(result.steps?.[0]?.usage, {
+        inputTokens: 40,
+        outputTokens: 10,
+        totalTokens: 50,
+      });
     });
   });
 });

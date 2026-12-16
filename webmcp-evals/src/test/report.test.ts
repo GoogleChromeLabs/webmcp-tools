@@ -273,4 +273,96 @@ describe("Report Grouping & Rendering", () => {
     assert.match(html, /Uncaught exception/);
     assert.strictEqual(html.match(/Failed to render/g)?.length, 1);
   });
+
+  it("renders partial trajectory and step finishReason badges on errored runs", () => {
+    const results: TestResult[] = [
+      {
+        test: {
+          name: "Mid-run failure",
+          messages: [{ role: "user", type: "message", content: "Look up order" }],
+          expectedCall: [{ functionName: "get_order", arguments: {} }],
+        },
+        response: null,
+        outcome: "error",
+        error: "provider 429",
+        termination: "error",
+        trajectory: [
+          {
+            text: "Checking order",
+            finishReason: "tool-calls",
+            toolCalls: [{ toolName: "get_order", input: {} }],
+          },
+        ],
+        runIndex: 1,
+        stepIndex: 1,
+      },
+    ];
+
+    const html = renderReport(mockConfig, {
+      results,
+      testCount: 1,
+      passCount: 0,
+      failCount: 0,
+      errorCount: 1,
+    });
+
+    assert.match(html, /provider 429/);
+    assert.match(html, /Step 1/);
+    assert.match(html, /tool-calls/);
+    assert.match(html, /Checking order/);
+  });
+
+  it("renders step-limit badge, backfills trajectory from later rows, and escapes finishReason", () => {
+    const results: TestResult[] = [
+      {
+        test: {
+          name: "Capped multi-step case",
+          messages: [{ role: "user", type: "message", content: "Run flow" }],
+          expectedCall: [{ functionName: "step_one", arguments: {} }],
+        },
+        response: { functionName: "step_one", args: {} },
+        outcome: "pass",
+        termination: "step-limit",
+        runIndex: 1,
+        stepIndex: 1,
+      },
+      {
+        test: {
+          name: "Capped multi-step case",
+          messages: [{ role: "user", type: "message", content: "Run flow" }],
+          expectedCall: [{ functionName: "step_two", arguments: {} }],
+        },
+        response: null,
+        outcome: "fail",
+        termination: "step-limit",
+        trajectory: [
+          {
+            text: "First step",
+            finishReason: "<script>alert(1)</script>",
+            toolCalls: [{ toolName: "step_one", input: {} }],
+          },
+          {
+            text: "Second step without reason",
+            finishReason: "",
+          },
+        ],
+        runIndex: 1,
+        stepIndex: 2,
+      },
+    ];
+
+    const html = renderReport(mockConfig, {
+      results,
+      testCount: 1,
+      passCount: 1,
+      failCount: 1,
+      errorCount: 0,
+    });
+
+    assert.match(html, /step-limit/);
+    assert.match(html, /First step/);
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+    assert.match(html, /Step 2<\/strong>/);
+  });
 });

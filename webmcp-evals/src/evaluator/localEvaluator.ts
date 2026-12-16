@@ -4,7 +4,7 @@
  */
 
 import { Config, WebmcpConfig } from "../types/config.js";
-import { CaseRunMetrics, Eval, TestResult, TestResults } from "../types/evals.js";
+import { CaseRunMetrics, Eval, TestResult, TestResults, TrajectoryStep } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { evaluateExecutionTrajectory } from "../utils.js";
 import { Backend, RunEvent } from "../backends/index.js";
@@ -57,6 +57,7 @@ export async function executeLocalEvals(
     const { runIndex, test } = job;
     const caseStartedAt = performance.now();
     let llm: CaseLlmMetrics | undefined;
+    let partialTrajectory: TrajectoryStep[] | undefined;
     let toolCalls: number | undefined;
     let trajectoryMetrics: { callEfficiency?: number; argumentAccuracy?: number } | undefined;
     let metrics: CaseRunMetrics | undefined;
@@ -81,6 +82,7 @@ export async function executeLocalEvals(
       const registry = new LocalToolRegistry(tools, resolver);
       const response = await backend.executeLocalEvals(test, registry);
       llm = response;
+      partialTrajectory = response.steps;
 
       if (response.error) {
         throw response.error;
@@ -116,6 +118,7 @@ export async function executeLocalEvals(
           test,
           response: null,
           outcome: "pass",
+          ...(response.termination ? { termination: response.termination } : {}),
           trajectory: recordedTrajectory,
           metrics: caseMetrics(),
           runIndex,
@@ -142,6 +145,7 @@ export async function executeLocalEvals(
             response: traj.actual,
             outcome: traj.outcome,
             ...(traj.failureReason ? { failureReason: traj.failureReason } : {}),
+            ...(response.termination ? { termination: response.termination } : {}),
             trajectory: recordedTrajectory,
             metrics: caseMetrics(),
             runIndex,
@@ -180,6 +184,8 @@ export async function executeLocalEvals(
         response: null as any,
         outcome: "error",
         error: message,
+        termination: "error",
+        ...(partialTrajectory?.length ? { trajectory: partialTrajectory } : {}),
         metrics: caseMetrics(),
         runIndex,
         stepIndex: rows.length + 1,

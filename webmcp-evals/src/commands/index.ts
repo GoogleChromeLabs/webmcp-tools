@@ -824,13 +824,7 @@ export async function runSimulateCommand(
   }
 }
 
-function getFailureDetail(res: any): string {
-  if (res.outcome === "pass") return "-";
-  if (res.outcome === "error") {
-    const firstLine = typeof res.error === "string" ? res.error.split("\n")[0].trim() : "";
-    if (!firstLine) return "Execution error";
-    return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
-  }
+function getFailReasonDetail(res: any): string {
   if (typeof res.failureReason === "string" && res.failureReason.trim()) {
     return res.failureReason;
   }
@@ -862,6 +856,17 @@ function getFailureDetail(res: any): string {
   }
 
   return "Failed";
+}
+
+function getFailureDetail(res: any): string {
+  if (res.outcome === "pass") return "-";
+  if (res.outcome === "error") {
+    const firstLine = typeof res.error === "string" ? res.error.split("\n")[0].trim() : "";
+    if (!firstLine) return "Execution error";
+    return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
+  }
+  const detail = getFailReasonDetail(res);
+  return res.termination === "step-limit" ? `${detail} (step-limit)` : detail;
 }
 
 export function generateConsoleSummaryTable(finalResults: any): Table.Table {
