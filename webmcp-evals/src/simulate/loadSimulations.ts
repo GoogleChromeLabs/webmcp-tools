@@ -5,13 +5,17 @@
 
 import { readFile } from "fs/promises";
 import { resolve } from "path";
+import { buildPattern } from "../matcher.js";
+import type { EvalContext } from "../types/evals.js";
 import {
   AssertionMatcher,
   DomAssertion,
   DomAssertionExpectation,
   LoadedSimulation,
+  Rubric,
   SimulationSetupCall,
 } from "../types/simulations.js";
+import { rubricLabel } from "./judge.js";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -28,15 +32,30 @@ function isNonEmptyString(value: unknown): value is string {
 const SUPPORTED_MATCHERS = new Set([
   "$any",
   "$contains",
+  "$eq",
   "$gt",
   "$gte",
   "$lt",
   "$lte",
+  "$not",
+  "$oneOf",
   "$pattern",
   "$type",
 ]);
 
-function isMatcher(value: unknown): value is AssertionMatcher {
+function isMatcherOrValue(value: unknown, allowStringBounds: boolean): boolean {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  return isMatcher(value, allowStringBounds);
+}
+
+function isMatcher(value: unknown, allowStringBounds = true): value is AssertionMatcher {
   if (!isPlainObject(value)) return false;
   const keys = Object.keys(value);
   if (keys.length === 0 || !keys.every((key) => SUPPORTED_MATCHERS.has(key))) return false;
@@ -44,9 +63,30 @@ function isMatcher(value: unknown): value is AssertionMatcher {
   return keys.every((key) => {
     const operand = value[key];
     if (key === "$any") return operand === true;
-    if (key === "$contains" || key === "$pattern") return typeof operand === "string";
+    if (key === "$pattern") {
+      if (typeof operand !== "string") return false;
+      try {
+        buildPattern(operand);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (key === "$contains") return typeof operand === "string";
+    if (key === "$eq") return operand !== undefined;
+    if (key === "$not") return isMatcherOrValue(operand, allowStringBounds);
+    if (key === "$oneOf") {
+      return (
+        Array.isArray(operand) &&
+        operand.length > 0 &&
+        operand.every((item) => isMatcherOrValue(item, allowStringBounds))
+      );
+    }
     if (["$gt", "$gte", "$lt", "$lte"].includes(key)) {
-      return typeof operand === "number" && Number.isFinite(operand);
+      return (
+        (typeof operand === "number" && Number.isFinite(operand)) ||
+        (allowStringBounds && typeof operand === "string")
+      );
     }
     return (
       key === "$type" &&
@@ -54,6 +94,42 @@ function isMatcher(value: unknown): value is AssertionMatcher {
       ["string", "number", "boolean", "array", "object", "null"].includes(operand)
     );
   });
+}
+
+function parseContext(raw: unknown, label: string): EvalContext | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw new Error(`${label}: "context" must be an object.`);
+  }
+  rejectUnusedKeys(raw, ["today", "page"], `${label} context`);
+  const context: EvalContext = {};
+  if (raw.today !== undefined) {
+    if (!isNonEmptyString(raw.today)) {
+      throw new Error(`${label}: "context.today" must be a non-empty string.`);
+    }
+    context.today = raw.today.trim();
+  }
+  if (raw.page !== undefined) {
+    if (!isPlainObject(raw.page)) {
+      throw new Error(`${label}: "context.page" must be an object.`);
+    }
+    rejectUnusedKeys(raw.page, ["url", "title"], `${label} context.page`);
+    const page: NonNullable<EvalContext["page"]> = {};
+    if (raw.page.url !== undefined) {
+      if (!isNonEmptyString(raw.page.url)) {
+        throw new Error(`${label}: "context.page.url" must be a non-empty string.`);
+      }
+      page.url = raw.page.url.trim();
+    }
+    if (raw.page.title !== undefined) {
+      if (!isNonEmptyString(raw.page.title)) {
+        throw new Error(`${label}: "context.page.title" must be a non-empty string.`);
+      }
+      page.title = raw.page.title.trim();
+    }
+    context.page = page;
+  }
+  return context;
 }
 
 /**
@@ -139,7 +215,7 @@ function parseExpectation(raw: unknown, label: string): DomAssertionExpectation 
   if (key === "count") {
     if (
       !(typeof value === "number" && Number.isInteger(value) && value >= 0) &&
-      !isMatcher(value)
+      !isMatcher(value, false)
     ) {
       throw new Error(`${label}: "count" must be a non-negative integer or matcher object.`);
     }
@@ -203,6 +279,68 @@ function parseAssertions(raw: unknown, label: string): DomAssertion[] | undefine
 }
 
 /**
+ * Validates a case's `rubrics`: the atomic requirements a judge grades one at
+ * a time. Each entry is either a bare criterion string (the shorthand most
+ * cases use) or an object that also carries a stable `id` for reporting.
+ * Ids must be unique within the case because a verdict echoes them back, and
+ * two rubrics sharing one would be indistinguishable.
+ */
+function parseRubrics(raw: unknown, label: string): Rubric[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`${label}: "rubrics" must be a non-empty array.`);
+  }
+
+  const seenIds = new Set<string>();
+  const rubrics = raw.map((entry, index) => {
+    const entryLabel = `${label} rubric #${index + 1}`;
+    if (isNonEmptyString(entry)) {
+      return { criterion: entry.trim() };
+    }
+    if (!isPlainObject(entry)) {
+      throw new Error(
+        `${entryLabel} must be a non-empty criterion string or an object with a "criterion".`,
+      );
+    }
+    rejectUnusedKeys(entry, ["id", "criterion"], entryLabel);
+    if (!isNonEmptyString(entry.criterion)) {
+      throw new Error(`${entryLabel} must have a non-empty "criterion".`);
+    }
+    const rubric: Rubric = { criterion: entry.criterion.trim() };
+    if (entry.id !== undefined) {
+      if (!isNonEmptyString(entry.id)) {
+        throw new Error(`${entryLabel} "id" must be a non-empty string when present.`);
+      }
+      const id = entry.id.trim();
+      if (seenIds.has(id)) {
+        throw new Error(`${label}: rubric id "${id}" is used more than once.`);
+      }
+      seenIds.add(id);
+      rubric.id = id;
+    }
+    return rubric;
+  });
+
+  // Check resolved labels too: an authored id like "#2" collides with an
+  // unlabelled rubric at position 2, which would make the judge reply
+  // ambiguous at runtime.
+  const firstIndexByLabel = new Map<string, number>();
+  for (const [index, rubric] of rubrics.entries()) {
+    const resolved = rubricLabel(rubric, index);
+    const existingIndex = firstIndexByLabel.get(resolved);
+    if (existingIndex !== undefined) {
+      const positionalIndex = rubrics[existingIndex].id === undefined ? existingIndex : index;
+      throw new Error(
+        `${label}: rubric id "${resolved}" collides with the positional label of rubric #${positionalIndex + 1}.`,
+      );
+    }
+    firstIndexByLabel.set(resolved, index);
+  }
+
+  return rubrics;
+}
+
+/**
  * Validates a whole simulation file before anything is executed, the way
  * `compileSmokeTests` does: a bad case at the end of the file must not be
  * discovered after an earlier case has already driven a browser.
@@ -226,10 +364,13 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
       userScenario,
       userMessage,
       successCriteria,
+      rubrics: rawRubrics,
       assertions,
       maxTurns,
       maxDurationMs,
       setup,
+      context: rawContext,
+      systemPrompt: rawSystemPrompt,
     } = entry;
 
     if (rawName !== undefined && !isNonEmptyString(rawName)) {
@@ -250,10 +391,16 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
     if ((userScenario === undefined) === (userMessage === undefined)) {
       throw new Error(`${label}: define exactly one of "userScenario" or "userMessage".`);
     }
+    if (successCriteria !== undefined && rawRubrics !== undefined) {
+      throw new Error(
+        `${label}: define either "rubrics" or "successCriteria", not both. ` +
+          'The legacy "successCriteria" is a single-rubric form; fold it into "rubrics" instead.',
+      );
+    }
     if (Array.isArray(successCriteria)) {
       throw new Error(
         `${label}: "successCriteria" must be a single prose string, not a list. ` +
-          "State the intended outcome as one paragraph the judge weighs whole.",
+          'Use "rubrics" for a list of independently judged items.',
       );
     }
     if (successCriteria !== undefined && !isNonEmptyString(successCriteria)) {
@@ -274,14 +421,21 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
       durationBudget = maxDurationMs;
     }
 
+    if (rawSystemPrompt !== undefined && !isNonEmptyString(rawSystemPrompt)) {
+      throw new Error(`${label}: "systemPrompt" must be a non-empty string when present.`);
+    }
+
     rejectUnusedKeys(
       entry,
       [
         "name",
         "setup",
+        "context",
+        "systemPrompt",
         "userScenario",
         "userMessage",
         "assertions",
+        "rubrics",
         "maxTurns",
         "maxDurationMs",
         "successCriteria",
@@ -294,17 +448,31 @@ export function parseSimulations(raw: unknown, fileLabel: string): LoadedSimulat
     );
 
     const setupCalls = parseSetup(setup, label);
+    const parsedContext = parseContext(rawContext, label);
     const parsedAssertions = parseAssertions(assertions, label);
-    if (!parsedAssertions && successCriteria === undefined) {
-      throw new Error(`${label} must define at least one of "assertions" or "successCriteria".`);
+    const parsedRubrics = parseRubrics(rawRubrics, label);
+    if (!parsedAssertions && parsedRubrics === undefined && successCriteria === undefined) {
+      throw new Error(
+        `${label} must define at least one of "assertions", "rubrics", or "successCriteria".`,
+      );
     }
+
+    // Normalise to a single shape: the legacy prose `successCriteria` becomes a
+    // one-entry rubric, a case with only DOM assertions carries an empty list,
+    // and callers never have to ask which judging mode the author used.
+    const rubrics: Rubric[] =
+      successCriteria !== undefined && isNonEmptyString(successCriteria)
+        ? [{ criterion: successCriteria.trim() }]
+        : (parsedRubrics ?? []);
 
     const common = {
       name,
-      ...(isNonEmptyString(successCriteria) ? { successCriteria: successCriteria.trim() } : {}),
+      rubrics,
       ...(parsedAssertions ? { assertions: parsedAssertions } : {}),
       ...(durationBudget !== undefined ? { maxDurationMs: durationBudget } : {}),
       ...(setupCalls ? { setup: setupCalls } : {}),
+      ...(parsedContext ? { context: parsedContext } : {}),
+      ...(isNonEmptyString(rawSystemPrompt) ? { systemPrompt: rawSystemPrompt.trim() } : {}),
     };
 
     if (isNonEmptyString(userScenario)) {

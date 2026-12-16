@@ -4,7 +4,7 @@
  */
 
 /** Layer management tools. */
-import { bool, int, LAYER, str } from "../schema";
+import { bool, int, LAYER, LAYERS_LIST, okResult, str } from "../schema";
 import type { Helpers } from "../helpers";
 import type { ToolContext, ToolSpec } from "../types";
 
@@ -21,6 +21,14 @@ export function layerTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[
           position: int("0-based stack index (0 = bottom).", 0),
         },
       },
+      outputSchema: okResult(
+        {
+          id: { type: "string" },
+          index: { type: "integer", minimum: 0 },
+          name: { type: "string" },
+        },
+        ["id", "index", "name"],
+      ),
       execute: (input) => {
         studio.checkpoint("Add layer");
         const layer = studio.addLayer(input.name, input.position);
@@ -51,6 +59,7 @@ export function layerTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[
           make_active: bool("Make this the active layer for drawing."),
         },
       },
+      outputSchema: okResult({ layers: LAYERS_LIST }, ["layers"]),
       execute: (input) => {
         const layer = helpers.layer(input.layer);
         studio.checkpoint("Update layer");
@@ -77,6 +86,7 @@ export function layerTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[
       name: "delete_layer",
       description: "Delete a layer (the last remaining layer cannot be deleted). Undoable.",
       inputSchema: { type: "object", properties: { layer: LAYER } },
+      outputSchema: okResult({ deleted: { type: "string" } }, ["deleted"]),
       execute: (input) => {
         if (studio.layers.length <= 1) throw new Error("Cannot delete the only layer");
         const layer = helpers.layer(input.layer);

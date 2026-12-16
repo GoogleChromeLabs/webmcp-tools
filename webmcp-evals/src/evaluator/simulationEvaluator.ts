@@ -68,6 +68,7 @@ import {
   PageToolCallRecorder,
   runRecordedExtensionTurn,
 } from "../extension/index.js";
+import { buildSystemPrompt } from "./prompts.js";
 import { getModel } from "./models.js";
 import { logger } from "../utils/logger.js";
 
@@ -588,6 +589,14 @@ async function runSimulationCase(
     const conversationOf =
       dependencies.runConversation ||
       ((request: ConversationRequest) => runConversation(request, conversationDependencies));
+    const agentSystemPrompt =
+      simulation.systemPrompt || simulation.context || config.systemPrompt || config.today
+        ? buildSystemPrompt({
+            systemPrompt: simulation.systemPrompt ?? config.systemPrompt,
+            today: config.today,
+            context: simulation.context,
+          })
+        : undefined;
     conversation = await conversationOf({
       ...conversationInput,
       maxTurns: simulation.maxTurns,
@@ -595,6 +604,7 @@ async function runSimulationCase(
       maxSteps: config.maxSteps || DEFAULT_MAX_STEPS,
       registry,
       agentModel: models.agent,
+      ...(agentSystemPrompt !== undefined ? { systemPrompt: agentSystemPrompt } : {}),
     });
     // An expired budget returns before the extension has stopped. Wait for it before
     // reading the page, and keep what it did meanwhile in the transcript.
@@ -648,7 +658,7 @@ async function runSimulationCase(
         };
       }
 
-      if (!simulation.successCriteria) {
+      if (simulation.rubrics.length === 0) {
         return {
           simulation,
           runIndex,
@@ -661,14 +671,14 @@ async function runSimulationCase(
       }
     }
 
-    if (!simulation.successCriteria) {
+    if (simulation.rubrics.length === 0) {
       return {
         simulation,
         runIndex,
         outcome: "error",
         ...(setupCalls ? { setupCalls } : {}),
         conversation,
-        error: "the simulation has neither DOM assertions nor LLM success criteria",
+        error: "the simulation has neither DOM assertions nor rubrics",
         ...consoleErrors(),
       };
     }
@@ -681,7 +691,7 @@ async function runSimulationCase(
         ...(setupCalls ? { setupCalls } : {}),
         conversation,
         ...(assertionResults ? { assertionResults } : {}),
-        error: "the simulation defines LLM success criteria, but no judge model is available",
+        error: "the simulation defines rubrics, but no judge is configured",
         ...consoleErrors(),
       };
     }
@@ -692,7 +702,7 @@ async function runSimulationCase(
       verdict = await withTimeout(
         judgeOf(
           {
-            successCriteria: simulation.successCriteria,
+            rubrics: simulation.rubrics,
             conversation,
             ...(setupCalls ? { setupCalls } : {}),
           },
@@ -746,7 +756,7 @@ export async function executeSimulations(
   }
 
   const runs = config.runs || 1;
-  const needsJudge = simulations.some((simulation) => Boolean(simulation.successCriteria));
+  const needsJudge = simulations.some((simulation) => simulation.rubrics.length > 0);
   const needsUser = simulations.some((simulation) => simulation.userScenario !== undefined);
   const models =
     dependencies.models ||

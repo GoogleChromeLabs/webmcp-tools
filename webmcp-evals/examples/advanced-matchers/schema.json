@@ -1,0 +1,185 @@
+{
+  "tools": [
+    {
+      "name": "searchTrips",
+      "description": "Search available travel packages and return matching trip IDs, prices, and departure dates.",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "destination": {
+            "type": "string",
+            "description": "Destination city or country."
+          },
+          "departureDate": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "Desired departure date in YYYY-MM-DD format."
+          },
+          "maxPrice": {
+            "type": "number",
+            "description": "Maximum budget per person in USD."
+          },
+          "tags": {
+            "type": "array",
+            "description": "Trip preference tags (e.g. 'direct', 'family', 'refundable', 'wifi').",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cabinClass": {
+            "type": "string",
+            "enum": ["economy", "premium_economy", "business", "first"],
+            "description": "Preferred cabin class."
+          },
+          "promoCode": {
+            "type": "string",
+            "description": "Optional promotional code. Omit this field unless the user provides a promo code."
+          }
+        },
+        "required": ["destination"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trips": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tripId": {
+                  "type": "string"
+                },
+                "destination": {
+                  "type": "string"
+                },
+                "price": {
+                  "type": "number"
+                },
+                "departureDate": {
+                  "type": "string"
+                }
+              },
+              "required": ["tripId", "destination", "price", "departureDate"]
+            }
+          }
+        },
+        "required": ["trips"]
+      }
+    },
+    {
+      "name": "getTripDetails",
+      "description": "Get full itinerary, cancellation policy, and traveler reviews for a specific trip ID.",
+      "annotations": {
+        "readOnlyHint": true,
+        "untrustedContentHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tripId": {
+            "type": "string",
+            "description": "The unique trip identifier (e.g. 'TRIP-101')."
+          }
+        },
+        "required": ["tripId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tripId": {
+            "type": "string"
+          },
+          "cancellationPolicy": {
+            "type": "string"
+          },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["tripId", "cancellationPolicy"]
+      }
+    },
+    {
+      "name": "bookTrip",
+      "description": "Book and charge a confirmed trip reservation. Only call when the user explicitly confirms booking.",
+      "annotations": {
+        "consequentialHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tripId": {
+            "type": "string",
+            "description": "The trip ID to book."
+          },
+          "departureDate": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "Departure date in YYYY-MM-DD format."
+          },
+          "party": {
+            "type": "object",
+            "description": "Exact traveler counts for the booking.",
+            "properties": {
+              "adults": {
+                "type": "number"
+              },
+              "children": {
+                "type": "number"
+              }
+            },
+            "required": ["adults", "children"]
+          }
+        },
+        "required": ["tripId", "departureDate", "party"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "bookingId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": ["bookingId", "status"]
+      }
+    },
+    {
+      "name": "cancelTrip",
+      "description": "Permanently cancel an existing booking by booking ID.",
+      "annotations": {
+        "consequentialHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bookingId": {
+            "type": "string",
+            "description": "The existing booking ID to cancel."
+          }
+        },
+        "required": ["bookingId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "bookingId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": ["bookingId", "status"]
+      }
+    }
+  ]
+}

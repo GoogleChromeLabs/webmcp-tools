@@ -19,8 +19,11 @@ import {
   type Range,
 } from "../engine/address.ts";
 import { formatValue, type CellFormat } from "../engine/format.ts";
+import { NUMBER_FORMATS } from "../engine/input.ts";
 import { isError, type Scalar } from "../engine/values.ts";
 import {
+  CHART_TYPES,
+  RULE_CONDITIONS,
   SpreadsheetError,
   type Chart,
   type ConditionalRule,
@@ -231,3 +234,119 @@ export function written(wb: Workbook, target: Target): Record<string, unknown> {
   const small = rangeRows(target.range) * rangeCols(target.range) <= 100;
   return { range: where(target), values: small ? values : undefined, formula_errors };
 }
+
+// ---------- shared output schemas ----------
+
+export const SCALAR_SCHEMA = { type: ["string", "number", "boolean", "null"] } as const;
+
+export const VALUES_SCHEMA = {
+  type: "array",
+  description: "Cell values row by row; null is an empty cell.",
+  items: { type: "array", items: SCALAR_SCHEMA },
+} as const;
+
+export const STRING_MAP_SCHEMA = {
+  type: "object",
+  additionalProperties: { type: "string" },
+} as const;
+
+export const FORMAT_INFO_SCHEMA = {
+  type: "object",
+  properties: {
+    bold: { type: "boolean" },
+    italic: { type: "boolean" },
+    underline: { type: "boolean" },
+    strikethrough: { type: "boolean" },
+    text_color: { type: "string" },
+    fill_color: { type: "string" },
+    align: { type: "string", enum: ["left", "center", "right"] },
+    number_format: { type: "string", enum: NUMBER_FORMATS },
+    decimals: { type: "integer" },
+    currency: { type: "string" },
+  },
+} as const;
+
+export const CHART_INFO_PROPERTIES = {
+  id: { type: "string" },
+  type: { type: "string", enum: CHART_TYPES },
+  title: { type: "string" },
+  range: { type: "string" },
+  position: { type: "string" },
+  width: { type: "integer" },
+  height: { type: "integer" },
+  header_row: { type: "boolean" },
+  label_column: { type: "boolean" },
+} as const;
+
+export const CHART_INFO_REQUIRED = [
+  "id",
+  "type",
+  "title",
+  "range",
+  "position",
+  "width",
+  "height",
+  "header_row",
+  "label_column",
+] as const;
+
+export const CHART_INFO_SCHEMA = {
+  type: "object",
+  properties: CHART_INFO_PROPERTIES,
+  required: CHART_INFO_REQUIRED,
+} as const;
+
+export const RULE_INFO_PROPERTIES = {
+  id: { type: "string" },
+  range: { type: "string" },
+  condition: { type: "string", enum: RULE_CONDITIONS },
+  value: { type: ["number", "string"] },
+  value2: { type: "number" },
+  formula: { type: "string" },
+  text_color: { type: "string" },
+  fill_color: { type: "string" },
+  bold: { type: "boolean" },
+  italic: { type: "boolean" },
+  strikethrough: { type: "boolean" },
+  min_color: { type: "string" },
+  max_color: { type: "string" },
+} as const;
+
+export const RULE_INFO_REQUIRED = ["id", "range", "condition"] as const;
+
+export const RULE_INFO_SCHEMA = {
+  type: "object",
+  properties: RULE_INFO_PROPERTIES,
+  required: RULE_INFO_REQUIRED,
+} as const;
+
+export const WRITTEN_SCHEMA = {
+  type: "object",
+  properties: {
+    range: { type: "string" },
+    values: VALUES_SCHEMA,
+    formula_errors: STRING_MAP_SCHEMA,
+  },
+  required: ["range"],
+} as const;
+
+export const SHEET_ERROR_DETAILS = {
+  sheets: { type: "array", items: { type: "string" } },
+} as const;
+
+export const outputWithError = (
+  success: object,
+  extraErrorProperties?: Record<string, object>,
+): object => ({
+  oneOf: [
+    success,
+    {
+      type: "object",
+      properties: {
+        error: { type: "string" },
+        ...extraErrorProperties,
+      },
+      required: ["error"],
+    },
+  ],
+});

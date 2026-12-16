@@ -38,6 +38,14 @@ export class WebmcpService {
           }
         }
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" }
+        },
+        required: ["success", "message"]
+      },
       execute: (params) => {
         const product = findMatchingProduct(this.productService.getProducts(), params);
         if (!product) {
@@ -65,6 +73,29 @@ export class WebmcpService {
           }
         }
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" },
+          product: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              name: { type: "string" },
+              price: { type: "number" },
+              category: { type: "string" },
+              description: { type: "string" },
+              image: { type: "string" },
+              size: { type: "string" },
+              tags: { type: "array", items: { type: "string" } },
+              availability: { type: "integer" }
+            },
+            required: ["id", "name", "price", "category", "description", "image"]
+          }
+        },
+        required: ["success"]
+      },
       execute: (params) => {
         const product = findMatchingProduct(this.productService.getProducts(), params);
         if (!product) {
@@ -78,6 +109,14 @@ export class WebmcpService {
       name: "open_cart",
       description: "Opens the shopping cart modal to review items and proceed to checkout.",
       inputSchema: { type: "object", properties: {} },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" }
+        },
+        required: ["success", "message"]
+      },
       execute: () => {
         this.uiService.openCart();
         return { success: true, message: "Cart opened." };
@@ -105,6 +144,33 @@ export class WebmcpService {
             enum: ['ALL', 'adult', 'child']
           }
         }
+      },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          message: { type: "string" },
+          count: { type: "integer" },
+          products: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                name: { type: "string" },
+                price: { type: "number" },
+                category: { type: "string" },
+                description: { type: "string" },
+                image: { type: "string" },
+                size: { type: "string" },
+                tags: { type: "array", items: { type: "string" } },
+                availability: { type: "integer" }
+              },
+              required: ["id", "name", "price", "category", "description", "image"]
+            }
+          }
+        },
+        required: ["success", "message", "count", "products"]
       },
       execute: (params) => {
         const searchParams: any = {
@@ -134,6 +200,41 @@ export class WebmcpService {
       name: "get_store_promos_and_rules",
       description: "Returns active promotional campaigns, eligibility requirements, and general store rules (e.g., local pickup categories).",
       inputSchema: { type: "object", properties: {} },
+      outputSchema: {
+        type: "object",
+        properties: {
+          success: { type: "boolean" },
+          promotions: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                name: { type: "string" },
+                description: { type: "string" },
+                eligibleCategories: { type: "array", items: { type: "string" } }
+              },
+              required: ["id", "name", "description", "eligibleCategories"]
+            }
+          },
+          storeRules: {
+            type: "object",
+            properties: {
+              localPickupEligibility: {
+                type: "object",
+                properties: {
+                  description: { type: "string" },
+                  eligibleCategories: { type: "array", items: { type: "string" } },
+                  ineligibleCategories: { type: "array", items: { type: "string" } }
+                },
+                required: ["description", "eligibleCategories", "ineligibleCategories"]
+              }
+            },
+            required: ["localPickupEligibility"]
+          }
+        },
+        required: ["success", "promotions", "storeRules"]
+      },
       execute: () => {
         return {
           success: true,

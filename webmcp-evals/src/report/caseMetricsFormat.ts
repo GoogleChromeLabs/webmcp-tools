@@ -108,6 +108,11 @@ export function caseMetricsNotes(
       "A pending tool call had not finished when its case run ended, so it is not part of the success rate.",
     );
   }
+  if (Number.isFinite(summary.callEfficiency) || Number.isFinite(summary.argumentAccuracy)) {
+    notes.push(
+      "Call efficiency compares expected calls to calls made; argument accuracy is the share of expected argument fields matched.",
+    );
+  }
   if (options.extensionAgent) {
     notes.push(
       "The extension uses its own model, so its LLM steps and token usage cannot be observed.",
@@ -160,6 +165,18 @@ export function caseMetricsSummaryItems(summary: CaseMetricsSummary): MetricItem
     items.push({
       label: "recovery",
       value: `${summary.recoveredCases ?? 0}/${summary.casesWithFailedAttempts} case runs with a failed tool call still passed (${formatPercent(summary.recoveryRate)})`,
+    });
+  }
+  if (Number.isFinite(summary.callEfficiency) && summary.casesWithCallEfficiency) {
+    items.push({
+      label: "call efficiency",
+      value: `average ${formatPercent(summary.callEfficiency!)} (${coverage(summary.casesWithCallEfficiency, summary)})`,
+    });
+  }
+  if (Number.isFinite(summary.argumentAccuracy) && summary.casesWithArgumentAccuracy) {
+    items.push({
+      label: "argument accuracy",
+      value: `average ${formatPercent(summary.argumentAccuracy!)} (${coverage(summary.casesWithArgumentAccuracy, summary)})`,
     });
   }
   if (summary.totalLlmSteps !== undefined && summary.casesWithLlmSteps) {
@@ -217,6 +234,12 @@ export function caseRunMetricsItems(metrics: CaseRunMetrics): MetricItem[] {
   } else if (typeof metrics.attempted === "number") {
     items.push({ label: "tool calls", value: `${metrics.attempted}` });
   }
+  if (Number.isFinite(metrics.callEfficiency)) {
+    items.push({ label: "call efficiency", value: formatPercent(metrics.callEfficiency!) });
+  }
+  if (Number.isFinite(metrics.argumentAccuracy)) {
+    items.push({ label: "argument accuracy", value: formatPercent(metrics.argumentAccuracy!) });
+  }
   if (typeof metrics.llmSteps === "number") {
     items.push({ label: "LLM steps", value: `${metrics.llmSteps}` });
   }
@@ -250,6 +273,8 @@ export function caseRunRows<T extends { metrics?: CaseRunMetrics; runIndex?: num
 const CASE_RUN_COLUMNS = [
   ["duration", "Duration"],
   ["tool calls", "Tool calls"],
+  ["call efficiency", "Call efficiency"],
+  ["argument accuracy", "Arg accuracy"],
   ["LLM steps", "LLM steps"],
   ["tokens", "Tokens"],
 ] as const;

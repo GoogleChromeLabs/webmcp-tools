@@ -23,14 +23,21 @@ function result(overrides: Partial<SimulationResult> = {}): SimulationResult {
       name: "Removes the cap",
       userScenario: "You want the hat out of your basket.",
       maxTurns: 4,
-      successCriteria: "The cap is gone and the jacket remains.",
+      rubrics: [{ id: "cap-out", criterion: "The cap is gone and the jacket remains." }],
     },
     runIndex: 1,
     outcome: "pass",
     verdict: {
       passed: true,
-      reasoning: "The cart came back without the cap.",
-      evidence: ['removeFromCart -> {"cart":["Bomber Jacket"]}'],
+      rubricResults: [
+        {
+          id: "cap-out",
+          criterion: "The cap is gone and the jacket remains.",
+          passed: true,
+          reasoning: "The cart came back without the cap.",
+          evidence: ['removeFromCart -> {"cart":["Bomber Jacket"]}'],
+        },
+      ],
       turnsUsed: 2,
       durationMs: 800,
       endedBy: "user",
@@ -79,14 +86,15 @@ describe("renderSimulationReport", () => {
     assert.match(cardSummary, /ended by user/);
   });
 
-  it("shows the reasoning and the cited evidence without a further collapse", () => {
+  it("shows each rubric's verdict, reasoning, and cited evidence without a further collapse", () => {
     const html = renderSimulationReport(config, resultsOf([result()]));
 
-    const [, body = ""] = html.split("Judge's reasoning");
+    const [, body = ""] = html.split("Judge rubrics");
+    assert.match(body, /The cap is gone and the jacket remains\./);
     assert.match(body, /The cart came back without the cap\./);
-    // Nothing between the reasoning and the evidence may reopen a <details>:
-    // this is the only audit trail a prose verdict carries (ADR D10).
-    const upToEvidence = body.split("Evidence the judge cited")[0];
+    // Nothing between the rubric checklist and its evidence may reopen a
+    // <details>: this is the only audit trail a verdict carries (ADR D10).
+    const upToEvidence = body.split("Evidence")[0];
     assert.ok(
       !upToEvidence.includes("<details"),
       "evidence must be visible as soon as the run is expanded",
@@ -103,6 +111,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [
               {
                 type: "dom",
@@ -148,6 +157,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "[data-testid='cart']", expect: { count: 1 } }],
           },
           outcome: "error",
@@ -171,6 +181,7 @@ describe("renderSimulationReport", () => {
             name: "Checks the final cart",
             userScenario: "Remove the cap.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
           },
           verdict: undefined,
@@ -201,6 +212,7 @@ describe("renderSimulationReport", () => {
             name: "Adds a jacket directly",
             userMessage: "Add the black jacket to my cart.",
             maxTurns: 1,
+            rubrics: [],
             assertions: [{ type: "dom", selector: "#cart", expect: { exists: true } }],
           },
           verdict: undefined,
@@ -292,7 +304,7 @@ describe("renderSimulationReport", () => {
     assert.doesNotMatch(errored, /border-rose-200/);
   });
 
-  it("explains an errored run instead of implying a verdict", () => {
+  it("explains an errored run and marks authored rubrics as not evaluated", () => {
     const html = renderSimulationReport(
       config,
       resultsOf([
@@ -307,9 +319,106 @@ describe("renderSimulationReport", () => {
 
     assert.match(html, /Run error/);
     assert.match(html, /out of stock/);
-    // The criteria still show, so a reader can see what was being asked.
+    assert.match(html, /Not evaluated because the run ended before judging/);
+    assert.match(html, />NOT EVALUATED</);
     assert.match(html, /The cap is gone and the jacket remains\./);
     assert.match(html, /Nothing was exchanged/);
+  });
+
+  it("shows failed DOM assertions alongside not-evaluated rubrics on a hybrid DOM-gate failure", () => {
+    const assertion = {
+      type: "dom" as const,
+      selector: "#size-text",
+      expect: { text: "Large" },
+    };
+    const html = renderSimulationReport(
+      config,
+      resultsOf([
+        result({
+          outcome: "fail",
+          verdict: undefined,
+          simulation: {
+            name: "Hybrid pizza check",
+            userScenario: "Make a large pizza.",
+            maxTurns: 3,
+            assertions: [assertion],
+            rubrics: [{ id: "share-url", criterion: "A share URL was produced." }],
+          },
+          assertionResults: [
+            {
+              assertion,
+              outcome: "fail",
+              expected: "Large",
+              actual: "Medium",
+            },
+          ],
+        }),
+      ]),
+    );
+
+    assert.match(html, /Deterministic DOM assertions/);
+    assert.match(html, /#size-text/);
+    assert.match(html, /Not evaluated because the run ended before judging/);
+    assert.match(html, />NOT EVALUATED</);
+    assert.match(html, /A share URL was produced\./);
+  });
+
+  it("renders failing rubrics, positional labels, pass counts, and optional rationale fields", () => {
+    const html = renderSimulationReport(
+      config,
+      resultsOf([
+        result({
+          outcome: "fail",
+          simulation: {
+            name: "Mixed rubric verdict",
+            userScenario: "Remove the cap.",
+            maxTurns: 2,
+            rubrics: [
+              { id: "cap-out", criterion: "The cap is gone." },
+              { criterion: "The jacket remains." },
+            ],
+          },
+          verdict: {
+            passed: false,
+            rubricResults: [
+              {
+                id: "cap-out",
+                criterion: "The cap is gone.",
+                passed: true,
+                reasoning: "   ",
+                evidence: ["   "],
+              },
+              {
+                criterion: "The jacket remains.",
+                passed: false,
+                reasoning: "The jacket was removed too.",
+                evidence: ["getCart -> []"],
+              },
+            ],
+            turnsUsed: 1,
+            durationMs: 250,
+            endedBy: "user",
+          },
+        }),
+      ]),
+    );
+
+    const [, rubricsSection = ""] = html.split("Judge rubrics");
+    assert.match(rubricsSection, /1\/2 passed/);
+    assert.match(rubricsSection, />PASS</);
+    assert.match(rubricsSection, />FAIL</);
+    assert.match(rubricsSection, />#2</);
+    assert.match(rubricsSection, /The jacket was removed too\./);
+    assert.strictEqual(
+      rubricsSection.match(/Reasoning<\/span>/g)?.length,
+      1,
+      "whitespace-only reasoning should not render an empty Reasoning section",
+    );
+    assert.strictEqual(
+      rubricsSection.match(/Evidence<\/span>/g)?.length,
+      1,
+      "whitespace-only evidence should not render an empty Evidence section",
+    );
   });
 
   it("groups runs of one simulation under a single card with a pass rate", () => {
@@ -322,6 +431,117 @@ describe("renderSimulationReport", () => {
     assert.match(html, /1\/2 Passed/);
     assert.match(html, /Run #1\/2/);
     assert.match(html, /Run #2\/2/);
+  });
+
+  it("summarizes per-rubric pass rates across multiple judged runs and escapes HTML", () => {
+    const multiSimulation = {
+      name: "Multi-run rubric rollup",
+      userScenario: "Remove the cap.",
+      maxTurns: 4,
+      rubrics: [
+        { id: "<cap-out>", criterion: "The <b>cap</b> is gone." },
+        { criterion: "The jacket remains." },
+      ],
+    };
+    const html = renderSimulationReport(
+      config,
+      resultsOf([
+        result({
+          simulation: multiSimulation,
+          runIndex: 1,
+          outcome: "pass",
+          verdict: {
+            passed: true,
+            rubricResults: [
+              {
+                id: "<cap-out>",
+                criterion: "The <b>cap</b> is gone.",
+                passed: true,
+                reasoning: "Removed.",
+                evidence: ["removeFromCart -> ok"],
+              },
+              {
+                criterion: "The jacket remains.",
+                passed: true,
+                reasoning: "Still there.",
+                evidence: ["getCart -> jacket"],
+              },
+            ],
+            turnsUsed: 2,
+            durationMs: 400,
+            endedBy: "user",
+          },
+        }),
+        result({
+          simulation: multiSimulation,
+          runIndex: 2,
+          outcome: "fail",
+          verdict: {
+            passed: false,
+            rubricResults: [
+              {
+                id: "<cap-out>",
+                criterion: "The <b>cap</b> is gone.",
+                passed: false,
+                reasoning: "Still in cart.",
+                evidence: ["getCart -> cap"],
+              },
+              {
+                criterion: "The jacket remains.",
+                passed: true,
+                reasoning: "Still there.",
+                evidence: ["getCart -> jacket"],
+              },
+            ],
+            turnsUsed: 2,
+            durationMs: 450,
+            endedBy: "user",
+          },
+        }),
+      ]),
+    );
+
+    assert.match(html, /Rubric pass rates across 2 judged runs/);
+    assert.match(html, /1\/2 passed/);
+    assert.match(html, /2\/2 passed/);
+    assert.match(html, /&lt;cap-out&gt;/);
+    assert.match(html, /The &lt;b&gt;cap&lt;\/b&gt; is gone\./);
+    assert.match(html, />#2</);
+
+    const oneJudgedOfTwoHtml = renderSimulationReport(
+      config,
+      resultsOf([
+        result({
+          simulation: multiSimulation,
+          runIndex: 1,
+          outcome: "error",
+          verdict: undefined,
+          error: "setup failed",
+        }),
+        result({
+          simulation: multiSimulation,
+          runIndex: 2,
+          outcome: "pass",
+          verdict: {
+            passed: true,
+            rubricResults: [
+              {
+                id: "<cap-out>",
+                criterion: "The <b>cap</b> is gone.",
+                passed: true,
+                reasoning: "Removed.",
+                evidence: ["  removeFromCart -> ok  "],
+              },
+            ],
+            turnsUsed: 1,
+            durationMs: 200,
+            endedBy: "user",
+          },
+        }),
+      ]),
+    );
+    assert.doesNotMatch(oneJudgedOfTwoHtml, /Rubric pass rates across/);
+    assert.match(oneJudgedOfTwoHtml, />removeFromCart -&gt; ok<\/li>/);
   });
 
   it("shows every run's audit trail as soon as a multi-run card is expanded", () => {
@@ -355,14 +575,36 @@ describe("renderSimulationReport", () => {
             name: "<script>alert(1)</script>",
             userScenario: "x",
             maxTurns: 1,
-            successCriteria: "y",
+            rubrics: [{ id: "<img onerror=1>", criterion: "<b>y</b>" }],
+          },
+          verdict: {
+            passed: true,
+            rubricResults: [
+              {
+                id: "<img onerror=1>",
+                criterion: "<b>y</b>",
+                passed: true,
+                reasoning: "<svg onload=1>",
+                evidence: ["<script>alert(2)</script>"],
+              },
+            ],
+            turnsUsed: 1,
+            durationMs: 100,
+            endedBy: "user",
           },
         }),
       ]),
     );
 
     assert.ok(!html.includes("<script>alert(1)</script>"));
+    assert.ok(!html.includes("<script>alert(2)</script>"));
+    assert.ok(!html.includes("<img onerror=1>"));
+    assert.ok(!html.includes("<svg onload=1>"));
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(html, /&lt;img onerror=1&gt;/);
+    assert.match(html, /&lt;b&gt;y&lt;\/b&gt;/);
+    assert.match(html, /&lt;svg onload=1&gt;/);
+    assert.match(html, /&lt;script&gt;alert\(2\)&lt;\/script&gt;/);
   });
 
   it("renders case metrics per run and in the summary, in the words every report uses", () => {

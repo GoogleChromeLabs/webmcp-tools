@@ -32,10 +32,45 @@ export type ExpectedCallNode =
   | { unordered: ExpectedCallNode[] }
   | { ordered: ExpectedCallNode[] };
 
+export type EvalContext = {
+  /** Override the date surfaced in the default system prompt (e.g. `"2026-09-30"`). */
+  today?: string;
+  /** Page the user is currently viewing, surfaced in the system prompt. */
+  page?: {
+    url?: string;
+    title?: string;
+  };
+};
+
+export type EvalMatchMode = "exact" | "prefix";
+
 export type Eval = {
   name?: string;
   messages: Message[];
   expectedCall: ExpectedCallNode[] | null;
+  /** Optional per-case context surfaced in the system prompt. */
+  context?: EvalContext;
+  /** Optional per-case system prompt override (takes precedence over CLI `--system-prompt`). */
+  systemPrompt?: string;
+  /** Tool names that must never be invoked during this case. */
+  forbiddenTools?: string[];
+  /**
+   * Controls how trailing calls after `expectedCall` are scored:
+   * - `"exact"` (default): extra non-optional calls fail (unless permitted by `maxCalls`).
+   * - `"prefix"`: only the leading `expectedCall` steps are checked; extra trailing calls
+   *   are ignored unless they violate `forbiddenTools` or `maxCalls`.
+   */
+  matchMode?: EvalMatchMode;
+  /**
+   * Maximum total tool calls permitted for this case. When greater than the
+   * required call count, extra non-forbidden calls up to `maxCalls` are allowed.
+   */
+  maxCalls?: number;
+  /**
+   * Optional per-tool fallback mock outputs for `local` runs when a tool call
+   * has no unconsumed `mockOutput` in `expectedCall`.
+   */
+  mocks?: Record<string, unknown>;
 };
 
 export type FunctionCall = {
@@ -194,12 +229,33 @@ export type CaseRunMetrics = {
    * to observe (`local`, which still records `attempted`).
    */
   toolAttempts?: AttemptedToolCallMetric[];
+  /**
+   * Call efficiency of a trajectory-matched case (`local` and `browser`), from 0 to 1.
+   * For a no-call case (`expectedCall` is null, or `[]` in exact mode without `maxCalls`):
+   * 1 when 0 calls were made, else 0. Otherwise 0 when no calls were made, or
+   * `min(1, expectedCalls / effectiveCalls)` where `effectiveCalls` is
+   * `min(actualCalls, expectedCalls)` in `"prefix"` mode and `actualCalls` in `"exact"` mode.
+   * Omitted for errored runs, `simulate`, and open-ended cases with no active expected calls
+   * (`prefix`/`maxCalls`).
+   */
+  callEfficiency?: number;
+  /**
+   * Argument accuracy of a trajectory-matched case (`local` and `browser`), from 0 to 1.
+   * Field-weighted across active expected calls (excluding skipped or failing optional calls),
+   * pairing each actual call to at most one expected call of the same tool (1/1 for an
+   * expected call with no argument constraints when paired). For a no-call case: 1 when 0
+   * calls were made, else 0. Omitted for errored runs, `simulate`, and open-ended cases with
+   * no active expected calls (`prefix`/`maxCalls`).
+   */
+  argumentAccuracy?: number;
 } & Partial<ToolAttemptCounts>;
 
 export type TestResult = {
   test: Eval;
   response: ToolCall | null;
   outcome: "pass" | "fail" | "error";
+  /** Specific trajectory failure explanation (e.g. forbidden tool or maxCalls exceeded). */
+  failureReason?: string;
   /** Why the case could not be evaluated, when `outcome` is `error`. */
   error?: string;
   /** Earlier `functioncall` steps replayed on the live page (`--extension` only). */
@@ -296,6 +352,14 @@ export type CaseMetricsSummary = {
   recoveredCases?: number;
   /** `recoveredCases / casesWithFailedAttempts`, from 0 to 1; null when no case qualified. */
   recoveryRate?: number | null;
+  /** Number of cases that reported `callEfficiency`; omitted when none did. */
+  casesWithCallEfficiency?: number;
+  /** Mean `callEfficiency` across `casesWithCallEfficiency`, from 0 to 1; omitted when none did. */
+  callEfficiency?: number;
+  /** Number of cases that reported `argumentAccuracy`; omitted when none did. */
+  casesWithArgumentAccuracy?: number;
+  /** Mean `argumentAccuracy` across `casesWithArgumentAccuracy`, from 0 to 1; omitted when none did. */
+  argumentAccuracy?: number;
   /** Present only when at least one tool attempt recorded page-side timing. */
   pageTimingSummary?: PageTimingSummary;
 } & Partial<ToolAttemptCounts>;

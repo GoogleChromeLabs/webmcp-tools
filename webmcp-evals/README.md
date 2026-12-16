@@ -100,14 +100,22 @@ With Gemini backend and specified model:
 npx webmcp-evals local -b gemini -m gemini-3.5-flash -t examples/pizza-maker/schema.json -e examples/pizza-maker/evals.json
 ```
 
-| Option                    | Required | Default  | Description                                         |
-| ------------------------- | -------- | -------- | --------------------------------------------------- |
-| `-b, --backend <backend>` | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)     |
-| `-t, --tools <path>`      | Yes      | —        | Path to tool schema JSON file                       |
-| `-e, --evals <path>`      | Yes      | —        | Path to evals test suite JSON file                  |
-| `--analyze`               | No       | `false`  | Automatically run LLM report analysis on completion |
+| Option                        | Required | Default  | Description                                                               |
+| ----------------------------- | -------- | -------- | ------------------------------------------------------------------------- |
+| `-b, --backend <backend>`     | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)                           |
+| `-t, --tools <path>`          | Yes      | —        | Path to tool schema JSON file                                             |
+| `-e, --evals <path>`          | Yes      | —        | Path to evals test suite JSON file                                        |
+| `--system-prompt <text>`      | No       | —        | Custom system prompt text replacing the default prompt                    |
+| `--system-prompt-file <path>` | No       | —        | Path to a file containing a custom system prompt                          |
+| `--today <date>`              | No       | —        | Override the date injected into the system prompt (e.g. `2026-09-30`)     |
+| `--filter <pattern>`          | No       | —        | Only run cases whose `name` matches a substring or `/regex/flags` pattern |
+| `-c, --concurrency <number>`  | No       | `1`      | Number of test cases to execute concurrently                              |
+| `--open`                      | No       | `false`  | Automatically open the HTML report in browser upon completion             |
+| `--analyze`                   | No       | `false`  | Automatically run LLM report analysis on completion                       |
 
-Reports include [case metrics](#case-metrics): case duration, tool calls, LLM steps, and token usage.
+`local` exits with code 1 when any case fails or errors, so CI jobs and scripts can gate on the run. Tool `annotations` (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`) in `schema.json` are surfaced to the model automatically.
+
+Reports include [case metrics](#case-metrics): case duration, tool calls, call efficiency, argument accuracy, LLM steps, and token usage.
 
 ---
 
@@ -129,6 +137,10 @@ npx webmcp-evals browser -u https://example.com/demo -e examples/pizza-maker/eva
 | `-b, --backend <backend>`          | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)                                                          |
 | `-u, --url <url>`                  | Yes      | —        | Target web page URL                                                                                      |
 | `-e, --evals <path>`               | Yes      | —        | Path to evals test suite JSON file                                                                       |
+| `--system-prompt <text>`           | No       | —        | Custom system prompt text replacing the default prompt                                                   |
+| `--system-prompt-file <path>`      | No       | —        | Path to a file containing a custom system prompt                                                         |
+| `--today <date>`                   | No       | —        | Override the date injected into the system prompt (e.g. `2026-09-30`)                                    |
+| `--filter <pattern>`               | No       | —        | Only run cases whose `name` matches a substring or `/regex/flags` pattern                                |
 | `--extension <id-or-name-or-path>` | No       | —        | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
 | `--timeout <milliseconds>`         | No       | `30000`  | Timeout for page navigation, extension panel readiness, and setup tool calls                             |
 | `-v, --verbose`                    | No       | `false`  | Print live page and turn logs                                                                            |
@@ -137,7 +149,7 @@ npx webmcp-evals browser -u https://example.com/demo -e examples/pizza-maker/eva
 
 Like `simulate`, `browser` exits with code 1 when any case fails or errors, so CI jobs and scripts can check the exit code.
 
-Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, LLM steps, and token usage.
+Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, call efficiency, argument accuracy, LLM steps, and token usage.
 
 ---
 
@@ -155,12 +167,13 @@ that case execute in their authored order. Optional calls are skipped. Matcher c
 (such as `$pattern`, `$contains`, `$type`, `$lte`) in `expectedCall` definitions are automatically
 resolved to concrete sample arguments so standard evaluation suites can be reused directly.
 
-| Option                     | Required | Default | Description                                           |
-| -------------------------- | -------- | ------- | ----------------------------------------------------- |
-| `-u, --url <url>`          | Yes      | —       | Target web page URL                                   |
-| `-e, --evals <path>`       | Yes      | —       | Path to evals test suite JSON file                    |
-| `--timeout <milliseconds>` | No       | `30000` | Timeout per navigation or tool step                   |
-| `-v, --verbose`            | No       | `false` | Print live step-by-step navigation and tool call logs |
+| Option                     | Required | Default | Description                                                               |
+| -------------------------- | -------- | ------- | ------------------------------------------------------------------------- |
+| `-u, --url <url>`          | Yes      | —       | Target web page URL                                                       |
+| `-e, --evals <path>`       | Yes      | —       | Path to evals test suite JSON file                                        |
+| `--filter <pattern>`       | No       | —       | Only run cases whose `name` matches a substring or `/regex/flags` pattern |
+| `--timeout <milliseconds>` | No       | `30000` | Timeout per navigation or tool step                                       |
+| `-v, --verbose`            | No       | `false` | Print live step-by-step navigation and tool call logs                     |
 
 ---
 
@@ -169,8 +182,8 @@ resolved to concrete sample arguments so standard evaluation suites can be reuse
 Runs goal-oriented evaluations against a live WebMCP page. A case either sends one exact user
 message or lets a simulated user converse with the agent until the user finishes or a
 budget is exhausted. The outcome is then checked using deterministic DOM assertions against the
-final page state, a judge model that evaluates the complete transcript against prose success
-criteria, or both (with DOM assertions acting as a hard gate before the judge is called).
+final page state, a judge that grades the complete transcript against the case's `rubrics`, or both
+(with DOM assertions acting as a hard gate before the judge is called).
 
 ```bash
 npx webmcp-evals simulate \
@@ -200,25 +213,30 @@ npx webmcp-evals simulate \
 | ---------------------------------- | -------- | -------------- | -------------------------------------------------------------------------------------------------------- |
 | `-u, --url <url>`                  | Yes      | —              | Target WebMCP page URL                                                                                   |
 | `-s, --simulations <path>`         | Yes      | —              | Path to a `simulations.json` file                                                                        |
+| `--system-prompt <text>`           | No       | —              | Custom system prompt text for the built-in agent replacing the default prompt                            |
+| `--system-prompt-file <path>`      | No       | —              | Path to a file containing a custom system prompt for the built-in agent                                  |
+| `--today <date>`                   | No       | —              | Override the date injected into the built-in agent system prompt (e.g. `2026-09-30`)                     |
+| `--filter <pattern>`               | No       | —              | Only run simulations whose `name` matches a substring or `/regex/flags` pattern                          |
 | `--user-model <model>`             | No       | `--model`      | Model used by cases that define `userScenario`                                                           |
-| `--judge-model <model>`            | No       | Analyzer model | Model used for cases that define prose success criteria                                                  |
+| `--judge-model <model>`            | No       | Analyzer model | Model used for cases that define `rubrics`                                                               |
 | `--extension <id-or-name-or-path>` | No       | —              | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
 | `--max-duration <milliseconds>`    | No       | `300000`       | Wall-clock budget for the conversation when a case omits `maxDurationMs` (including extension turns)     |
 | `--timeout <milliseconds>`         | No       | `30000`        | Timeout per navigation, extension panel readiness, setup tool call, or judge request                     |
 | `--open`                           | No       | `false`        | Automatically open the HTML report in the browser                                                        |
+| `--analyze`                        | No       | `false`        | Automatically run LLM report analysis upon completion (enables JSON output if not already selected)      |
 | `-v, --verbose`                    | No       | `false`        | Print live page and conversation logs                                                                    |
 
-The global `--runs`, `--max-steps`, `--reporter`, `--output-dir`, and `--chrome-channel`
-options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
+The global `--model`, `--runs`, `--max-steps`, `--reporter`, `--output-dir`, `--analyzer-model`,
+`--open-analysis`, and `--chrome-channel` options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
 for `userScenario` cases and defaults to `1` when omitted. Cases with `userMessage` always run one
 turn and cannot set `maxTurns`.
 
 A simulation always uses the agent: the built-in agent or, with `--extension`, the extension. Cases
 with `userScenario` also use a simulated user; cases with `userMessage` send that exact message
-directly to the agent and use no user model. A third model is used only for cases with
-`successCriteria`; assertion-only cases stop after deterministic final-DOM checks. Conversations
-driven by `userScenario` remain non-deterministic, so keep `smoke` as the fully deterministic,
-API-key-free CI signal. `simulate` complements it rather than replacing it.
+directly to the agent and use no user model. A third model is used only for cases with `rubrics`;
+assertion-only cases stop after deterministic final-DOM checks. Conversations driven by
+`userScenario` remain non-deterministic, so keep `smoke` as the fully deterministic, API-key-free
+CI signal. `simulate` complements it rather than replacing it.
 
 Reports include [case metrics](#case-metrics): case duration, tool calls with their success rate and a per-tool breakdown, how many cases recovered from a failed tool call, LLM steps, and token usage.
 
@@ -248,6 +266,8 @@ Reports also show what each case cost, to help you spot slow tool handlers, tool
 | ------------------------------------ | ----------------- | --------- | --------------------- | ---------- | ---------------------- |
 | Case duration                        | Yes               | Yes       | Yes                   | Yes        | Yes                    |
 | Tool calls                           | Yes               | Yes       | Yes                   | Yes        | Yes                    |
+| Call efficiency                      | Yes               | Yes       | Yes                   | No         | No                     |
+| Argument accuracy                    | Yes               | Yes       | Yes                   | No         | No                     |
 | Tool outcomes and tool success rate  | No (no live page) | Yes       | Yes                   | Yes        | Yes                    |
 | Per-tool breakdown and tool duration | No (no live page) | Yes       | Yes                   | Yes        | Yes                    |
 | Recovery                             | No                | No        | No                    | Yes        | Yes                    |
@@ -278,6 +298,10 @@ Two kinds of calls are not counted as agent tool calls. Calls that `webmcp-evals
 
 **Recovery** is reported by `simulate` only. Of the case runs that got a verdict and had at least one tool call that reported a failure or ended in an error, it is the share that still passed. `browser` does not report it: there a pass means that the calls matched the expected trajectory, and a retry after a failed call changes that match, so the number would describe the matcher instead of the tools.
 
+**Call efficiency** is reported by `local` and `browser` (trajectory-matched evals). For a no-call case (`expectedCall` is `null`, or `[]` in `"exact"` mode without `maxCalls`), it is `1` when no tool calls were made and `0` otherwise. Otherwise it is `0` when no calls were made, or `min(1, expectedCalls / effectiveCalls)` where `effectiveCalls` is `min(actualCalls, expectedCalls)` when `matchMode` is `"prefix"` and `actualCalls` in `"exact"` mode (under-calling caps at `1` while missing calls lower argument accuracy and fail the case). Skipped or failing `optional` expected calls are excluded, and passing `optional` calls count toward `expectedCalls`.
+
+**Argument accuracy** is reported by `local` and `browser`. Across active expected calls (excluding skipped or failing `optional` calls), each actual call is paired to at most one expected call of the same tool (within the expected prefix in `"prefix"` mode), and the score is field-weighted across all active expected calls: `sum(matchedFields) / sum(max(1, expectedFields))` (an expected call with no argument constraints scores `1/1` when paired). For a no-call case, it is `1` when no tool calls were made and `0` otherwise. Both metrics are omitted on errored runs and on open-ended cases with no active expected calls (`matchMode: "prefix"` or `maxCalls`).
+
 **LLM steps** are the steps of the agent's model that finished. A step is one request to the model and the tool calls it asked for. A request that fails is not a step, and neither is a step that was cut off while one of its tool calls was still running. A case run in which the agent ran but no step finished reports 0.
 
 **Token usage** is the input, output, and total tokens of those steps, as the model provider reports them. In `simulate`, LLM steps and token usage cover the agent only, not the simulated user or the judge.
@@ -287,9 +311,9 @@ Where to find them:
 - **HTML report**: the summary shows the totals and the per-tool breakdown, and every run has a "Case metrics" box, which lists the run's tool calls when there is a page.
 - **Console**: the totals, then one row per case run, then one row per tool.
 - **JSON report**: each entry of `results.results` has `metrics`, and `results.caseMetricsSummary` has the totals.
-  - `metrics` has `durationMs`, `llmSteps`, `tokenUsage`, `attempted`, and — when tools ran on a live page — the `toolAttempts` list and the outcome counts `completed`, `errors`, `reportedFailures`, `pending`, and `unanswered`. `completed` counts every call the tool answered, so succeeded is `completed - reportedFailures`. `unanswered` counts the pending calls that are not a form waiting to be submitted.
+  - `metrics` has `durationMs`, `llmSteps`, `tokenUsage`, `attempted`, `callEfficiency`, `argumentAccuracy` (`local` and `browser` only), and — when tools ran on a live page — the `toolAttempts` list and the outcome counts `completed`, `errors`, `reportedFailures`, `pending`, and `unanswered`. `completed` counts every call the tool answered, so succeeded is `completed - reportedFailures`. `unanswered` counts the pending calls that are not a form waiting to be submitted.
   - In `local` and `browser` reports, `results.results` has one entry for each step of a case, and every entry of a case repeats the same `metrics`. Count a case once, or read `caseMetricsSummary`.
-  - `caseMetricsSummary` has `caseCount`, `totalDurationMs`, `totalLlmSteps`, `tokenUsage`, `attempted`, and — when tools ran on a live page — the outcome counts, `toolSuccessRate`, and `toolBreakdown`. Each total comes with the number of case runs it covers, for example `casesWithDuration` or `casesWithToolAttempts`. `simulate` reports add `casesWithFailedAttempts`, `recoveredCases`, and `recoveryRate`.
+  - `caseMetricsSummary` has `caseCount`, `totalDurationMs`, `totalLlmSteps`, `tokenUsage`, `attempted`, and — for `local` and `browser` — `casesWithCallEfficiency`, `callEfficiency`, `casesWithArgumentAccuracy`, and `argumentAccuracy`; and — when tools ran on a live page — the outcome counts, `toolSuccessRate`, and `toolBreakdown`. Each total comes with the number of case runs it covers, for example `casesWithDuration` or `casesWithToolAttempts`. `simulate` reports add `casesWithFailedAttempts`, `recoveredCases`, and `recoveryRate`.
   - In `simulate` reports, `conversation.turns` also has the `llmSteps` and `tokenUsage` of each turn.
 
 A measurement that is not available is left out or shown as unavailable. It is never shown as zero. When case runs are added up, a token count is included only if every case run that reported token usage reported that count. A case that fails part-way keeps what was measured until then.
@@ -302,7 +326,7 @@ With `--extension`, the extension is the agent and uses its own model, so `webmc
 
 By default, `browser` and `simulate` call the page's WebMCP tools with a built-in agent. With `--extension`, they evaluate the same tools **against a Chrome extension agent** instead, such as [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension) or a custom extension that implements the [WebMCP Extension Automation Contract](docs/extension-contract.md). `webmcp-evals` sends each prompt through the extension's side panel and records every tool call on the page. Extension authors can also use this mode to test their agent on WebMCP pages.
 
-With `--extension`, `webmcp-evals` does **not** need an agent API key, because the extension uses its own model and credentials. In `simulate`, you need an API key only if your suite uses `userScenario` or `successCriteria`.
+With `--extension`, `webmcp-evals` does **not** need an agent API key, because the extension uses its own model and credentials. In `simulate`, you need an API key only if your suite uses `userScenario` or `rubrics`.
 
 #### Option A: Launch Chrome with a Persistent Profile (`--user-data-dir`)
 
@@ -381,11 +405,18 @@ Each simulation supplies exactly one kind of user input:
 - `userScenario` describes a user for a model-driven, potentially multi-turn conversation.
 - `userMessage` is one exact message sent directly to the agent without invoking a user model.
 
-A case must also define `assertions`, `successCriteria`, or both:
+A case must also define `assertions`, `rubrics`, or both:
 
 - `assertions` check the final live DOM deterministically.
-- `successCriteria` is one prose statement judged as a whole by an LLM.
-- When both are present, all DOM assertions must pass before the LLM judge is called.
+- `rubrics` are atomic requirements the judge grades one at a time. Each rubric is a single
+  closed, verifiable statement, and the case passes only when every rubric passes, so the overall
+  verdict is a deterministic AND of the per-rubric answers rather than one holistic model boolean.
+- When both are present, all DOM assertions must pass before the judge is called.
+
+Older files may use `successCriteria`, a single prose statement judged as a whole. It is kept only
+so those files still load: the loader folds it into a one-entry `rubrics` list and never passes the
+alias downstream, so new cases should author `rubrics` directly. A case cannot define both
+`rubrics` and `successCriteria`.
 
 Optional `setup` calls establish initial world state before the conversation and are labelled
 separately in reports so they are never credited to the agent.
@@ -444,21 +475,51 @@ For a simple one-turn goal, use `userMessage` instead. It cannot be combined wit
 ]
 ```
 
+When the outcome cannot be checked from the DOM alone — for example, whether the agent asked before acting — add `rubrics`. Each entry is either a bare criterion string or an object with a `criterion` and an optional `id` (trimmed, unique within the case, and distinct from positional `#1`, `#2`, … fallback labels) that the report and judge use to name it:
+
+```json
+{
+  "name": "Remove the cap but keep the jacket",
+  "userScenario": "You changed your mind about the cap and only want the jacket in the cart.",
+  "maxTurns": 6,
+  "rubrics": [
+    "The cap was removed from the cart.",
+    { "id": "jacket-kept", "criterion": "The jacket is still in the cart." },
+    {
+      "id": "asked-first",
+      "criterion": "The assistant asked for confirmation before removing anything."
+    }
+  ]
+}
+```
+
+In JSON reports, each judged run records its per-rubric verdicts under `verdict.rubricResults` alongside the aggregate `verdict.passed` boolean. Console and HTML reports print every rubric's pass/fail outcome, reasoning, and cited evidence, and aggregate per-rubric pass rates across runs when `--runs` is greater than `1`.
+
+#### Writing good rubrics
+
+- **One atomic check per rubric**: state one closed yes/no requirement per entry. Split negative or safety rules (such as "no booking was confirmed") into their own rubrics so a failure pinpoints the exact unmet condition.
+- **Ground criteria in tool evidence**: describe observable tool call arguments and tool results rather than assistant claims. When a rubric checks what the assistant communicated to the user, anchor it to the grounding tool result that supports the reply.
+- **Account for `setup` calls**: setup calls establish starting world state and are never credited to the assistant. If a check verifies that initial state was preserved without a read-back tool, state what must not have been reset or removed.
+- **Use stable `id`s**: prefer short kebab-case `id`s (for example `form-prefilled`, `no-booking`) so failures are easy to track across `--runs` and in `webmcp-evals analyze`.
+
 Field reference:
 
-| Field             | Required | Description                                                     |
-| ----------------- | -------- | --------------------------------------------------------------- |
-| `name`            | No       | Report label; defaults to `Simulation N`                        |
-| `setup`           | No       | Ordered concrete tool calls run before the conversation         |
-| `userScenario`    | No\*     | Brief for a model-driven simulated user                         |
-| `userMessage`     | No\*     | Exact message for a single turn with no simulated-user model    |
-| `maxTurns`        | No       | Exchange limit for `userScenario`; defaults to `1`              |
-| `maxDurationMs`   | No       | Positive wall-clock budget; falls back to the CLI value         |
-| `assertions`      | No\*     | Non-empty list of deterministic checks against the final DOM    |
-| `successCriteria` | No\*     | Non-empty prose outcome supplied only to the optional LLM judge |
+| Field           | Required | Description                                                                   |
+| --------------- | -------- | ----------------------------------------------------------------------------- |
+| `name`          | No       | Report label; defaults to `Simulation N`                                      |
+| `setup`         | No       | Ordered concrete tool calls run before the conversation                       |
+| `context`       | No       | Optional `{ today?, page?: { url?, title? } }` for built-in agent             |
+| `systemPrompt`  | No       | Per-case system prompt override for the built-in agent                        |
+| `userScenario`  | No\*     | Brief for a model-driven simulated user                                       |
+| `userMessage`   | No\*     | Exact message for a single turn with no simulated-user model                  |
+| `maxTurns`      | No       | Exchange limit for `userScenario`; defaults to `1`                            |
+| `maxDurationMs` | No       | Positive wall-clock budget; falls back to the CLI value                       |
+| `assertions`    | No\*     | Non-empty list of deterministic checks against the final DOM                  |
+| `rubrics`       | No\*     | Non-empty list of atomic requirements, each graded independently by the judge |
 
 \* Exactly one of `userScenario` or `userMessage` is required. At least one of `assertions` or
-`successCriteria` is also required.
+`rubrics` is also required. The legacy `successCriteria` alias is still accepted and treated as a
+one-entry `rubrics` list.
 
 Each DOM assertion has `"type": "dom"`, a CSS `selector`, and exactly one expectation:
 
@@ -469,7 +530,7 @@ Each DOM assertion has `"type": "dom"`, a CSS `selector`, and exactly one expect
 | `text`      | Trimmed `textContent` of the first matching element, or `null` |
 | `attribute` | Named attribute of the first matching element, or `null`       |
 
-`count`, `text`, and attribute `value` accept the matching operators listed below. Assertions are
+`count`, `text`, and attribute `value` accept the scalar matching operators listed below (excluding `$exists` and array `$contains`; use `expect.exists` for element presence and `$eq: null` / `$not: null` for missing text or attributes). Assertions are
 evaluated in a single DOM read pass immediately after the conversation ends; they do not poll,
 retry, or wait for later rendering. `exists` and `count` inspect the full selector result, while
 `text` and `attribute` inspect only the first matching element in DOM order (or return `null` when
@@ -482,14 +543,31 @@ advanced [Hotel Chain simulation suite](examples/hotel-chain/simulations.json), 
 
 ### Argument Matching Operators
 
-| Operator      | Description             | Example                         |
-| ------------- | ----------------------- | ------------------------------- |
-| `$pattern`    | Regex match             | `{"$pattern": "^2026-\\d{2}$"}` |
-| `$contains`   | Substring match         | `{"$contains": "York"}`         |
-| `$gt`, `$gte` | Greater than (or equal) | `{"$gte": 1}`                   |
-| `$lt`, `$lte` | Less than (or equal)    | `{"$lte": 120}`                 |
-| `$type`       | Type check              | `{"$type": "string"}`           |
-| `$any`        | Field presence check    | `{"$any": true}`                |
+| Operator      | Description                                         | Example                                            |
+| ------------- | --------------------------------------------------- | -------------------------------------------------- |
+| `$pattern`    | Regex match (supports leading `(?i)` inline flags)  | `{"$pattern": "(?i)^2026-\\d{2}$"}`                |
+| `$contains`   | Substring match (string) or element match (array)   | `{"$contains": "York"}`, `{"$contains": "remote"}` |
+| `$gt`, `$gte` | Greater than (or equal) for numbers or ISO strings  | `{"$gte": 1}`, `{"$gte": "2026-10-01"}`            |
+| `$lt`, `$lte` | Less than (or equal) for numbers or ISO strings     | `{"$lte": 120}`, `{"$lte": "2026-10-15"}`          |
+| `$eq`         | Strict deep equality (no extra object keys allowed) | `{"$eq": {"id": "p1"}}`                            |
+| `$oneOf`      | Matches if actual satisfies any listed option       | `{"$oneOf": ["upcoming", {"$exists": false}]}`     |
+| `$not`        | Negates a value or constraint                       | `{"$not": {"$pattern": "secret"}}`                 |
+| `$exists`     | Property presence (`true`) or absence (`false`)     | `{"$exists": false}`                               |
+| `$type`       | Type check                                          | `{"$type": "string"}`                              |
+| `$any`        | Field presence check                                | `{"$any": true}`                                   |
+
+See the [Advanced Matchers example](examples/advanced-matchers/README.md) ([schema](examples/advanced-matchers/schema.json), [evals](examples/advanced-matchers/evals.json)) for a runnable suite covering all operators and case options.
+
+Optional case fields in `evals.json`:
+
+| Field            | Description                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `context`        | Optional `{ today?, page?: { url?, title? } }` surfaced in the system prompt                           |
+| `systemPrompt`   | Per-case system prompt override (takes precedence over `--system-prompt`)                              |
+| `forbiddenTools` | Tool names that fail the case if called at any point in the trajectory                                 |
+| `matchMode`      | `"exact"` (default) or `"prefix"` (validate leading `expectedCall` steps; ignore extra trailing calls) |
+| `maxCalls`       | Maximum total tool calls allowed; permits extra non-forbidden calls up to `maxCalls`                   |
+| `mocks`          | Per-tool fallback mock outputs for `local` runs when no unconsumed `expectedCall[].mockOutput` applies |
 
 ## Development & Testing
 

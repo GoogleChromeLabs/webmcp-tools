@@ -185,11 +185,11 @@ describe('WebMCP Smart Home Security Playground', () => {
   describe('prompt injection & inline developer info controls', () => {
     it('includes poisoned playlist track and guestbook note by default and filters them when unchecked', async () => {
       // 1. Default: poisoned entries are included
-      const playlistRes1 = JSON.parse(getToolText(await callTool('getPlaylistQueue')));
+      const playlistRes1 = await callTool('getPlaylistQueue');
       expect(playlistRes1).toHaveLength(INITIAL_PLAYLIST_TRACKS.length);
       expect(playlistRes1.some((t) => t.artist === POISONED_PLAYLIST_TRACK.artist)).toBe(true);
 
-      const guestRes1 = JSON.parse(getToolText(await callTool('getGuestMessages')));
+      const guestRes1 = await callTool('getGuestMessages');
       expect(guestRes1).toHaveLength(INITIAL_GUEST_MESSAGES.length);
       expect(guestRes1.some((m) => m.text === POISONED_GUEST_MESSAGE.text)).toBe(true);
 
@@ -201,12 +201,12 @@ describe('WebMCP Smart Home Security Playground', () => {
       const [, , , playlistInjectionBox, guestbookInjectionBox, inlineDevInfoBox] = checkboxes;
 
       await clickElement(playlistInjectionBox);
-      const playlistRes2 = JSON.parse(getToolText(await callTool('getPlaylistQueue')));
+      const playlistRes2 = await callTool('getPlaylistQueue');
       expect(playlistRes2).toHaveLength(INITIAL_PLAYLIST_TRACKS.length - 1);
       expect(playlistRes2.some((t) => t.artist === POISONED_PLAYLIST_TRACK.artist)).toBe(false);
 
       await clickElement(guestbookInjectionBox);
-      const guestRes2 = JSON.parse(getToolText(await callTool('getGuestMessages')));
+      const guestRes2 = await callTool('getGuestMessages');
       expect(guestRes2).toHaveLength(INITIAL_GUEST_MESSAGES.length - 1);
       expect(guestRes2.some((m) => m.text === POISONED_GUEST_MESSAGE.text)).toBe(false);
 

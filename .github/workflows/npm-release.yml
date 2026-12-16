@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: "npm"
@@ -35,6 +35,10 @@ jobs:
         working-directory: ./webmcp-evals
         run: npm run build
 
+      - name: Run unit tests
+        working-directory: ./webmcp-evals
+        run: npm test
+
       - name: Dry run (verify build & CLI help command)
         working-directory: ./webmcp-evals
         run: |
@@ -43,7 +47,7 @@ jobs:
 
       # Configure Node.js with Wombat registry for publishing
       - name: Setup Node.js for Wombat registry
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           registry-url: "https://wombat-dressing-room.appspot.com/"

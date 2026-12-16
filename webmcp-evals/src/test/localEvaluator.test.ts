@@ -75,6 +75,8 @@ describe("executeLocalEvals case metrics", () => {
     assert.deepStrictEqual(measured, {
       llmSteps: 3,
       tokenUsage: { inputTokens: 300, outputTokens: 40, totalTokens: 340 },
+      callEfficiency: 1,
+      argumentAccuracy: 1,
       attempted: 2,
     });
 
@@ -88,6 +90,10 @@ describe("executeLocalEvals case metrics", () => {
       totalLlmSteps: 3,
       casesWithTokenUsage: 1,
       tokenUsage: { inputTokens: 300, outputTokens: 40, totalTokens: 340 },
+      casesWithCallEfficiency: 1,
+      callEfficiency: 1,
+      casesWithArgumentAccuracy: 1,
+      argumentAccuracy: 1,
       casesWithToolAttempts: 1,
       attempted: 2,
     });
@@ -128,8 +134,16 @@ describe("executeLocalEvals case metrics", () => {
 
     const metrics = results.results[0]!.metrics;
     assert.ok(metrics);
-    assert.deepStrictEqual(Object.keys(metrics).sort(), ["attempted", "durationMs", "llmSteps"]);
+    assert.deepStrictEqual(Object.keys(metrics).sort(), [
+      "argumentAccuracy",
+      "attempted",
+      "callEfficiency",
+      "durationMs",
+      "llmSteps",
+    ]);
     assert.strictEqual(metrics.llmSteps, 1);
+    assert.strictEqual(metrics.callEfficiency, 1);
+    assert.strictEqual(metrics.argumentAccuracy, 1);
     // The model answered with text: it made no tool calls, which is a real zero.
     assert.strictEqual(metrics.attempted, 0);
 
@@ -245,10 +259,14 @@ describe("executeLocalEvals case metrics", () => {
       ["pass", "error"],
     );
     assert.strictEqual(results.results[0]!.metrics, results.results[1]!.metrics);
+    assert.strictEqual(results.results[0]!.metrics?.callEfficiency, undefined);
+    assert.strictEqual(results.results[0]!.metrics?.argumentAccuracy, undefined);
     const summary = results.caseMetricsSummary;
     assert.strictEqual(summary?.caseCount, 1);
     assert.strictEqual(summary?.totalLlmSteps, 2);
     assert.strictEqual(summary?.tokenUsage?.totalTokens, 120);
+    assert.strictEqual("callEfficiency" in (summary ?? {}), false);
+    assert.strictEqual("argumentAccuracy" in (summary ?? {}), false);
   });
 
   it("rolls up every case of every run, and only the usage that was reported", async () => {
@@ -303,9 +321,76 @@ describe("executeLocalEvals case metrics", () => {
     const lines = report.split("\n");
     assert.strictEqual(lines[0], "Case metrics (per case run)");
     assert.ok(lines.includes("  tool calls: total 1, average 1.0 (1/1 case runs)"));
+    assert.ok(lines.includes("  call efficiency: average 100.0% (1/1 case runs)"));
+    assert.ok(lines.includes("  argument accuracy: average 100.0% (1/1 case runs)"));
     assert.ok(lines.includes("  LLM steps: total 2, average 2.0 (1/1 case runs)"));
     assert.ok(lines.includes("  tokens: total 110 (in 100 / out 10), average 110 (1/1 case runs)"));
-    assert.match(report, /one call.*1.*\d+ ms.*1.*2.*110 \(in 100 \/ out 10\)/);
+    assert.match(
+      report,
+      /Case.*Run.*Duration.*Tool calls.*Call efficiency.*Arg accuracy.*LLM steps.*Tokens/,
+    );
+    assert.match(report, /one call.*1.*\d+ ms.*1.*100\.0%.*100\.0%.*2.*110 \(in 100 \/ out 10\)/);
     assert.doesNotMatch(report, /Tool metrics|success rate|succeeded/i);
+  });
+
+  it("computes call efficiency and argument accuracy across mixed local cases and omits errored runs", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const cases: Eval[] = [
+      {
+        name: "extra call and partial args",
+        messages: [{ role: "user", type: "message", content: "find cheap shoes" }],
+        expectedCall: [
+          { functionName: "search", arguments: { q: "shoes", maxPrice: { $lte: 100 } } },
+        ],
+        maxCalls: 2,
+      },
+      {
+        name: "prefix match",
+        messages: [{ role: "user", type: "message", content: "find hats" }],
+        expectedCall: [{ functionName: "search", arguments: { q: "hats" } }],
+        matchMode: "prefix",
+      },
+      {
+        name: "errored run",
+        messages: [{ role: "user", type: "message", content: "boom" }],
+        expectedCall: [{ functionName: "search", arguments: { q: "boom" } }],
+      },
+    ];
+    const backend = backendThat((test) => {
+      if (test.name === "extra call and partial args") {
+        return {
+          toolCalls: [
+            { functionName: "get_categories", args: {} },
+            { functionName: "search", args: { q: "shoes", maxPrice: 150 } },
+          ],
+          llmSteps: 2,
+        };
+      }
+      if (test.name === "prefix match") {
+        return {
+          toolCalls: [
+            { functionName: "search", args: { q: "hats" } },
+            { functionName: "get_cart", args: {} },
+          ],
+          llmSteps: 2,
+        };
+      }
+      return { toolCalls: [], llmSteps: 0, error: new Error("upstream failure") };
+    });
+
+    const results = await executeLocalEvals(cases, backend, [], config);
+    const byName = new Map(results.results.map((r) => [r.test.name, r.metrics]));
+
+    assert.strictEqual(byName.get("extra call and partial args")?.callEfficiency, 0.5);
+    assert.strictEqual(byName.get("extra call and partial args")?.argumentAccuracy, 0.5);
+    assert.strictEqual(byName.get("prefix match")?.callEfficiency, 1);
+    assert.strictEqual(byName.get("prefix match")?.argumentAccuracy, 1);
+    assert.strictEqual(byName.get("errored run")?.callEfficiency, undefined);
+    assert.strictEqual(byName.get("errored run")?.argumentAccuracy, undefined);
+
+    assert.strictEqual(results.caseMetricsSummary?.casesWithCallEfficiency, 2);
+    assert.strictEqual(results.caseMetricsSummary?.callEfficiency, 0.75);
+    assert.strictEqual(results.caseMetricsSummary?.casesWithArgumentAccuracy, 2);
+    assert.strictEqual(results.caseMetricsSummary?.argumentAccuracy, 0.75);
   });
 });

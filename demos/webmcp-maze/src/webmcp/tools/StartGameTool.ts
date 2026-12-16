@@ -20,6 +20,54 @@ export function createStartGameTool(game: Game): WebMCP.ModelContextTool {
     description:
       "Start a new maze game. Generates a fresh maze and places the player " +
       "at the top-left corner. The goal is to reach the bottom-right exit.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        message: {
+          type: "string",
+          description:
+            "Confirmation message that a new maze has been generated.",
+        },
+        mazeSize: {
+          type: "object",
+          properties: {
+            rows: {
+              type: "integer",
+              description: "Number of rows in the maze.",
+            },
+            cols: {
+              type: "integer",
+              description: "Number of columns in the maze.",
+            },
+          },
+          required: ["rows", "cols"],
+          additionalProperties: false,
+          description: "Dimensions of the generated maze.",
+        },
+        startPosition: {
+          type: "object",
+          properties: {
+            row: { type: "integer", description: "Starting row index." },
+            col: { type: "integer", description: "Starting column index." },
+          },
+          required: ["row", "col"],
+          additionalProperties: false,
+          description: "Player's starting coordinates.",
+        },
+        exitPosition: {
+          type: "object",
+          properties: {
+            row: { type: "integer", description: "Exit row index." },
+            col: { type: "integer", description: "Exit column index." },
+          },
+          required: ["row", "col"],
+          additionalProperties: false,
+          description: "Exit coordinates.",
+        },
+      },
+      required: ["message", "mazeSize", "startPosition", "exitPosition"],
+      additionalProperties: false,
+    },
     async execute() {
       game.newGame();
       game.setState(new GameplayState(game));

@@ -179,6 +179,17 @@
     },
     required: [<span class="c-str">"date"</span>, <span class="c-str">"time"</span>, <span class="c-str">"name"</span>, <span class="c-str">"email"</span>]
   },
+  outputSchema: {
+    type: <span class="c-str">"object"</span>,
+    properties: {
+      ok: { type: <span class="c-str">"boolean"</span> },
+      confirmationId: { type: <span class="c-str">"string"</span> },
+      date: { type: <span class="c-str">"string"</span>, format: <span class="c-str">"date"</span> },
+      time: { type: <span class="c-str">"string"</span> },
+      error: { type: <span class="c-str">"string"</span> }
+    },
+    required: [<span class="c-str">"ok"</span>]
+  },
   annotations: { readOnlyHint: <span class="c-key">false</span> },
   execute: <span class="c-key">async</span> (input, client) =&gt; {
     <span class="c-key">return await</span> <span class="c-fn">api</span>.<span class="c-fn">book</span>(input);
@@ -251,6 +262,13 @@
       endDate:   { type: <span class="c-str">"string"</span>, format: <span class="c-str">"date"</span> }
     },
     required: [<span class="c-str">"startDate"</span>, <span class="c-str">"endDate"</span>]
+  },
+  outputSchema: {
+    type: <span class="c-str">"object"</span>,
+    additionalProperties: {
+      type: <span class="c-str">"array"</span>,
+      items: { type: <span class="c-str">"string"</span> }
+    }
   },
   annotations: { readOnlyHint: <span class="c-key">true</span> },
   execute: ({ startDate, endDate }) =&gt; {

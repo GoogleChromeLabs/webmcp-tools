@@ -39,6 +39,14 @@ export default function HotelDetails() {
   useWebMCP({
     name: 'start_booking',
     description: 'Initiate the booking process for the currently viewed hotel.',
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        message: { type: 'string' }
+      },
+      required: ['success', 'message']
+    },
     execute: () => {
       navigate('/book/' + hotel.id);
       return { success: true, message: `Navigated to booking form for ${hotel.name}` };

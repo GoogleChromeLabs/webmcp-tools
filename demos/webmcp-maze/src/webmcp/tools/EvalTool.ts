@@ -212,6 +212,27 @@ export function createEvalTool() {
     required: ["code"],
   } as const;
 
+  const outputSchema = {
+    type: "object",
+    properties: {
+      success: {
+        type: "boolean",
+        description: "Whether the submitted code completed without error.",
+      },
+      result: {
+        description:
+          "JSON-serializable value returned by the submitted code, or null if nothing was returned.",
+      },
+      error: {
+        type: "string",
+        description:
+          "Error message if execution failed, timed out, or was aborted.",
+      },
+    },
+    required: ["success"],
+    additionalProperties: false,
+  } as const;
+
   return {
     name: "eval_code",
     description:
@@ -233,6 +254,7 @@ export function createEvalTool() {
       "\nIMPORTANT: The code runs inside a function body — values are NOT returned automatically. " +
       "Always end with an explicit `return` statement. For async functions, use `return await myFn()`.",
     inputSchema,
+    outputSchema,
     execute(input, options): Promise<object> {
       const code = input.code;
       const signal = options?.signal;

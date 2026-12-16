@@ -12,8 +12,10 @@ import { isFunctionCall, isOrderedGroup, isUnorderedGroup } from "../utils.js";
  *
  * The resolver walks a flattened view of the test's `expectedCall`
  * trajectory and, when the model invokes a tool matching an upcoming
- * expected step, returns that step's `mockOutput` (defaulting to `{}`).
- * Off-trajectory calls also receive `{}` — the trajectory matcher
+ * expected step, returns that step's `mockOutput` (falling back to the
+ * case-level `fallbackMocks[functionName]`, or `{}`). Off-trajectory or
+ * repeated calls also consult `fallbackMocks[functionName]` before
+ * defaulting to `{}` — the trajectory matcher
  * (`evaluateExecutionTrajectory`) is what scores whether the call was
  * expected; the resolver only needs to give the model plausible-looking
  * responses so it can decide what to do next.
@@ -29,15 +31,17 @@ import { isFunctionCall, isOrderedGroup, isUnorderedGroup } from "../utils.js";
  *      "wrong" args (there's no such thing at this layer).
  *   3. Each flattened node is consumed at most once. Once consumed, it
  *      cannot resolve a later call — subsequent same-named calls fall
- *      through to `{}`.
+ *      through to `fallbackMocks[functionName]` (if configured) or `{}`.
  */
 export class MockResolver {
   private readonly flat: FunctionCall[];
   private readonly consumed: boolean[];
+  private readonly fallbackMocks?: Record<string, unknown>;
 
-  constructor(expected: ExpectedCallNode[] | null) {
+  constructor(expected: ExpectedCallNode[] | null, fallbackMocks?: Record<string, unknown>) {
     this.flat = expected ? flattenTrajectory(expected) : [];
     this.consumed = Array.from({ length: this.flat.length }, () => false);
+    this.fallbackMocks = fallbackMocks;
   }
 
   resolve(functionName: string, _args: unknown): unknown {
@@ -46,10 +50,24 @@ export class MockResolver {
       if (this.flat[i].functionName !== functionName) continue;
 
       this.consumed[i] = true;
-      // Only `undefined` (field omitted from evals.json) defaults to `{}`.
+      // Only `undefined` (field omitted from evals.json) falls back.
       // An explicit `null` is a valid mockOutput and is passed through.
       const { mockOutput } = this.flat[i];
-      return mockOutput === undefined ? {} : mockOutput;
+      if (mockOutput !== undefined) {
+        return structuredClone(mockOutput);
+      }
+      return this.resolveFallback(functionName);
+    }
+    return this.resolveFallback(functionName);
+  }
+
+  private resolveFallback(functionName: string): unknown {
+    if (
+      this.fallbackMocks &&
+      Object.prototype.hasOwnProperty.call(this.fallbackMocks, functionName) &&
+      this.fallbackMocks[functionName] !== undefined
+    ) {
+      return structuredClone(this.fallbackMocks[functionName]);
     }
     return {};
   }

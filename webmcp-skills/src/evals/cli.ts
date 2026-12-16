@@ -5,42 +5,53 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { bundleSkillEvals, discoverSkills, loadSkillEvals } from "./loader.js";
+import {
+  bundleSkillEvals,
+  checkSkillBundle,
+  discoverSkills,
+  loadSkillEvals,
+  validateTriggerQueries,
+} from "./loader.js";
 import { packageSkill } from "./package-skill.js";
 import { printConsoleSummary, saveBenchmarkWorkspace } from "./reporter.js";
 import { runSkillEvals } from "./runner.js";
-import { runTriggerEval, type TriggerQuery } from "./trigger-eval.js";
+import { runTriggerEval } from "./trigger-eval.js";
 import { runTriggerOptimizationLoop } from "./trigger-loop.js";
 import type { Skill } from "./types.js";
-import { validateSkill } from "./validate-skill.js";
+import { validateAllSkills, validateSkill } from "./validate-skill.js";
 import dotenvy from "dotenvy";
 
 if (fs.existsSync(path.resolve(".env"))) {
   dotenvy();
 }
 
-interface CliArgs {
+export interface CliArgs {
   skill?: string;
   filter?: string;
-  mode: "with-only" | "comparison";
+  mode: "comparison";
   iteration?: number;
   runs?: number;
   maxTurns?: number;
   model?: string;
   dryRun: boolean;
   bundleOnly: boolean;
+  checkBundle: boolean;
   validate?: string;
+  validateAll: boolean;
   package?: string;
   triggerEval?: string;
   optimizeDesc?: string;
+  help: boolean;
 }
 
-function parseArgs(): CliArgs {
-  const args = process.argv.slice(2);
+export function parseCliArgs(args: string[]): CliArgs {
   const result: CliArgs = {
     mode: "comparison",
     dryRun: false,
     bundleOnly: false,
+    checkBundle: false,
+    validateAll: false,
+    help: false,
   };
 
   for (let i = 0; i < args.length; i++) {
@@ -50,7 +61,13 @@ function parseArgs(): CliArgs {
     } else if (arg === "--filter" && args[i + 1]) {
       result.filter = args[++i];
     } else if (arg === "--mode" && args[i + 1]) {
-      result.mode = args[++i] as "with-only" | "comparison";
+      const modeVal = args[++i];
+      if (modeVal !== "comparison") {
+        throw new Error(
+          `Invalid --mode value: "${modeVal}". Single-sided runs are prohibited; evaluations always run in 'comparison' mode (with_skill vs without_skill).`,
+        );
+      }
+      result.mode = "comparison";
     } else if (arg === "--iteration" && args[i + 1]) {
       result.iteration = parseInt(args[++i], 10);
     } else if ((arg === "--runs" || arg === "-r") && args[i + 1]) {
@@ -58,16 +75,14 @@ function parseArgs(): CliArgs {
       if (Number.isInteger(parsed) && parsed > 0) {
         result.runs = parsed;
       } else {
-        console.error(`Invalid --runs value: "${args[i]}". Must be a positive integer.`);
-        process.exit(1);
+        throw new Error(`Invalid --runs value: "${args[i]}". Must be a positive integer.`);
       }
     } else if (arg === "--max-turns" && args[i + 1]) {
       const parsed = parseInt(args[++i], 10);
       if (Number.isInteger(parsed) && parsed > 0) {
         result.maxTurns = parsed;
       } else {
-        console.error(`Invalid --max-turns value: "${args[i]}". Must be a positive integer.`);
-        process.exit(1);
+        throw new Error(`Invalid --max-turns value: "${args[i]}". Must be a positive integer.`);
       }
     } else if (arg === "--model" && args[i + 1]) {
       result.model = args[++i];
@@ -75,8 +90,12 @@ function parseArgs(): CliArgs {
       result.dryRun = true;
     } else if (arg === "--bundle-only") {
       result.bundleOnly = true;
+    } else if (arg === "--check-bundle") {
+      result.checkBundle = true;
     } else if (arg === "--validate" && args[i + 1]) {
       result.validate = args[++i];
+    } else if (arg === "--validate-all") {
+      result.validateAll = true;
     } else if (arg === "--package" && args[i + 1]) {
       result.package = args[++i];
     } else if (arg === "--trigger-eval" && args[i + 1]) {
@@ -84,7 +103,15 @@ function parseArgs(): CliArgs {
     } else if (arg === "--optimize-desc" && args[i + 1]) {
       result.optimizeDesc = args[++i];
     } else if (arg === "--help" || arg === "-h") {
-      console.log(`
+      result.help = true;
+    }
+  }
+
+  return result;
+}
+
+function printHelp(): void {
+  console.log(`
 Modular Agent Skills Evaluation Runner (TypeScript & Vite)
 
 Usage:
@@ -94,32 +121,61 @@ Usage:
 Evaluation & Benchmarking:
   --skill <name>          Target a specific skill directory (default: all in skills/)
   --filter <regex>        Filter evals by ID or prompt substring/regex
-  --mode <mode>           Run mode: 'comparison' (default, with vs without skill) or 'with-only'
+  --mode comparison       Run mode (comparison only: always runs with_skill vs without_skill)
   --runs <N>, -r <N>      Number of runs per configuration (default: 1)
   --max-turns <N>         Max model calls per run in the read_file agent loop (default: 8)
   --iteration <N>         Explicit iteration folder number
   --model <model>         Gemini model identifier (default: gemini-3.5-flash-lite)
   --dry-run               Run validation and mock generation without calling model APIs
   --bundle-only           Bundle modular evals/suites/*.json into evals/evals.json and exit
+  --check-bundle          Verify evals/evals.json matches evals/suites/*.json without writing files
 
 Skill Authoring & Validation (Full Parity):
   --validate <dir>        Validate a skill's SKILL.md against agentskills.io specifications
+  --validate-all          Validate every skill directory under skills/
   --package <dir>         Package a skill into a distributable .skill archive (zip)
   --trigger-eval <file>   Run trigger accuracy evaluation using a queries JSON file
   --optimize-desc <file>  Run automated description optimization loop with train/test split
   --help, -h              Show this help message
 `);
-      process.exit(0);
-    }
-  }
-
-  return result;
 }
 
 async function main(): Promise<void> {
-  const args = parseArgs();
+  let args: CliArgs;
+  try {
+    args = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error((err as Error).message);
+    process.exit(1);
+  }
 
-  // 1. Handle --validate
+  if (args.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  // 1. Handle --validate / --validate-all
+  if (args.validateAll) {
+    const skillsDir = path.resolve("skills");
+    const results = validateAllSkills(skillsDir);
+    if (results.length === 0) {
+      console.error(`No skills found in ${skillsDir}`);
+      process.exit(1);
+    }
+    let hasFailure = false;
+    for (const { name, result: res } of results) {
+      if (res.valid) {
+        console.log(`✓ Skill '${name}' is valid!`);
+        for (const w of res.warnings) console.log(`  ⚠ ${w}`);
+      } else {
+        hasFailure = true;
+        console.error(`✗ Skill validation failed for '${name}':`);
+        for (const e of res.errors) console.error(`  ✗ ${e}`);
+      }
+    }
+    process.exit(hasFailure ? 1 : 0);
+  }
+
   if (args.validate) {
     const res = validateSkill(args.validate);
     if (res.valid) {
@@ -164,7 +220,24 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // 3. Handle --bundle-only
+  // 3. Handle --check-bundle (read-only sync check)
+  if (args.checkBundle) {
+    const outOfSync: string[] = [];
+    for (const skill of skills) {
+      const check = checkSkillBundle(skill.dir);
+      if (check.inSync) {
+        console.log(`✓ ${skill.name}: evals.json is in sync`);
+      } else {
+        outOfSync.push(skill.name);
+        console.error(
+          `✗ ${skill.name}: evals.json is out of sync (${check.reason}). Run 'npm run eval:bundle'.`,
+        );
+      }
+    }
+    process.exit(outOfSync.length > 0 ? 1 : 0);
+  }
+
+  // 4. Handle --bundle-only
   if (args.bundleOnly) {
     for (const skill of skills) {
       const outPath = bundleSkillEvals(skill.dir);
@@ -177,9 +250,9 @@ async function main(): Promise<void> {
 
   // 4. Handle --trigger-eval
   if (args.triggerEval) {
-    const queries: TriggerQuery[] = JSON.parse(
-      fs.readFileSync(path.resolve(args.triggerEval), "utf8"),
-    );
+    const triggerPath = path.resolve(args.triggerEval);
+    const queries: unknown = JSON.parse(fs.readFileSync(triggerPath, "utf8"));
+    validateTriggerQueries(queries, args.triggerEval);
     const targetSkill = skills[0];
     const match = targetSkill.systemInstruction.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     const descMatch = match
@@ -202,9 +275,9 @@ async function main(): Promise<void> {
 
   // 5. Handle --optimize-desc
   if (args.optimizeDesc) {
-    const queries: TriggerQuery[] = JSON.parse(
-      fs.readFileSync(path.resolve(args.optimizeDesc), "utf8"),
-    );
+    const optimizePath = path.resolve(args.optimizeDesc);
+    const queries: unknown = JSON.parse(fs.readFileSync(optimizePath, "utf8"));
+    validateTriggerQueries(queries, args.optimizeDesc);
     const targetSkill = skills[0];
     const match = targetSkill.systemInstruction.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     const descMatch = match
@@ -278,7 +351,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error("\nFatal eval error:", err);
-  process.exit(1);
-});
+if (!process.env.VITEST) {
+  main().catch((err) => {
+    console.error("\nFatal eval error:", err);
+    process.exit(1);
+  });
+}
