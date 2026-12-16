@@ -4,6 +4,7 @@
  */
 
 import chalk from "chalk";
+import type { ChromeReleaseChannel } from "puppeteer-core";
 import { WebmcpConfig } from "../types/config.js";
 import {
   BrowserConsoleError,
@@ -43,13 +44,19 @@ import { logger } from "../utils/logger.js";
  */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
+export type BrowserEvalDependencies = {
+  launchBrowser?: (chromeChannel?: ChromeReleaseChannel) => Promise<Browser>;
+};
+
 export async function executeInBrowserEvals(
   tests: Array<Eval>,
   backend: Backend,
   config: WebmcpConfig,
   onEvent?: (event: RunEvent) => void,
+  dependencies: BrowserEvalDependencies = {},
 ): Promise<TestResults> {
   const runs = config.runs || 1;
+  const openBrowser = dependencies.launchBrowser ?? launchBrowser;
 
   if (onEvent) {
     onEvent({
@@ -65,7 +72,7 @@ export async function executeInBrowserEvals(
   let errorCount = 0;
   const testResults: Array<TestResult> = [];
 
-  const browser = await launchBrowser(config.chromeChannel);
+  const browser = await openBrowser(config.chromeChannel);
   try {
     for (let r = 0; r < runs; r++) {
       for (const test of tests) {

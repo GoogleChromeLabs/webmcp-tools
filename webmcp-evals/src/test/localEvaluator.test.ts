@@ -419,4 +419,31 @@ describe("executeLocalEvals case metrics", () => {
 
     assert.strictEqual(results.results[0]?.termination, "step-limit");
   });
+
+  it("propagates termination status when no tool calls are expected", async () => {
+    const backend = backendThat(() => ({
+      toolCalls: [],
+      text: "Hello!",
+      steps: [{ text: "Hello!", finishReason: "stop" }],
+      llmSteps: 1,
+      termination: "completed",
+    }));
+
+    const results = await executeLocalEvals(
+      [
+        {
+          name: "no tool needed",
+          messages: [{ role: "user", type: "message", content: "Hi" }],
+          expectedCall: null,
+        },
+      ],
+      backend,
+      [],
+      config,
+    );
+
+    assert.strictEqual(results.results.length, 1);
+    assert.strictEqual(results.results[0]?.outcome, "pass");
+    assert.strictEqual(results.results[0]?.termination, "completed");
+  });
 });

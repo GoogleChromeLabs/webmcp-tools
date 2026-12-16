@@ -250,17 +250,23 @@ describe("runAgentTurn", () => {
     assert.strictEqual(getCurrentToolsCalls, 1, "Should not re-read tools after abort");
   });
 
-  it("reports llmSteps and tokenUsage on completion, progress snapshots, and errors", async (t) => {
-    const snapshots: Array<{ llmSteps?: number; tokenUsage?: unknown }> = [];
+  it("reports llmSteps, tokenUsage, finishReason, and per-step usage on completion, progress snapshots, and errors", async (t) => {
+    const snapshots: Array<{
+      llmSteps?: number;
+      tokenUsage?: unknown;
+      steps?: Array<{ finishReason?: string; usage?: unknown }>;
+    }> = [];
     t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
       this.settings.onStepFinish({
         text: "",
+        finishReason: "tool-calls",
         toolCalls: [],
         toolResults: [],
         usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
       });
       this.settings.onStepFinish({
         text: "Done.",
+        finishReason: "stop",
         toolCalls: [],
         toolResults: [],
         usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150 },
@@ -279,19 +285,61 @@ describe("runAgentTurn", () => {
     const ok = await runAgentTurn(
       turn({
         onProgress: (progress: any) =>
-          snapshots.push({ llmSteps: progress.llmSteps, tokenUsage: progress.tokenUsage }),
+          snapshots.push({
+            llmSteps: progress.llmSteps,
+            tokenUsage: progress.tokenUsage,
+            steps: progress.steps.map((s: any) => ({
+              finishReason: s.finishReason,
+              usage: s.usage,
+            })),
+          }),
       }),
     );
     assert.strictEqual(ok.llmSteps, 2);
     assert.deepStrictEqual(ok.tokenUsage, { inputTokens: 200, outputTokens: 50, totalTokens: 250 });
+    assert.strictEqual(ok.steps[0]?.finishReason, "tool-calls");
+    assert.deepStrictEqual(ok.steps[0]?.usage, {
+      inputTokens: 80,
+      outputTokens: 20,
+      totalTokens: 100,
+    });
+    assert.strictEqual(ok.steps[1]?.finishReason, "stop");
+    assert.deepStrictEqual(ok.steps[1]?.usage, {
+      inputTokens: 120,
+      outputTokens: 30,
+      totalTokens: 150,
+    });
     assert.deepStrictEqual(snapshots, [
-      { llmSteps: 1, tokenUsage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 } },
-      { llmSteps: 2, tokenUsage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 } },
+      {
+        llmSteps: 1,
+        tokenUsage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+        steps: [
+          {
+            finishReason: "tool-calls",
+            usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+          },
+        ],
+      },
+      {
+        llmSteps: 2,
+        tokenUsage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 },
+        steps: [
+          {
+            finishReason: "tool-calls",
+            usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+          },
+          {
+            finishReason: "stop",
+            usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150 },
+          },
+        ],
+      },
     ]);
 
     t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
       this.settings.onStepFinish({
         text: "Working",
+        finishReason: "tool-calls",
         toolCalls: [],
         toolResults: [],
         usage: { inputTokens: 50, outputTokens: 10 },
@@ -301,6 +349,12 @@ describe("runAgentTurn", () => {
 
     const failed = await runAgentTurn(turn());
     assert.strictEqual(failed.llmSteps, 1);
+    assert.strictEqual(failed.steps[0]?.finishReason, "tool-calls");
+    assert.deepStrictEqual(failed.steps[0]?.usage, {
+      inputTokens: 50,
+      outputTokens: 10,
+      totalTokens: 60,
+    });
     assert.deepStrictEqual(failed.tokenUsage, {
       inputTokens: 50,
       outputTokens: 10,

@@ -8,6 +8,7 @@ import {
   BrowserConsoleError,
   CaseMetricsSummary,
   CaseRunMetrics,
+  EvalTermination,
   FunctionCall,
   Message,
   TestResult,
@@ -234,6 +235,7 @@ interface TestRun {
   trajectory?: any[];
   browserConsoleErrors?: BrowserConsoleError[];
   error?: string;
+  termination?: EvalTermination;
   setupCalls?: ToolCallOutcome[];
   /**
    * One entry per case/run. Runs are grouped by case name, which need not be
@@ -297,6 +299,15 @@ function renderDetails(testResults: Array<TestResult>): string {
     }
     if (result.error) {
       run.error = result.error;
+    }
+    if (result.termination) {
+      if (
+        result.termination === "error" ||
+        (result.termination === "step-limit" && run.termination !== "error") ||
+        !run.termination
+      ) {
+        run.termination = result.termination;
+      }
     }
     if (result.setupCalls?.length) {
       run.setupCalls = result.setupCalls;
@@ -425,6 +436,13 @@ function renderRunIteration(run: TestRun, totalRuns: number): string {
             <span class="font-semibold">Run #${run.runIndex}/${totalRuns}</span>
           </div>
           <div class="flex items-center gap-2">
+            ${
+              run.termination === "step-limit"
+                ? `<span class="px-2.5 py-0.5 rounded text-xs font-semibold border bg-amber-100 text-amber-800 border-amber-200">
+                    step-limit
+                  </span>`
+                : ""
+            }
             ${
               browserErrorCount > 0
                 ? `<span class="px-2.5 py-0.5 rounded text-xs font-semibold border bg-amber-100 text-amber-800 border-amber-200">

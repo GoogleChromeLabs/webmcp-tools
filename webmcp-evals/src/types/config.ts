@@ -17,10 +17,9 @@ export type Config = {
   openaiApi?: OpenAIApi;
   debug?: boolean;
   runs?: number;
-  // Upper bound on the local agent loop's step count. Fed to
-  // `stopWhen: stepCountIs(maxSteps)` in `executeLocalEvals`. Larger values
-  // let longer trajectories complete; smaller values cap runaway loops.
-  // Ignored by `executeInBrowserEvals`.
+  // Upper bound on the built-in agent loop's step count (`local` defaults to 6,
+  // `browser` defaults to 20). Larger values let longer trajectories complete;
+  // smaller values cap runaway loops.
   maxSteps?: number;
   /** Custom system prompt text (replaces default SYSTEM_PROMPT when set). */
   systemPrompt?: string;

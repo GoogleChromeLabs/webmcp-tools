@@ -28,6 +28,7 @@ import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
+import { toTrajectoryStep } from "../utils/trajectory.js";
 
 export type AgentTurnProgress = {
   text: string;
@@ -111,23 +112,12 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
     registry instanceof BrowserToolRegistry ? registry.getBrowserConsoleErrors() : undefined;
 
   const asTrajectory = (steps: any[]): TrajectoryStep[] =>
-    steps.map((step, index) => {
-      const fallback = stepsHistory[index];
-      const finishReason =
-        typeof step.finishReason === "string" && step.finishReason.length > 0
-          ? step.finishReason
-          : fallback?.finishReason;
-      const usage = extractTokenUsage(step.usage) ?? fallback?.usage;
-      return {
-        text: step.text,
-        reasoningText: step.reasoningText,
-        toolCalls: step.toolCalls,
-        toolResults: step.toolResults,
+    steps.map((step, index) =>
+      toTrajectoryStep(step, {
         availableTools: availableToolsPerStep[index] || [],
-        ...(finishReason !== undefined ? { finishReason } : {}),
-        ...(usage !== undefined ? { usage } : {}),
-      };
-    });
+        fallback: stepsHistory[index],
+      }),
+    );
 
   try {
     const executableTools: Record<string, any> = {};
@@ -150,27 +140,14 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       tools: executableTools,
       instructions: request.systemPrompt ?? SYSTEM_PROMPT,
       ...(providerOptions ? { providerOptions } : {}),
-      // The browser eval path leaves this to the SDK's default. A simulation
-      // runs one of these per turn and several turns per case, so an agent
-      // that will not stop costs real money as well as time.
+      // A simulation runs one of these per turn and several turns per case, so
+      // cap each turn explicitly rather than falling back to the 20-step default.
       stopWhen: stepCountIs(maxSteps),
       onStepFinish: (event: any) => {
         if (event.usage) {
           stepUsages.push(event.usage);
         }
-        const finishReason =
-          typeof event.finishReason === "string" && event.finishReason.length > 0
-            ? event.finishReason
-            : undefined;
-        const usage = extractTokenUsage(event.usage);
-        stepsHistory.push({
-          text: event.text,
-          reasoningText: event.reasoningText,
-          toolCalls: event.toolCalls,
-          toolResults: event.toolResults,
-          ...(finishReason !== undefined ? { finishReason } : {}),
-          ...(usage !== undefined ? { usage } : {}),
-        });
+        stepsHistory.push(toTrajectoryStep(event));
         const progressTokenUsage = extractTokenUsage(undefined, stepUsages);
         onProgress?.({
           text: stepsHistory

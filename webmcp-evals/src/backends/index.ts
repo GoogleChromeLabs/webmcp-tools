@@ -37,6 +37,9 @@ export type { BrowserPage } from "../evaluator/browser.js";
  * `tokenUsage` is the token usage summed over those steps. It is omitted
  * when the provider reports none, and never filled with zeros.
  *
+ * `termination` records how the built-in agent loop ended (`"completed"`,
+ * `"step-limit"`, or `"error"`). Omitted by single-shot backends on success.
+ *
  * `error` is set, instead of throwing, when the model run failed, so that the
  * `llmSteps` and `tokenUsage` of the steps that finished are not lost. The
  * evaluator reports the case as an error.
@@ -53,7 +56,7 @@ export type LocalEvalResult = {
 
 /**
  * Result of running a single test against a live page. `llmSteps`,
- * `tokenUsage` and `error` mean what they mean in `LocalEvalResult`.
+ * `tokenUsage`, `termination`, and `error` mean what they mean in `LocalEvalResult`.
  */
 export type BrowserEvalResult = {
   toolCalls: ToolCall[];

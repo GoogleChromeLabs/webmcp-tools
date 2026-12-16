@@ -311,4 +311,58 @@ describe("Report Grouping & Rendering", () => {
     assert.match(html, /tool-calls/);
     assert.match(html, /Checking order/);
   });
+
+  it("renders step-limit badge, backfills trajectory from later rows, and escapes finishReason", () => {
+    const results: TestResult[] = [
+      {
+        test: {
+          name: "Capped multi-step case",
+          messages: [{ role: "user", type: "message", content: "Run flow" }],
+          expectedCall: [{ functionName: "step_one", arguments: {} }],
+        },
+        response: { functionName: "step_one", args: {} },
+        outcome: "pass",
+        termination: "step-limit",
+        runIndex: 1,
+        stepIndex: 1,
+      },
+      {
+        test: {
+          name: "Capped multi-step case",
+          messages: [{ role: "user", type: "message", content: "Run flow" }],
+          expectedCall: [{ functionName: "step_two", arguments: {} }],
+        },
+        response: null,
+        outcome: "fail",
+        termination: "step-limit",
+        trajectory: [
+          {
+            text: "First step",
+            finishReason: "<script>alert(1)</script>",
+            toolCalls: [{ toolName: "step_one", input: {} }],
+          },
+          {
+            text: "Second step without reason",
+            finishReason: "",
+          },
+        ],
+        runIndex: 1,
+        stepIndex: 2,
+      },
+    ];
+
+    const html = renderReport(mockConfig, {
+      results,
+      testCount: 1,
+      passCount: 1,
+      failCount: 1,
+      errorCount: 0,
+    });
+
+    assert.match(html, /step-limit/);
+    assert.match(html, /First step/);
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+    assert.match(html, /Step 2<\/strong>/);
+  });
 });

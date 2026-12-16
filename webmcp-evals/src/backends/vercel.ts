@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { generateText, stepCountIs, ToolLoopAgent } from "ai";
+import { generateText, stepCountIs, type StopCondition, ToolLoopAgent } from "ai";
 import { Config, WebmcpConfig } from "../types/config.js";
 import { Eval, EvalTermination, TrajectoryStep } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
@@ -15,6 +15,7 @@ import { getModel, getOpenAIResponsesProviderOptions } from "../evaluator/models
 import { buildSystemPrompt } from "../evaluator/prompts.js";
 import { ConsoleLogger } from "../utils/logger.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
+import { toTrajectoryStep } from "../utils/trajectory.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
 
 // Default upper bound on the local agent loop's step count. Large enough for
@@ -22,31 +23,31 @@ import { ToolRegistry } from "../evaluator/toolRegistry.js";
 // terminates without burning tokens. Overridable via `--max-steps=N`.
 const DEFAULT_MAX_STEPS = 6;
 
-function toTrajectoryStep(
-  step: {
-    text?: string;
-    reasoningText?: string;
-    toolCalls?: any[];
-    toolResults?: any[];
-    finishReason?: unknown;
-    usage?: RawTokenUsage | null;
-  },
-  extra?: { availableTools?: Tool[]; fallback?: TrajectoryStep },
-): TrajectoryStep {
-  const finishReason =
-    typeof step.finishReason === "string" && step.finishReason.length > 0
-      ? step.finishReason
-      : extra?.fallback?.finishReason;
-  const usage = extractTokenUsage(step.usage) ?? extra?.fallback?.usage;
-  return {
-    text: step.text,
-    reasoningText: step.reasoningText,
-    toolCalls: step.toolCalls,
-    toolResults: step.toolResults,
-    ...(extra?.availableTools !== undefined ? { availableTools: extra.availableTools } : {}),
-    ...(finishReason !== undefined ? { finishReason } : {}),
-    ...(usage !== undefined ? { usage } : {}),
+// Matches `ToolLoopAgent`'s built-in 20-step default for browser evals when
+// `--max-steps` is not specified.
+const DEFAULT_BROWSER_MAX_STEPS = 20;
+
+/**
+ * Wraps `stepCountIs(maxSteps)` so callers can tell exactly whether the AI SDK
+ * stopped because the step limit was reached (rather than exiting normally).
+ * The AI SDK only invokes `stopWhen` when the loop would otherwise take another
+ * step, avoiding both false positives and false negatives from inspecting
+ * `finishReason`.
+ */
+function createStepLimitCondition(maxSteps: number): {
+  stopWhen: StopCondition<any>;
+  wasHit: () => boolean;
+} {
+  let hitStepLimit = false;
+  const base = stepCountIs(maxSteps);
+  const stopWhen: StopCondition<any> = async (options) => {
+    const reached = await base(options);
+    if (reached) {
+      hitStepLimit = true;
+    }
+    return reached;
   };
+  return { stopWhen, wasHit: () => hitStepLimit };
 }
 
 export class VercelBackend implements Backend {
@@ -54,6 +55,7 @@ export class VercelBackend implements Backend {
   private modelName: string;
   private debug: boolean;
   private maxSteps: number;
+  private browserMaxSteps: number;
   private timeoutMs?: number;
   private systemPrompt?: string;
   private today?: string;
@@ -65,6 +67,7 @@ export class VercelBackend implements Backend {
     this.aiModel = getModel(config);
     this.debug = !!config.debug;
     this.maxSteps = config.maxSteps ?? DEFAULT_MAX_STEPS;
+    this.browserMaxSteps = config.maxSteps ?? DEFAULT_BROWSER_MAX_STEPS;
     this.timeoutMs = "timeoutMs" in config ? config.timeoutMs : undefined;
     this.systemPrompt = config.systemPrompt;
     this.today = config.today;
@@ -86,6 +89,7 @@ export class VercelBackend implements Backend {
       registry.executeTool(fnName, args),
     );
     const providerOptions = getOpenAIResponsesProviderOptions(this.aiModel);
+    const stepLimit = createStepLimitCondition(this.maxSteps);
 
     const pendingResult = generateText({
       model: this.aiModel,
@@ -96,7 +100,7 @@ export class VercelBackend implements Backend {
       // Enables multi-step trajectories. Tools have execute functions now,
       // so without a stopWhen the loop would run until the model itself
       // stops calling tools — which can be never. Cap it explicitly.
-      stopWhen: stepCountIs(this.maxSteps),
+      stopWhen: stepLimit.stopWhen,
       onToolExecutionStart: (event) => {
         this.logger.debug(`\n[DEBUG] Tool "${event.toolCall.toolName}" starting...`);
         this.logger.dir((event.toolCall as any).args || (event.toolCall as any).input, {
@@ -120,9 +124,11 @@ export class VercelBackend implements Backend {
       },
       onStepFinish: (event) => {
         this.logger.debug(
-          `[DEBUG] Step ${event.stepNumber} finished (${event.finishReason}). Total Tokens: ${event.usage.totalTokens}`,
+          `[DEBUG] Step ${event.stepNumber} finished (${event.finishReason}). Total Tokens: ${event.usage?.totalTokens}`,
         );
-        stepUsages.push(event.usage);
+        if (event.usage) {
+          stepUsages.push(event.usage);
+        }
         stepsHistory.push(toTrajectoryStep(event));
       },
     });
@@ -137,7 +143,7 @@ export class VercelBackend implements Backend {
       return {
         toolCalls: [],
         steps: stepsHistory,
-        llmSteps: stepUsages.length,
+        llmSteps: stepsHistory.length,
         ...(tokenUsage ? { tokenUsage } : {}),
         termination: "error",
         error,
@@ -177,11 +183,7 @@ export class VercelBackend implements Backend {
     );
 
     const tokenUsage = extractTokenUsage(aiResult.usage, stepUsages);
-    const lastFinishReason = steps.at(-1)?.finishReason;
-    const hitStepLimit =
-      (aiResult as { stoppedBy?: string }).stoppedBy === "stop-condition" ||
-      (steps.length >= this.maxSteps && lastFinishReason === "tool-calls");
-    const termination: EvalTermination = hitStepLimit ? "step-limit" : "completed";
+    const termination: EvalTermination = stepLimit.wasHit() ? "step-limit" : "completed";
 
     return {
       toolCalls,
@@ -201,12 +203,10 @@ export class VercelBackend implements Backend {
       registry instanceof BrowserToolRegistry ? registry.getBrowserConsoleErrors() : undefined;
 
     const buildErrorTrajectory = () => {
-      return stepsHistory.map((step, idx) =>
-        toTrajectoryStep(step, {
-          availableTools: availableToolsPerStep[idx] || [],
-          fallback: step,
-        }),
-      );
+      return stepsHistory.map((step, idx) => ({
+        ...step,
+        availableTools: availableToolsPerStep[idx] || [],
+      }));
     };
 
     try {
@@ -232,12 +232,14 @@ export class VercelBackend implements Backend {
       });
 
       const providerOptions = getOpenAIResponsesProviderOptions(this.aiModel);
+      const stepLimit = createStepLimitCondition(this.browserMaxSteps);
 
       const agentWithExec = new ToolLoopAgent({
         model: this.aiModel,
         tools: aiToolsWithExecution,
         instructions: system,
         ...(providerOptions ? { providerOptions } : {}),
+        stopWhen: stepLimit.stopWhen,
         onToolExecutionStart: (event) => {
           this.logger.debug(`\n[DEBUG] Tool "${event.toolCall.toolName}" starting...`);
           this.logger.dir((event.toolCall as any).args || (event.toolCall as any).input, {
@@ -329,8 +331,7 @@ export class VercelBackend implements Backend {
         resultPayload.usage,
         stepUsages.length > 0 ? stepUsages : (resultPayload.steps ?? []).map((step) => step.usage),
       );
-      const hitStepLimit = (resultPayload as { stoppedBy?: string }).stoppedBy === "stop-condition";
-      const termination: EvalTermination = hitStepLimit ? "step-limit" : "completed";
+      const termination: EvalTermination = stepLimit.wasHit() ? "step-limit" : "completed";
 
       return {
         toolCalls: executedCalls,

@@ -249,7 +249,10 @@ export type TestResult = {
   failureReason?: string;
   /** Why the case could not be evaluated, when `outcome` is `error`. */
   error?: string;
-  /** How the agent loop ended (`"completed"`, `"step-limit"`, or `"error"`). */
+  /**
+   * How the built-in agent loop ended (`"completed"`, `"step-limit"`, or `"error"`).
+   * Omitted for `--extension` runs and for single-shot backends on success.
+   */
   termination?: EvalTermination;
   /** Earlier `functioncall` steps replayed on the live page (`--extension` only). */
   setupCalls?: ToolCallOutcome[];
