@@ -285,7 +285,7 @@ Aggregated output produced by `npm run eval:full`. Located at `evals-workspace/<
 ```
 
 > [!IMPORTANT]
-> The Vite evaluation viewer reads `run_summary` (with `with_skill`, optional `without_skill`, and numeric `delta`), `eval_results[]` (keyed by `id` with `with_skill` and optional `without_skill` summaries), and optional `diagnostics`.
+> The Vite evaluation viewer reads `metadata.runs_per_configuration`, `run_summary.with_skill` (including optional `files_read`), numeric `run_summary.delta.pass_rate`, and `eval_results[].with_skill` (keyed by `id`). Note that `diagnostics` is printed in the CLI console summary rather than displayed in the viewer.
 
 ---
 
