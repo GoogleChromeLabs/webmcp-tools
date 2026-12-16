@@ -220,10 +220,14 @@ describe("runSmokeTest", () => {
     assert.deepStrictEqual(results[0].result, { error: "", itemId: "p3" });
   });
 
-  it("times out a stuck tool call", async () => {
+  it("cancels the in-flight invocation when a step times out", async () => {
+    let seenSignal: AbortSignal | undefined;
     const registry: SmokeToolRegistry = {
       getCurrentTools: async () => [tool("first")],
-      executeToolChecked: async () => await new Promise(() => {}),
+      executeToolChecked: async (_name, _args, options) => {
+        seenSignal = options?.signal;
+        return await new Promise(() => {});
+      },
     };
 
     const results = await runSmokeTest(
@@ -234,6 +238,43 @@ describe("runSmokeTest", () => {
 
     assert.strictEqual(results[0].outcome, "error");
     assert.match(results[0].error || "", /timed out.*5 ms/i);
+    assert.strictEqual(seenSignal?.aborted, true);
+  });
+
+  it("does not abort the signal on passing steps or non-timeout errors", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const passRegistry: SmokeToolRegistry = {
+      getCurrentTools: async () => [tool("first")],
+      executeToolChecked: async (_name, _args, options) => {
+        signals.push(options?.signal);
+        return { success: true, result: { ok: true } };
+      },
+    };
+
+    const passResults = await runSmokeTest(
+      { ...compiled, steps: compiled.steps.slice(0, 1) },
+      passRegistry,
+      100,
+    );
+    assert.strictEqual(passResults[0].outcome, "pass");
+    assert.strictEqual(signals[0]?.aborted, false);
+
+    const rejectRegistry: SmokeToolRegistry = {
+      getCurrentTools: async () => [tool("first")],
+      executeToolChecked: async (_name, _args, options) => {
+        signals.push(options?.signal);
+        throw new Error("transport failed");
+      },
+    };
+
+    const failResults = await runSmokeTest(
+      { ...compiled, steps: compiled.steps.slice(0, 1) },
+      rejectRegistry,
+      100,
+    );
+    assert.strictEqual(failResults[0].outcome, "error");
+    assert.match(failResults[0].error || "", /transport failed/);
+    assert.strictEqual(signals[1]?.aborted, false);
   });
 });
 

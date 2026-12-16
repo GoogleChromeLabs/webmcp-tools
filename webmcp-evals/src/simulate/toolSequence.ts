@@ -20,6 +20,7 @@
  * merge unchanged.
  */
 
+import type { ExecuteToolOptions } from "../evaluator/toolRegistry.js";
 import type { ToolCallOutcome } from "../types/evals.js";
 import { Tool } from "../types/tools.js";
 
@@ -40,6 +41,7 @@ export interface ToolSequenceRegistry {
   executeToolChecked(
     name: string,
     args?: Record<string, unknown>,
+    options?: ExecuteToolOptions,
   ): Promise<{ success: true; result: unknown } | { success: false; error: string }>;
 }
 
@@ -169,11 +171,24 @@ export async function runToolCallSequence(
         break;
       }
 
-      const executed = await withTimeout(
-        registry.executeToolChecked(call.functionName, call.arguments),
-        timeoutMs,
-        `tool "${call.functionName}"`,
-      );
+      // Cancel an in-flight tool invocation in the page if it times out,
+      // rather than leaving it running on a live page.
+      const abortController = new AbortController();
+      let executed: Awaited<ReturnType<ToolSequenceRegistry["executeToolChecked"]>>;
+      try {
+        executed = await withTimeout(
+          registry.executeToolChecked(call.functionName, call.arguments, {
+            signal: abortController.signal,
+          }),
+          timeoutMs,
+          `tool "${call.functionName}"`,
+        );
+      } catch (error) {
+        if (error instanceof TimeoutError) {
+          abortController.abort();
+        }
+        throw error;
+      }
       if (!executed.success) {
         outcomes.push({ ...attempt, outcome: "error", error: executed.error });
         break;

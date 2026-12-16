@@ -399,6 +399,373 @@ describe("BrowserToolRegistry", () => {
     assert.deepStrictEqual(result, { success: false, error: "Out of stock" });
   });
 
+  it("should report a canceled invocation as canceled instead of a raw status", async () => {
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "slow_report",
+          description: "Takes a while",
+          inputSchema: { type: "object" },
+          execute: async () => ({ status: "Canceled" }),
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+
+    assert.deepStrictEqual(await registry.executeToolChecked("slow_report", {}), {
+      success: false,
+      error: 'Tool "slow_report" invocation was canceled before it completed',
+    });
+  });
+
+  it("should forward the abort signal to the page tool", async () => {
+    const controller = new AbortController();
+    let receivedOptions: unknown = null;
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "slow_report",
+          description: "Takes a while",
+          inputSchema: { type: "object" },
+          execute: async (_input: unknown, options: unknown) => {
+            receivedOptions = options;
+            return { status: "Completed", output: "done" };
+          },
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    await registry.executeToolChecked("slow_report", {}, { signal: controller.signal });
+
+    assert.deepStrictEqual(receivedOptions, { signal: controller.signal });
+  });
+
+  it("should forward the abort signal to declarative form tools and surface cancellation", async () => {
+    const listeners: Record<string, Function[]> = {};
+    const controller = new AbortController();
+    let receivedOptions: any = null;
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      once: (event: string, cb: Function) => {
+        listeners[event] = listeners[event] || [];
+        listeners[event].push(cb);
+      },
+      off: (event: string, cb: Function) => {
+        if (listeners[event]) {
+          listeners[event] = listeners[event].filter((l) => l !== cb);
+        }
+      },
+      tools: () => [
+        {
+          name: "book_table",
+          description: "Form-based tool without autosubmit",
+          formElement: Promise.resolve({} as any),
+          annotations: { autosubmit: false },
+          execute: async (_input: unknown, options: any) => {
+            receivedOptions = options;
+            return { status: "Canceled" };
+          },
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    const result = await registry.executeToolChecked(
+      "book_table",
+      { guests: 2 },
+      { signal: controller.signal },
+    );
+
+    assert.deepStrictEqual(receivedOptions, { signal: controller.signal });
+    assert.deepStrictEqual(result, {
+      success: false,
+      error: 'Tool "book_table" invocation was canceled before it completed',
+    });
+    assert.strictEqual(listeners["toolinvoked"]?.length ?? 0, 0);
+    assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);
+  });
+
+  it("should preserve errorText when a canceled invocation includes one", async () => {
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "slow_report",
+          description: "Takes a while",
+          inputSchema: { type: "object" },
+          execute: async () => ({ status: "Canceled", errorText: "User navigated away" }),
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    assert.deepStrictEqual(await registry.executeToolChecked("slow_report", {}), {
+      success: false,
+      error: 'Tool "slow_report" invocation was canceled before it completed: User navigated away',
+    });
+  });
+
+  it("should not invoke the page tool when signal is already aborted or aborts during formElement lookup", async () => {
+    let executeCalls = 0;
+    const preAborted = new AbortController();
+    preAborted.abort();
+
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "charge_card",
+          description: "Charges a card",
+          inputSchema: { type: "object" },
+          execute: async () => {
+            executeCalls += 1;
+            return { status: "Completed", output: "charged" };
+          },
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    const preResult = await registry.executeToolChecked(
+      "charge_card",
+      {},
+      { signal: preAborted.signal },
+    );
+    assert.strictEqual(executeCalls, 0);
+    assert.deepStrictEqual(preResult, {
+      success: false,
+      error: 'Tool "charge_card" invocation was canceled before it completed',
+    });
+
+    // Abort while awaiting `tool.formElement` (an async CDP lookup).
+    const midLookupController = new AbortController();
+    let resolveFormElement: (value: unknown) => void = () => undefined;
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "book_table",
+          description: "Book a table",
+          formElement: new Promise((resolve) => {
+            resolveFormElement = resolve;
+          }),
+          annotations: { autosubmit: false },
+          execute: async () => {
+            executeCalls += 1;
+            return { status: "Completed", output: "booked" };
+          },
+        },
+      ],
+    };
+
+    const pendingCall = registry.executeToolChecked(
+      "book_table",
+      {},
+      { signal: midLookupController.signal },
+    );
+    midLookupController.abort();
+    resolveFormElement({});
+
+    const midResult = await pendingCall;
+    assert.strictEqual(executeCalls, 0);
+    assert.deepStrictEqual(midResult, {
+      success: false,
+      error: 'Tool "book_table" invocation was canceled before it completed',
+    });
+  });
+
+  it("should clear the declarative pending-form timer when aborted and surface cancellation", async () => {
+    const listeners: Record<string, Function[]> = {};
+    const controller = new AbortController();
+    let resolveExecute: (value: unknown) => void = () => undefined;
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      once: (event: string, cb: Function) => {
+        listeners[event] = listeners[event] || [];
+        listeners[event].push(cb);
+      },
+      off: (event: string, cb: Function) => {
+        if (listeners[event]) {
+          listeners[event] = listeners[event].filter((l) => l !== cb);
+        }
+      },
+      tools: () => [
+        {
+          name: "book_table",
+          description: "Form-based tool without autosubmit",
+          formElement: Promise.resolve({} as any),
+          annotations: { autosubmit: false },
+          execute: async () => {
+            listeners["toolinvoked"]?.[0]?.({ tool: { name: "book_table" } });
+            return await new Promise((resolve) => {
+              resolveExecute = resolve;
+            });
+          },
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    const origSetTimeout = global.setTimeout;
+    try {
+      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 20)) as any;
+      const pending = registry.executeTool(
+        "book_table",
+        { guests: 2 },
+        { signal: controller.signal },
+      );
+      // Abort before the 20ms form timer fires, then deliver Canceled after it would have fired.
+      await sleep(5);
+      controller.abort();
+      await sleep(30);
+      resolveExecute({ status: "Canceled" });
+
+      const result = await pending;
+      assert.deepStrictEqual(result, {
+        error: 'Tool "book_table" invocation was canceled before it completed',
+      });
+    } finally {
+      global.setTimeout = origSetTimeout;
+    }
+
+    assert.strictEqual(listeners["toolinvoked"]?.length ?? 0, 0);
+    assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);
+    const [attempt] = registry.getToolAttemptMetrics();
+    assert.strictEqual(attempt?.outcome, "error");
+    assert.strictEqual(
+      attempt?.error,
+      'Tool "book_table" invocation was canceled before it completed',
+    );
+  });
+
+  it("should interpret declarative form Completed/isError responses and detach listeners", async () => {
+    const listeners: Record<string, Function[]> = {};
+    const controller = new AbortController();
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      once: (event: string, cb: Function) => {
+        listeners[event] = listeners[event] || [];
+        listeners[event].push(cb);
+      },
+      off: (event: string, cb: Function) => {
+        if (listeners[event]) {
+          listeners[event] = listeners[event].filter((l) => l !== cb);
+        }
+      },
+      tools: () => [
+        {
+          name: "book_table",
+          description: "Form-based tool without autosubmit",
+          formElement: Promise.resolve({} as any),
+          annotations: { autosubmit: false },
+          execute: async () => ({
+            status: "Completed",
+            output: { content: [{ type: "text", text: "Table full" }], isError: true },
+          }),
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    const result = await registry.executeToolChecked(
+      "book_table",
+      { guests: 2 },
+      { signal: controller.signal },
+    );
+
+    assert.deepStrictEqual(result, { success: false, error: "Table full" });
+    assert.strictEqual(listeners["toolinvoked"]?.length ?? 0, 0);
+    assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);
+  });
+
+  it("should detach browser console listeners when a tool settles with Canceled", async () => {
+    const page = new EventEmitter() as EventEmitter & { webmcp: any };
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "slow_report",
+          description: "Takes a while",
+          inputSchema: { type: "object" },
+          execute: async () => ({ status: "Canceled" }),
+        },
+      ],
+    };
+
+    const registry = new BrowserToolRegistry(page as unknown as BrowserPage);
+    const result = await registry.executeToolChecked("slow_report", {});
+
+    assert.deepStrictEqual(result, {
+      success: false,
+      error: 'Tool "slow_report" invocation was canceled before it completed',
+    });
+    assert.strictEqual(page.listenerCount("console"), 0);
+    assert.strictEqual(page.listenerCount("pageerror"), 0);
+  });
+
+  it("should forward the abort signal from executeTool and record canceled attempts in metrics", async () => {
+    const controller = new AbortController();
+    let receivedOptions: unknown = null;
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "slow_report",
+          description: "Takes a while",
+          inputSchema: { type: "object" },
+          execute: async (_input: unknown, options: unknown) => {
+            receivedOptions = options;
+            return { status: "Canceled" };
+          },
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    const result = await registry.executeTool(
+      "slow_report",
+      { id: 1 },
+      { signal: controller.signal },
+    );
+
+    assert.deepStrictEqual(receivedOptions, { signal: controller.signal });
+    assert.deepStrictEqual(result, {
+      error: 'Tool "slow_report" invocation was canceled before it completed',
+    });
+    const [attempt] = registry.getToolAttemptMetrics();
+    assert.strictEqual(attempt?.outcome, "error");
+    assert.strictEqual(
+      attempt?.error,
+      'Tool "slow_report" invocation was canceled before it completed',
+    );
+    assert.strictEqual(typeof attempt?.durationMs, "number");
+  });
+
+  it("should not pass an options argument to tool.execute when none is provided", async () => {
+    let argCount = -1;
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "ping",
+          description: "Ping",
+          inputSchema: { type: "object" },
+          execute: async (...callArgs: unknown[]) => {
+            argCount = callArgs.length;
+            return { status: "Completed", output: "pong" };
+          },
+        },
+      ],
+    };
+
+    const registry = createRegistry(page);
+    await registry.executeToolChecked("ping", {});
+
+    assert.strictEqual(argCount, 1);
+  });
+
   it("should preserve falsy returns like false or 0 in executeTool", async () => {
     const page = new MockBrowserPage();
     page.webmcp = {
