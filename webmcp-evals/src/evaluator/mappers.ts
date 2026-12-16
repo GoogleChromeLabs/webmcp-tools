@@ -86,6 +86,10 @@ export function mapJsonSchemaToVercelTools(
     tools[toolDef.functionName] = defineTool({
       description: toolDef.description,
       inputSchema: jsonSchema(parameters),
+      // Explicitly non-strict: WebMCP schemas are intentionally loose (open
+      // properties, optional fields, sanitized oneOf/anyOf) and strict
+      // structured-output validation rejects them.
+      strict: false,
       execute: execute ? async (args: any) => execute(toolDef.functionName, args) : undefined,
     } as VercelTool);
   });

@@ -157,6 +157,7 @@ describe("mappers", () => {
 
       assert.strictEqual(typeof mapped.search, "object");
       assert.strictEqual(mapped.search.description, "Search items");
+      assert.strictEqual(mapped.search.strict, false);
       assert.strictEqual(mapped.search.execute, undefined);
     });
 
