@@ -24,6 +24,7 @@ import { BrowserConsoleError, LlmTokenUsage, TrajectoryStep } from "../types/eva
 import { Tool, ToolCall } from "../types/tools.js";
 import { BrowserToolRegistry } from "../evaluator/browser.js";
 import { mapJsonSchemaToVercelTools } from "../evaluator/mappers.js";
+import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
@@ -132,10 +133,13 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
     };
     rebuildTools(registry.getCurrentTools());
 
+    const providerOptions = getOpenAIResponsesProviderOptions(model);
+
     const agent = new ToolLoopAgent({
       model,
       tools: executableTools,
       instructions: request.systemPrompt ?? SYSTEM_PROMPT,
+      ...(providerOptions ? { providerOptions } : {}),
       // The browser eval path leaves this to the SDK's default. A simulation
       // runs one of these per turn and several turns per case, so an agent
       // that will not stop costs real money as well as time.

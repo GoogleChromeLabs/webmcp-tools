@@ -70,4 +70,17 @@ describe("CLI backend option scope", () => {
     assert.notStrictEqual(result.status, 0);
     assert.match(result.stderr, /Expected one of: "allow-once", "always-allow", "deny", "none"/);
   });
+
+  it("offers --openai-api globally and rejects invalid values", () => {
+    assert.match(help("--help"), /--openai-api <transport>/);
+
+    const result = spawnSync(
+      process.execPath,
+      [CLI, "--openai-api", "realtime", "local", "-t", "t.json", "-e", "e.json"],
+      { encoding: "utf-8" },
+    );
+
+    assert.notStrictEqual(result.status, 0);
+    assert.match(result.stderr, /Expected one of: "chat-completions", "responses"/);
+  });
 });

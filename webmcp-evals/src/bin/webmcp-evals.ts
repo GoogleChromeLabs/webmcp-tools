@@ -15,7 +15,7 @@ import {
   runSmokeCommand,
   runAnalyzeCommand,
 } from "../commands/index.js";
-import type { ConfirmPolicy } from "../types/config.js";
+import type { ConfirmPolicy, OpenAIApi } from "../types/config.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../../package.json");
@@ -45,6 +45,16 @@ function parseConfirmPolicy(value: string): ConfirmPolicy {
     throw new InvalidArgumentError(
       'Expected one of: "allow-once", "always-allow", "deny", "none".',
     );
+  }
+  return normalized;
+}
+
+const VALID_OPENAI_APIS: ReadonlySet<OpenAIApi> = new Set(["chat-completions", "responses"]);
+
+function parseOpenAIApi(value: string): OpenAIApi {
+  const normalized = value.trim().toLowerCase() as OpenAIApi;
+  if (!VALID_OPENAI_APIS.has(normalized)) {
+    throw new InvalidArgumentError('Expected one of: "chat-completions", "responses".');
   }
   return normalized;
 }
@@ -86,6 +96,11 @@ program
 // Global options shared across commands
 program
   .option("-m, --model <model>", "Model identifier", "gemini-3.5-flash")
+  .option(
+    "--openai-api <transport>",
+    "OpenAI API transport for openai: models: chat-completions (default) or responses (env: WEBMCP_EVALS_OPENAI_API)",
+    parseOpenAIApi,
+  )
   .option("-r, --runs <number>", "Number of runs per test case", (v) => parseInt(v, 10), 1)
   .option("--max-steps <number>", "Maximum agent step count", (v) => parseInt(v, 10))
   .option("--reporter <reporters...>", "Reporters to use (console, json, html)", [
