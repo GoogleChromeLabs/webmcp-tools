@@ -15,6 +15,7 @@ import {
   runSmokeCommand,
   runAnalyzeCommand,
 } from "../commands/index.js";
+import { parseOpenAIApi } from "../evaluator/models.js";
 import type { ConfirmPolicy, OpenAIApi } from "../types/config.js";
 
 const require = createRequire(import.meta.url);
@@ -49,14 +50,12 @@ function parseConfirmPolicy(value: string): ConfirmPolicy {
   return normalized;
 }
 
-const VALID_OPENAI_APIS: ReadonlySet<OpenAIApi> = new Set(["chat-completions", "responses"]);
-
-function parseOpenAIApi(value: string): OpenAIApi {
-  const normalized = value.trim().toLowerCase() as OpenAIApi;
-  if (!VALID_OPENAI_APIS.has(normalized)) {
+function parseOpenAIApiOption(value: string): OpenAIApi {
+  try {
+    return parseOpenAIApi(value);
+  } catch {
     throw new InvalidArgumentError('Expected one of: "chat-completions", "responses".');
   }
-  return normalized;
 }
 
 function addExtensionOptions(command: Command): Command {
@@ -99,7 +98,7 @@ program
   .option(
     "--openai-api <transport>",
     "OpenAI API transport for openai: models: chat-completions (default) or responses (env: WEBMCP_EVALS_OPENAI_API)",
-    parseOpenAIApi,
+    parseOpenAIApiOption,
   )
   .option("-r, --runs <number>", "Number of runs per test case", (v) => parseInt(v, 10), 1)
   .option("--max-steps <number>", "Maximum agent step count", (v) => parseInt(v, 10))

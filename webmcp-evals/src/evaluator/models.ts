@@ -12,6 +12,19 @@ import { makeSignaturePreservingFetch } from "./googleThoughtSignatures.js";
 const VALID_OPENAI_APIS: ReadonlySet<OpenAIApi> = new Set(["chat-completions", "responses"]);
 
 /**
+ * Parses and validates an explicit OpenAI API transport value.
+ */
+export function parseOpenAIApi(value: string): OpenAIApi {
+  const normalized = value.trim().toLowerCase() as OpenAIApi;
+  if (!VALID_OPENAI_APIS.has(normalized)) {
+    throw new Error(
+      `Invalid OpenAI API transport "${value}". Expected one of: "chat-completions", "responses".`,
+    );
+  }
+  return normalized;
+}
+
+/**
  * Resolves the OpenAI API transport from an explicit config/CLI option or
  * `WEBMCP_EVALS_OPENAI_API`, defaulting to `"chat-completions"` so
  * OpenAI-compatible gateways and proxies keep working out of the box.
@@ -24,13 +37,7 @@ export function resolveOpenAIApi(
   if (raw === undefined || raw.trim() === "") {
     return "chat-completions";
   }
-  const normalized = raw.trim().toLowerCase() as OpenAIApi;
-  if (!VALID_OPENAI_APIS.has(normalized)) {
-    throw new Error(
-      `Invalid OpenAI API transport "${raw}". Expected one of: "chat-completions", "responses".`,
-    );
-  }
-  return normalized;
+  return parseOpenAIApi(raw);
 }
 
 /** Returns true when `model` is an `@ai-sdk/openai` Responses API model instance. */
@@ -44,23 +51,24 @@ export function isOpenAIResponsesModel(model: unknown): boolean {
 }
 
 /**
- * OpenAI Responses API provider options for multi-step tool-calling loops:
- * disable server-side storage and request encrypted reasoning items so
- * multi-turn reasoning continuity works statelessly.
+ * OpenAI Responses API provider options: disables server-side storage so runs
+ * stay stateless. With `store: false`, `@ai-sdk/openai` automatically adds
+ * `include: ["reasoning.encrypted_content"]` for reasoning models while
+ * omitting it for non-reasoning models (such as `gpt-4.1` / `gpt-4o`), which
+ * reject `reasoning.encrypted_content` on `/v1/responses`.
  *
  * Returns `undefined` for non-Responses models so non-OpenAI providers and
  * Chat Completions endpoints never receive OpenAI Responses-only options.
  */
 export function getOpenAIResponsesProviderOptions(
   model: unknown,
-): { openai: { store: false; include: string[] } } | undefined {
+): { openai: { store: false } } | undefined {
   if (!isOpenAIResponsesModel(model)) {
     return undefined;
   }
   return {
     openai: {
       store: false,
-      include: ["reasoning.encrypted_content"],
     },
   };
 }
@@ -88,7 +96,7 @@ export function getModel(config: { model?: string; provider?: string; openaiApi?
     const gemini = /(?:^|[:/])(google|gemini)/.test(modelId);
     const envFlag = process.env.OPENAI_PRESERVE_GOOGLE_THOUGHT_SIGNATURES;
     const preserveSignatures = envFlag === "1" || (envFlag !== "0" && gemini);
-    const modelName = modelId.replace("openai:", "");
+    const modelName = modelId.replace(/^openai:/, "");
 
     const provider = createOpenAI({
       apiKey,

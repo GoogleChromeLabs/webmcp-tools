@@ -335,6 +335,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
     warnIgnoredExtensionFlags(extOptions, command, [
       { key: "model", flag: "--model" },
       { key: "backend", flag: "--backend" },
+      ...(!opts.analyze ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
       { key: "today", flag: "--today" },
@@ -735,11 +736,14 @@ export async function runSimulateCommand(
     const rawSimulations = await loadSimulations(simulationsFile);
     const simulations = filterEvals(rawSimulations, opts.filter);
 
+    const needsUserModel = simulations.some((s) => s.userScenario !== undefined);
+    const needsJudgeModel = simulations.some((s) => s.rubrics.length > 0);
     // With --extension, --model is only the default for the simulated user's model.
-    const modelUnused =
-      Boolean(opts.userModel) || !simulations.some((s) => s.userScenario !== undefined);
+    const modelUnused = Boolean(opts.userModel) || !needsUserModel;
+    const openaiApiUnused = !needsUserModel && !needsJudgeModel && !opts.analyze;
     warnIgnoredExtensionFlags(extOptions, command, [
       ...(modelUnused ? [{ key: "model", flag: "--model" }] : []),
+      ...(openaiApiUnused ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
       { key: "today", flag: "--today" },

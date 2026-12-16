@@ -4,20 +4,27 @@
  */
 
 import * as assert from "node:assert";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { promisify } from "node:util";
+import { analyzeEvalReport } from "../analyzer/index.js";
 import { VercelBackend } from "../backends/vercel.js";
 import { MockResolver } from "../evaluator/mockResolver.js";
 import {
   getModel,
   getOpenAIResponsesProviderOptions,
   isOpenAIResponsesModel,
+  parseOpenAIApi,
   resolveOpenAIApi,
 } from "../evaluator/models.js";
 import { LocalToolRegistry, type ToolRegistry } from "../evaluator/toolRegistry.js";
 import { resolveSimulationModels } from "../evaluator/simulationEvaluator.js";
 import { runAgentTurn } from "../simulate/agentTurn.js";
+import { judgeSimulation } from "../simulate/judge.js";
+import { simulateUserTurn } from "../simulate/userSimulator.js";
 import type { Eval } from "../types/evals.js";
 import type { Tool } from "../types/tools.js";
 
@@ -262,6 +269,32 @@ describe("OpenAI API transport selection", () => {
       () => resolveOpenAIApi(undefined, { WEBMCP_EVALS_OPENAI_API: "invalid" }),
       /Invalid OpenAI API transport "invalid"/,
     );
+    assert.throws(() => parseOpenAIApi(""), /Invalid OpenAI API transport ""/);
+    assert.strictEqual(
+      resolveOpenAIApi(undefined, { WEBMCP_EVALS_OPENAI_API: "  " }),
+      "chat-completions",
+    );
+  });
+
+  it("omits reasoning.encrypted_content for non-reasoning models on /v1/responses", async () => {
+    responsesQueue = [responsesTextPayload("resp_gpt41", "hello from gpt-4.1")];
+    const backend = new VercelBackend({
+      toolSchemaFile: "tools.json",
+      evalsFile: "evals.json",
+      backend: "vercel",
+      model: "openai:gpt-4.1",
+      openaiApi: "responses",
+      maxSteps: 1,
+    });
+
+    const result = await backend.executeLocalEvals(orderEval, createOrderRegistry());
+
+    assert.strictEqual(result.error, undefined);
+    assert.strictEqual(result.text, "hello from gpt-4.1");
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(requests[0]!.path, "/v1/responses");
+    assert.strictEqual(requests[0]!.body.store, false);
+    assert.strictEqual("include" in requests[0]!.body, false);
   });
 
   it("only attaches Responses providerOptions to OpenAI Responses models", () => {
@@ -274,7 +307,7 @@ describe("OpenAI API transport selection", () => {
 
     assert.strictEqual(isOpenAIResponsesModel(responsesModel), true);
     assert.deepStrictEqual(getOpenAIResponsesProviderOptions(responsesModel), {
-      openai: { store: false, include: ["reasoning.encrypted_content"] },
+      openai: { store: false },
     });
 
     for (const nonResponses of [chatModel, googleModel, anthropicModel, ollamaModel]) {
@@ -291,6 +324,93 @@ describe("OpenAI API transport selection", () => {
     });
     assert.strictEqual(isOpenAIResponsesModel(simModels.agent), true);
     assert.strictEqual(isOpenAIResponsesModel(simModels.judge), false);
+  });
+
+  it("forwards store: false for judge, userSimulator, and analyzer on /v1/responses", async () => {
+    const responsesModel = getModel({ model: "openai:gpt-4.1", openaiApi: "responses" });
+
+    responsesQueue = [
+      responsesTextPayload(
+        "resp_judge",
+        JSON.stringify({
+          rubrics: [
+            {
+              id: "r1",
+              reasoning: "Tool returned the total.",
+              evidence: ['get_order -> {"$10.00"}'],
+              passed: true,
+            },
+          ],
+        }),
+      ),
+    ];
+    const verdict = await judgeSimulation(
+      {
+        rubrics: [{ id: "r1", criterion: "The order total was fetched." }],
+        conversation: {
+          turns: [
+            {
+              index: 1,
+              userMessage: "Show me the total.",
+              agentText: "It is $10.00.",
+              steps: [],
+              toolCalls: [{ functionName: "get_order", args: { id: "o1" }, result: "$10.00" }],
+            },
+          ],
+          turnsUsed: 1,
+          agentTurnsStarted: 1,
+          durationMs: 10,
+          endedBy: "singleTurn",
+        },
+      },
+      responsesModel,
+    );
+    assert.strictEqual(verdict.passed, true);
+    assert.strictEqual(requests[0]!.path, "/v1/responses");
+    assert.strictEqual(requests[0]!.body.store, false);
+    assert.strictEqual("include" in requests[0]!.body, false);
+
+    requests = [];
+    responsesQueue = [responsesTextPayload("resp_user", "Can you check my order?")];
+    const userTurn = await simulateUserTurn(
+      { userScenario: "Check your order total.", transcript: [] },
+      responsesModel,
+    );
+    assert.strictEqual(userTurn.message, "Can you check my order?");
+    assert.strictEqual(requests[0]!.path, "/v1/responses");
+    assert.strictEqual(requests[0]!.body.store, false);
+    assert.strictEqual("include" in requests[0]!.body, false);
+
+    requests = [];
+    responsesQueue = [responsesTextPayload("resp_analyze", "# Analysis\nAll passed.")];
+    const tempDir = await mkdtemp(join(tmpdir(), "webmcp-openai-analyze-"));
+    try {
+      const reportPath = join(tempDir, "report.json");
+      await writeFile(
+        reportPath,
+        JSON.stringify({
+          config: { model: "openai:gpt-5", evalsFile: "evals.json" },
+          summary: { total: 1, passed: 1, failed: 0, errors: 0 },
+          results: [],
+        }),
+      );
+      const analysis = await analyzeEvalReport(reportPath, {
+        toolSchemaFile: "",
+        evalsFile: "",
+        backend: "vercel",
+        model: "openai:gpt-5",
+        openaiApi: "responses",
+      });
+      assert.strictEqual(analysis, "# Analysis\nAll passed.");
+      assert.strictEqual(requests[0]!.path, "/v1/responses");
+      assert.strictEqual(requests[0]!.body.store, false);
+      assert.ok(
+        Array.isArray(requests[0]!.body.include) &&
+          requests[0]!.body.include.includes("reasoning.encrypted_content"),
+      );
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("forwards Responses providerOptions in executeInBrowserEval and runAgentTurn", async () => {

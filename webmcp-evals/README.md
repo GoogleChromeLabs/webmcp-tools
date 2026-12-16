@@ -231,8 +231,8 @@ npx webmcp-evals simulate \
 | `--analyze`                        | No       | `false`        | Automatically run LLM report analysis upon completion (enables JSON output if not already selected)      |
 | `-v, --verbose`                    | No       | `false`        | Print live page and conversation logs                                                                    |
 
-The global `--model`, `--runs`, `--max-steps`, `--reporter`, `--output-dir`, `--analyzer-model`,
-`--open-analysis`, and `--chrome-channel` options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
+The global `--model`, `--openai-api`, `--runs`, `--max-steps`, `--reporter`, `--output-dir`,
+`--analyzer-model`, `--open-analysis`, and `--chrome-channel` options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
 for `userScenario` cases and defaults to `1` when omitted. Cases with `userMessage` always run one
 turn and cannot set `maxTurns`.
 
