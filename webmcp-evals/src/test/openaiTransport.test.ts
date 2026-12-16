@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { promisify } from "node:util";
 import { analyzeEvalReport } from "../analyzer/index.js";
-import { VercelBackend } from "../backends/vercel.js";
+import { runBrowserEval, runLocalEval } from "../evaluator/agentRunner.js";
 import { MockResolver } from "../evaluator/mockResolver.js";
 import {
   getModel,
@@ -175,15 +175,10 @@ describe("OpenAI API transport selection", () => {
   });
 
   it("defaults to chat-completions when neither option nor env var is set", async () => {
-    const backend = new VercelBackend({
-      toolSchemaFile: "tools.json",
-      evalsFile: "evals.json",
-      backend: "vercel",
-      model: "openai:gpt-4.1",
+    const result = await runLocalEval(orderEval, createOrderRegistry(), {
+      modelName: "openai:gpt-4.1",
       maxSteps: 1,
     });
-
-    const result = await backend.executeLocalEvals(orderEval, createOrderRegistry());
 
     assert.strictEqual(result.error, undefined);
     assert.strictEqual(result.text, "hello from chat");
@@ -198,16 +193,12 @@ describe("OpenAI API transport selection", () => {
       responsesToolCallPayload(),
       responsesTextPayload("resp_turn2", "The total is $10.00."),
     ];
-    const backend = new VercelBackend({
-      toolSchemaFile: "tools.json",
-      evalsFile: "evals.json",
-      backend: "vercel",
-      model: "openai:gpt-5",
+
+    const result = await runLocalEval(orderEval, createOrderRegistry(), {
+      modelName: "openai:gpt-5",
       openaiApi: "responses",
       maxSteps: 3,
     });
-
-    const result = await backend.executeLocalEvals(orderEval, createOrderRegistry());
 
     assert.strictEqual(result.error, undefined);
     assert.strictEqual(result.text, "The total is $10.00.");
@@ -239,26 +230,18 @@ describe("OpenAI API transport selection", () => {
     process.env.WEBMCP_EVALS_OPENAI_API = "responses";
     responsesQueue = [responsesTextPayload("resp_env", "from env")];
 
-    const fromEnv = new VercelBackend({
-      toolSchemaFile: "tools.json",
-      evalsFile: "evals.json",
-      backend: "vercel",
-      model: "openai:gpt-5",
+    const envResult = await runLocalEval(orderEval, createOrderRegistry(), {
+      modelName: "openai:gpt-5",
       maxSteps: 1,
     });
-    const envResult = await fromEnv.executeLocalEvals(orderEval, createOrderRegistry());
     assert.strictEqual(envResult.text, "from env");
     assert.strictEqual(requests[0]!.path, "/v1/responses");
 
-    const overridden = new VercelBackend({
-      toolSchemaFile: "tools.json",
-      evalsFile: "evals.json",
-      backend: "vercel",
-      model: "openai:gpt-5",
+    const overrideResult = await runLocalEval(orderEval, createOrderRegistry(), {
+      modelName: "openai:gpt-5",
       openaiApi: "chat-completions",
       maxSteps: 1,
     });
-    const overrideResult = await overridden.executeLocalEvals(orderEval, createOrderRegistry());
     assert.strictEqual(overrideResult.text, "hello from chat");
     assert.strictEqual(requests[1]!.path, "/v1/chat/completions");
   });
@@ -278,16 +261,12 @@ describe("OpenAI API transport selection", () => {
 
   it("omits reasoning.encrypted_content for non-reasoning models on /v1/responses", async () => {
     responsesQueue = [responsesTextPayload("resp_gpt41", "hello from gpt-4.1")];
-    const backend = new VercelBackend({
-      toolSchemaFile: "tools.json",
-      evalsFile: "evals.json",
-      backend: "vercel",
-      model: "openai:gpt-4.1",
+
+    const result = await runLocalEval(orderEval, createOrderRegistry(), {
+      modelName: "openai:gpt-4.1",
       openaiApi: "responses",
       maxSteps: 1,
     });
-
-    const result = await backend.executeLocalEvals(orderEval, createOrderRegistry());
 
     assert.strictEqual(result.error, undefined);
     assert.strictEqual(result.text, "hello from gpt-4.1");
@@ -397,7 +376,6 @@ describe("OpenAI API transport selection", () => {
       const analysis = await analyzeEvalReport(reportPath, {
         toolSchemaFile: "",
         evalsFile: "",
-        backend: "vercel",
         model: "openai:gpt-5",
         openaiApi: "responses",
       });
@@ -413,20 +391,16 @@ describe("OpenAI API transport selection", () => {
     }
   });
 
-  it("forwards Responses providerOptions in executeInBrowserEval and runAgentTurn", async () => {
+  it("forwards Responses providerOptions in runBrowserEval and runAgentTurn", async () => {
     responsesQueue = [
       responsesToolCallPayload(),
       responsesTextPayload("resp_browser_done", "Browser total $10.00."),
     ];
-    const backend = new VercelBackend({
-      url: "https://example.test",
-      evalsFile: "evals.json",
-      backend: "vercel",
-      model: "openai:gpt-5",
+    const browserResult = await runBrowserEval(orderEval, createOrderRegistry(), {
+      modelName: "openai:gpt-5",
       openaiApi: "responses",
       maxSteps: 3,
     });
-    const browserResult = await backend.executeInBrowserEval(orderEval, createOrderRegistry());
     assert.strictEqual(browserResult.error, undefined);
     assert.strictEqual(browserResult.text, "Browser total $10.00.");
     assert.strictEqual(requests.length, 2);

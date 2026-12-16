@@ -251,7 +251,7 @@ export type TestResult = {
   error?: string;
   /**
    * How the built-in agent loop ended (`"completed"`, `"step-limit"`, or `"error"`).
-   * Omitted for `--extension` runs and for single-shot backends on success.
+   * Omitted for `--extension` runs.
    */
   termination?: EvalTermination;
   /** Earlier `functioncall` steps replayed on the live page (`--extension` only). */

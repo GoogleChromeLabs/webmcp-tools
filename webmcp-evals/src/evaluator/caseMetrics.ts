@@ -29,7 +29,7 @@ import {
 } from "../utils.js";
 import { normalizeTokenUsage, sumTokenUsages } from "../utils/tokenUsage.js";
 
-/** What a backend, an agent turn or a whole case reports about the agent's model. */
+/** What an eval run, an agent turn, or a whole case reports about the agent's model. */
 export type CaseLlmMetrics = {
   llmSteps?: number;
   tokenUsage?: LlmTokenUsage;

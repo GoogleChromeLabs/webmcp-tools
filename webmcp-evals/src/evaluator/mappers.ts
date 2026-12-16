@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { tool as defineTool, jsonSchema, Tool as VercelTool } from "ai";
+import { tool as defineTool, jsonSchema, Tool as AiTool } from "ai";
 import { Tool, ToolAnnotations } from "../types/tools.js";
 import { formatToolDescription } from "./prompts.js";
 import type { WebMCPTool } from "puppeteer-core";
@@ -61,7 +61,7 @@ export function sanitizeSchema(obj: any): any {
 }
 
 /**
- * Convert WebMCP tool definitions into the Vercel AI SDK tool shape.
+ * Convert WebMCP tool definitions into the AI SDK tool shape.
  *
  * When `execute` is provided, each generated tool gains an `execute`
  * function that delegates to it, keyed by tool name. This turns tools
@@ -73,7 +73,7 @@ export function sanitizeSchema(obj: any): any {
  * When `execute` is omitted, tools are returned as pure schemas and the
  * SDK terminates after the first assistant turn — the legacy behavior.
  */
-export function mapJsonSchemaToVercelTools(
+export function mapJsonSchemaToAiTools(
   inputTools: Tool[],
   execute?: (functionName: string, args: Record<string, unknown>) => unknown | Promise<unknown>,
 ): Record<string, any> {
@@ -91,7 +91,7 @@ export function mapJsonSchemaToVercelTools(
       // structured-output validation rejects them.
       strict: false,
       execute: execute ? async (args: any) => execute(toolDef.functionName, args) : undefined,
-    } as VercelTool);
+    } as AiTool);
   });
 
   return tools;

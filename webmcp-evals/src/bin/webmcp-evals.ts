@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from "node:module";
-import { Command, InvalidArgumentError } from "commander";
+import { Command, InvalidArgumentError, Option } from "commander";
 import dotenv from "dotenv";
 import {
   runLocalCommand,
@@ -119,11 +119,18 @@ program
     "chrome-canary",
   );
 
+function deprecatedBackendOption(): Option {
+  return new Option(
+    "-b, --backend <backend>",
+    "Deprecated no-op flag; all models now run through the built-in AI SDK via --model",
+  ).hideHelp();
+}
+
 // Command: run static file evals
 program
   .command("local")
   .description("Run evals against a static JSON tool schema definition file")
-  .option("-b, --backend <backend>", "Model backend (vercel, gemini, ollama)", "vercel")
+  .addOption(deprecatedBackendOption())
   .requiredOption("-t, --tools <path>", "Path to tool schema JSON file")
   .requiredOption("-e, --evals <path>", "Path to evals test suite JSON file")
   .option("--system-prompt <text>", "Custom system prompt text replacing the default prompt")
@@ -148,7 +155,7 @@ addExtensionOptions(
   program
     .command("browser")
     .description("Run evals live against WebMCP tools exposed on a web page via Puppeteer")
-    .option("-b, --backend <backend>", "Model backend (vercel, gemini, ollama)", "vercel")
+    .addOption(deprecatedBackendOption())
     .requiredOption("-u, --url <url>", "Target web page URL")
     .requiredOption("-e, --evals <path>", "Path to evals test suite JSON file")
     .option("--system-prompt <text>", "Custom system prompt text replacing the default prompt")

@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { LanguageModel } from "ai";
 import { Config, WebmcpConfig } from "../types/config.js";
 import { CaseRunMetrics, Eval, TestResult, TestResults, TrajectoryStep } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { evaluateExecutionTrajectory } from "../utils.js";
-import { Backend, RunEvent } from "../backends/index.js";
+import { type LocalEvalResult, type RunEvent, runLocalEval } from "./agentRunner.js";
 import {
   buildCaseRunMetrics,
   type CaseLlmMetrics,
@@ -15,7 +16,13 @@ import {
   summarizeCaseMetrics,
 } from "./caseMetrics.js";
 import { MockResolver } from "./mockResolver.js";
-import { LocalToolRegistry } from "./toolRegistry.js";
+import { getModel } from "./models.js";
+import { LocalToolRegistry, type ToolRegistry } from "./toolRegistry.js";
+
+export type LocalEvalDependencies = {
+  model?: LanguageModel;
+  runLocalCase?: (test: Eval, registry: ToolRegistry) => Promise<LocalEvalResult>;
+};
 
 interface LocalCaseOutcome {
   rows: TestResult[];
@@ -26,14 +33,28 @@ interface LocalCaseOutcome {
 
 export async function executeLocalEvals(
   tests: Array<Eval>,
-  backend: Backend,
   tools: Array<Tool>,
   config: Config | WebmcpConfig,
   onEvent?: (event: RunEvent) => void,
+  dependencies: LocalEvalDependencies = {},
 ): Promise<TestResults> {
   const runs = config.runs || 1;
   const rawConcurrency = "concurrency" in config && config.concurrency ? config.concurrency : 1;
   const concurrency = Math.max(1, Math.floor(rawConcurrency));
+
+  const runCase =
+    dependencies.runLocalCase ??
+    (() => {
+      const model = dependencies.model ?? getModel(config);
+      return (test: Eval, registry: ToolRegistry) =>
+        runLocalEval(test, registry, {
+          model,
+          maxSteps: config.maxSteps,
+          debug: config.debug,
+          systemPrompt: config.systemPrompt,
+          today: config.today,
+        });
+    })();
 
   const jobs: Array<{ runIndex: number; test: Eval }> = [];
   for (let r = 0; r < runs; r++) {
@@ -46,7 +67,7 @@ export async function executeLocalEvals(
     onEvent({
       type: "start",
       total: jobs.length,
-      message: `Running evals using ${backend.describe()} (${runs} runs)`,
+      message: `Running evals with model: ${config.model} (${runs} runs)`,
     });
   }
 
@@ -80,7 +101,7 @@ export async function executeLocalEvals(
     try {
       const resolver = new MockResolver(test.expectedCall, test.mocks);
       const registry = new LocalToolRegistry(tools, resolver);
-      const response = await backend.executeLocalEvals(test, registry);
+      const response = await runCase(test, registry);
       llm = response;
       partialTrajectory = response.steps;
 

@@ -155,7 +155,6 @@ function browserConfig(overrides: Partial<WebmcpConfig> = {}): WebmcpConfig {
   return {
     url: "http://localhost:5173",
     evalsFile: "evals.json",
-    backend: "extension",
     model: "extension:WebMCP Agent",
     extension: "WebMCP Agent",
     ...overrides,

@@ -13,7 +13,6 @@ describe("Report Grouping & Rendering", () => {
   const mockConfig: Config = {
     toolSchemaFile: "tools.json",
     evalsFile: "evals.json",
-    backend: "vercel",
     model: "gemini-2.5-pro",
   };
 
@@ -151,13 +150,13 @@ describe("Report Grouping & Rendering", () => {
 
     const htmlDefault = renderReport(mockConfig, testResults);
     assert.match(htmlDefault, /chrome-canary/);
+    assert.doesNotMatch(htmlDefault, />Backend</);
   });
 
-  it("renders the extension, browser and confirm policy instead of backend and model", () => {
+  it("renders the extension, browser and confirm policy instead of model", () => {
     const config: WebmcpConfig = {
       url: "http://localhost:5173",
       evalsFile: "evals.json",
-      backend: "extension",
       model: "extension:WebMCP Agent",
       extension: "WebMCP Agent",
       userDataDir: "/tmp/chrome-profile",

@@ -46,7 +46,7 @@ import {
   toolFailureExamples,
   toolMetricsTable,
 } from "../report/caseMetricsFormat.js";
-import { createBackend, type RunEvent } from "../backends/index.js";
+import type { RunEvent } from "../evaluator/agentRunner.js";
 import { formatToolDescription } from "../evaluator/prompts.js";
 import { matchesArgument } from "../matcher.js";
 import { analyzeEvalReport, ANALYZER_MODEL_DEFAULT, formatShortTitle } from "../analyzer/index.js";
@@ -182,8 +182,39 @@ export function resolveExtensionCliOptions(opts: Partial<CommandOptions>): Exten
   };
 }
 
+/**
+ * Warns when the deprecated `-b` / `--backend` flag is passed. The flag is
+ * kept as a hidden no-op on `local` and `browser` so existing scripts do not
+ * break; all models now run through the built-in AI SDK via `--model`.
+ */
+export function warnDeprecatedBackendFlag(backend?: string): void {
+  if (backend === undefined) return;
+  const normalized = backend.trim().toLowerCase();
+  if (normalized === "gemini") {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. Gemini models run through the built-in AI SDK by default (e.g. --model google:gemini-3.5-flash).",
+      ),
+    );
+  } else if (normalized === "ollama") {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. Select Ollama models with --model ollama:<model> instead (e.g. --model ollama:qwen2.5:14b).",
+      ),
+    );
+  } else {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. All models now run through the built-in AI SDK via --model.",
+      ),
+    );
+  }
+}
+
 export async function runLocalCommand(options: CommandOptions, command?: Command): Promise<void> {
   const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
+
+  warnDeprecatedBackendFlag(opts.backend);
 
   const toolsFile = opts.tools!;
   const evalsFile = opts.evals!;
@@ -195,7 +226,6 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
     const config: Config = {
       toolSchemaFile: toolsFile,
       evalsFile,
-      backend: opts.backend || "vercel",
       model: opts.model,
       ...(opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
@@ -237,8 +267,7 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
       });
     }
 
-    const backend = createBackend(config);
-    const finalResults = await executeLocalEvals(tests, backend, tools, config, (event) => {
+    const finalResults = await executeLocalEvals(tests, tools, config, (event) => {
       if (useConsole && progressBar) {
         if (event.type === "start") {
           console.log(event.message);
@@ -322,6 +351,8 @@ export function warnIgnoredExtensionFlags(
 export async function runWebCommand(options: CommandOptions, command?: Command): Promise<void> {
   const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
 
+  warnDeprecatedBackendFlag(opts.backend);
+
   const url = opts.url!;
   const evalsFile = opts.evals!;
 
@@ -334,7 +365,6 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
     const extOptions = resolveExtensionCliOptions(opts);
     warnIgnoredExtensionFlags(extOptions, command, [
       { key: "model", flag: "--model" },
-      { key: "backend", flag: "--backend" },
       ...(!opts.analyze ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
@@ -346,7 +376,6 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
     const config: WebmcpConfig = {
       url,
       evalsFile,
-      backend: extOptions.extension ? "extension" : opts.backend || "vercel",
       model: extOptions.extension ? `extension:${extOptions.extension}` : opts.model,
       ...(!extOptions.extension && opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
@@ -408,7 +437,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
 
     const finalResults = config.extension
       ? await executeExtensionBrowserEvals(tests, config, onRunEvent)
-      : await executeInBrowserEvals(tests, createBackend(config), config, onRunEvent);
+      : await executeInBrowserEvals(tests, config, onRunEvent);
 
     if (useConsole && spinner) {
       const finalBar = getProgressBar(1);
@@ -1062,7 +1091,6 @@ export async function runAnalyzeCommand(
   const config: Config = {
     toolSchemaFile: "",
     evalsFile: "",
-    backend: localOpts.backend || globalOpts.backend || "vercel",
     model: localOpts.model || globalOpts.analyzerModel || ANALYZER_MODEL_DEFAULT,
     ...(globalOpts.openaiApi ? { openaiApi: globalOpts.openaiApi } : {}),
     runs: globalOpts.runs,

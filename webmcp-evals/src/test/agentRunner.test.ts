@@ -5,25 +5,47 @@
 
 import * as assert from "node:assert";
 import { describe, it } from "node:test";
-import { VercelBackend } from "../backends/vercel.js";
-import { Eval } from "../types/evals.js";
-import { Tool } from "../types/tools.js";
+import * as ai from "ai";
+import { MockLanguageModelV3 } from "ai/test";
+import { runBrowserEval, runLocalEval } from "../evaluator/agentRunner.js";
 import { DEFAULT_SETTLE_TIMEOUT_MS } from "../evaluator/browser.js";
+import { MockResolver } from "../evaluator/mockResolver.js";
 import {
   LocalToolRegistry,
   type SettleToolsOptions,
   type ToolRegistry,
 } from "../evaluator/toolRegistry.js";
-import { MockResolver } from "../evaluator/mockResolver.js";
+import type { Eval } from "../types/evals.js";
+import type { Tool } from "../types/tools.js";
 
-// Mock the AI module since we don't want to actually hit the LLM during unit tests
-import * as ai from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+const usage = (input: number, output: number) => ({
+  inputTokens: { total: input, noCache: input, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: output, text: output, reasoning: 0 },
+});
 
-describe("VercelBackend", () => {
-  describe("executeLocalEvals prompt generation", () => {
-    it("should map multi-turn message arrays correctly", async () => {
-      // Setup mock Tool
+/** What a provider sends when it reports no token counts for a request. */
+const noUsage = {
+  inputTokens: {
+    total: undefined,
+    noCache: undefined,
+    cacheRead: undefined,
+    cacheWrite: undefined,
+  },
+  outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+};
+
+const dummyModel = new MockLanguageModelV3({
+  doGenerate: async () => ({
+    content: [{ type: "text", text: "ok" }],
+    finishReason: { unified: "stop", raw: "stop" },
+    usage: usage(10, 5),
+    warnings: [],
+  }),
+});
+
+describe("agentRunner", () => {
+  describe("runLocalEval prompt generation", () => {
+    it("should map multi-turn message arrays and inject today's date once", async () => {
       const dummyTools: Tool[] = [
         {
           functionName: "add_topping",
@@ -35,20 +57,19 @@ describe("VercelBackend", () => {
         },
       ];
 
-      let capturedPayload: any = null;
-      class TestableVercelBackend extends VercelBackend {
-        override async executeLocalEvals(test: Eval, _registry: any): Promise<any> {
-          // Re-implement the exact lines we want to test to capture the mapped payload
-          const { mapMessages } = await import("../evaluator/mappers.js");
-          const aiMessages = mapMessages(test.messages);
-          capturedPayload = { messages: aiMessages };
-          return { text: "mock" };
-        }
-      }
+      let capturedPrompt: any[] = [];
+      const model = new MockLanguageModelV3({
+        doGenerate: async (options) => {
+          capturedPrompt = options.prompt;
+          return {
+            content: [{ type: "text", text: "Removed." }],
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: usage(20, 5),
+            warnings: [],
+          };
+        },
+      });
 
-      const backend = new TestableVercelBackend({ model: "gemini-3-flash-preview" } as any);
-
-      // Create a multi-turn eval
       const evalTest: Eval = {
         name: "Multi-turn local test case",
         messages: [
@@ -67,41 +88,30 @@ describe("VercelBackend", () => {
           },
           { role: "user", type: "message", content: "Remove it." },
         ],
+        context: { today: "2026-10-01" },
         expectedCall: [],
       };
 
-      const resolver = new MockResolver(evalTest.expectedCall);
-      const registry = new LocalToolRegistry(dummyTools, resolver);
-      await backend.executeLocalEvals(evalTest, registry);
+      const registry = new LocalToolRegistry(dummyTools, new MockResolver(evalTest.expectedCall));
+      await runLocalEval(evalTest, registry, { model, today: "2026-09-30" });
 
-      // Validate the payload was given the FULL message array, not just the first prompt
-      assert.ok(capturedPayload, "generateText was not called");
-      assert.ok(capturedPayload.messages, "messages array was missing from payload");
-      assert.strictEqual(
-        capturedPayload.messages.length,
-        4,
-        "Should have passed all 4 messages to the model",
-      );
+      // System message + 4 conversation messages
+      assert.strictEqual(capturedPrompt.length, 5);
+      assert.strictEqual(capturedPrompt[0].role, "system");
+      const systemText = String(capturedPrompt[0].content);
+      assert.strictEqual((systemText.match(/Today's date is:/g) ?? []).length, 1);
+      assert.match(systemText, /Today's date is: 2026-10-01\./);
 
-      // Validate the mapper converted them to correct AI SDK roles
-      assert.strictEqual(capturedPayload.messages[0].role, "user");
-      assert.strictEqual(capturedPayload.messages[0].content, "Add one onion");
-
-      // Function call mapping
-      assert.strictEqual(capturedPayload.messages[1].role, "assistant");
-      assert.strictEqual(capturedPayload.messages[1].content[0].type, "tool-call");
-
-      // Function response mapping
-      assert.strictEqual(capturedPayload.messages[2].role, "tool");
-      assert.strictEqual(capturedPayload.messages[2].content[0].type, "tool-result");
-
-      // Final user message
-      assert.strictEqual(capturedPayload.messages[3].role, "user");
-      assert.strictEqual(capturedPayload.messages[3].content, "Remove it.");
+      assert.strictEqual(capturedPrompt[1].role, "user");
+      assert.strictEqual(capturedPrompt[2].role, "assistant");
+      assert.strictEqual(capturedPrompt[2].content[0].type, "tool-call");
+      assert.strictEqual(capturedPrompt[3].role, "tool");
+      assert.strictEqual(capturedPrompt[3].content[0].type, "tool-result");
+      assert.strictEqual(capturedPrompt[4].role, "user");
     });
   });
 
-  describe("executeLocalEvals LLM metrics", () => {
+  describe("runLocalEval LLM metrics and termination", () => {
     const toppingTool: Tool = {
       functionName: "add_topping",
       description: "Adds a topping",
@@ -112,33 +122,17 @@ describe("VercelBackend", () => {
       messages: [{ role: "user", type: "message", content: "Add onion" }],
       expectedCall: [{ functionName: "add_topping" }],
     };
-    const usage = (input: number, output: number) => ({
-      inputTokens: { total: input, noCache: input, cacheRead: 0, cacheWrite: 0 },
-      outputTokens: { total: output, text: output, reasoning: 0 },
-    });
-
-    /** What a provider sends when it reports no token counts for a request. */
-    const noUsage = {
-      inputTokens: {
-        total: undefined,
-        noCache: undefined,
-        cacheRead: undefined,
-        cacheWrite: undefined,
-      },
-      outputTokens: { total: undefined, text: undefined, reasoning: undefined },
-    };
 
     /**
-     * A backend whose model calls `add_topping` first, and then answers or fails.
+     * A model that calls `add_topping` first, and then answers or fails.
      * With `firstStep: "fails"`, its first request fails.
      */
-    function backendWithTwoStepModel(
+    function twoStepModel(
       secondStep: "answers" | "answers without usage" | "fails",
       firstStep: "calls the tool" | "fails" = "calls the tool",
-    ): VercelBackend {
+    ): MockLanguageModelV3 {
       let requests = 0;
-      const backend = new VercelBackend({ model: "gemini-3-flash-preview" } as any);
-      (backend as any).aiModel = new MockLanguageModelV3({
+      return new MockLanguageModelV3({
         doGenerate: async () => {
           requests += 1;
           if (firstStep === "fails") {
@@ -170,7 +164,6 @@ describe("VercelBackend", () => {
           };
         },
       });
-      return backend;
     }
 
     it("reports the steps and the token total of a multi-step run", async () => {
@@ -178,7 +171,7 @@ describe("VercelBackend", () => {
         [toppingTool],
         new MockResolver(evalCase.expectedCall),
       );
-      const result = await backendWithTwoStepModel("answers").executeLocalEvals(evalCase, registry);
+      const result = await runLocalEval(evalCase, registry, { model: twoStepModel("answers") });
 
       assert.strictEqual(result.error, undefined);
       assert.deepStrictEqual(
@@ -212,7 +205,7 @@ describe("VercelBackend", () => {
         [toppingTool],
         new MockResolver(evalCase.expectedCall),
       );
-      const result = await backendWithTwoStepModel("fails").executeLocalEvals(evalCase, registry);
+      const result = await runLocalEval(evalCase, registry, { model: twoStepModel("fails") });
 
       assert.ok(result.error instanceof Error);
       assert.strictEqual(result.error.message, "provider failure");
@@ -238,10 +231,9 @@ describe("VercelBackend", () => {
         [toppingTool],
         new MockResolver(evalCase.expectedCall),
       );
-      const result = await backendWithTwoStepModel("answers without usage").executeLocalEvals(
-        evalCase,
-        registry,
-      );
+      const result = await runLocalEval(evalCase, registry, {
+        model: twoStepModel("answers without usage"),
+      });
 
       assert.strictEqual(result.error, undefined);
       assert.strictEqual(result.llmSteps, 2);
@@ -256,23 +248,20 @@ describe("VercelBackend", () => {
         [toppingTool],
         new MockResolver(evalCase.expectedCall),
       );
-      const result = await backendWithTwoStepModel("answers", "fails").executeLocalEvals(
-        evalCase,
-        registry,
-      );
+      const result = await runLocalEval(evalCase, registry, {
+        model: twoStepModel("answers", "fails"),
+      });
 
       assert.ok(result.error instanceof Error);
       assert.strictEqual(result.termination, "error");
       assert.deepStrictEqual(result.toolCalls, []);
       assert.deepStrictEqual(result.steps, []);
-      // No step finished: a real zero, and the same for every backend.
       assert.strictEqual(result.llmSteps, 0);
       assert.ok(!("tokenUsage" in result));
     });
 
     it("marks termination as step-limit when maxSteps caps a tool-calling loop", async () => {
-      const backend = new VercelBackend({ model: "gemini-3-flash-preview", maxSteps: 1 } as any);
-      (backend as any).aiModel = new MockLanguageModelV3({
+      const model = new MockLanguageModelV3({
         doGenerate: async () => ({
           content: [
             {
@@ -292,7 +281,7 @@ describe("VercelBackend", () => {
         new MockResolver(evalCase.expectedCall),
       );
 
-      const result = await backend.executeLocalEvals(evalCase, registry);
+      const result = await runLocalEval(evalCase, registry, { model, maxSteps: 1 });
 
       assert.strictEqual(result.error, undefined);
       assert.strictEqual(result.termination, "step-limit");
@@ -306,8 +295,7 @@ describe("VercelBackend", () => {
     });
 
     it("detects step-limit via stopWhen even when a tool-call step reports finishReason stop", async () => {
-      const backend = new VercelBackend({ model: "gemini-3-flash-preview", maxSteps: 1 } as any);
-      (backend as any).aiModel = new MockLanguageModelV3({
+      const model = new MockLanguageModelV3({
         doGenerate: async () => ({
           content: [
             {
@@ -327,7 +315,7 @@ describe("VercelBackend", () => {
         new MockResolver(evalCase.expectedCall),
       );
 
-      const result = await backend.executeLocalEvals(evalCase, registry);
+      const result = await runLocalEval(evalCase, registry, { model, maxSteps: 1 });
 
       assert.strictEqual(result.error, undefined);
       assert.strictEqual(result.termination, "step-limit");
@@ -336,8 +324,7 @@ describe("VercelBackend", () => {
     });
 
     it("marks termination as completed when the loop exits naturally without executing tools", async () => {
-      const backend = new VercelBackend({ model: "gemini-3-flash-preview", maxSteps: 1 } as any);
-      (backend as any).aiModel = new MockLanguageModelV3({
+      const model = new MockLanguageModelV3({
         doGenerate: async () => ({
           content: [],
           finishReason: { unified: "tool-calls", raw: "tool_calls" },
@@ -350,7 +337,7 @@ describe("VercelBackend", () => {
         new MockResolver(evalCase.expectedCall),
       );
 
-      const result = await backend.executeLocalEvals(evalCase, registry);
+      const result = await runLocalEval(evalCase, registry, { model, maxSteps: 1 });
 
       assert.strictEqual(result.error, undefined);
       assert.strictEqual(result.termination, "completed");
@@ -358,9 +345,8 @@ describe("VercelBackend", () => {
     });
   });
 
-  describe("executeInBrowserEval multi-turn message handling", () => {
+  describe("runBrowserEval multi-turn message handling", () => {
     it("should pass mapped messages array correctly to agentWithExec.generate", async (t) => {
-      // Create a dummy registry object that returns some dummy registered tools
       const dummyRegistry = {
         getCurrentTools: () => [
           {
@@ -372,19 +358,12 @@ describe("VercelBackend", () => {
         executeTool: async () => ({}),
       };
 
-      // Mock ToolLoopAgent.generate to intercept the payload sent to it
       let capturedPayload: any = null;
       t.mock.method(ai.ToolLoopAgent.prototype, "generate", async (opts: any) => {
         capturedPayload = opts;
         return { steps: [], text: "mock text" };
       });
 
-      const backend = new VercelBackend({
-        model: "gemini-3-flash-preview",
-        url: "http://localhost:3000",
-      } as any);
-
-      // Create a multi-turn eval test message sequence
       const evalTest: Eval = {
         name: "Multi-turn browser test case",
         messages: [
@@ -406,30 +385,17 @@ describe("VercelBackend", () => {
         expectedCall: [],
       };
 
-      await backend.executeInBrowserEval(evalTest, dummyRegistry);
+      await runBrowserEval(evalTest, dummyRegistry, { model: dummyModel });
 
-      // Validate the payload received by agentWithExec.generate
       assert.ok(capturedPayload, "ToolLoopAgent.generate was not called");
       assert.ok(capturedPayload.messages, "messages array was missing from payload");
-      assert.strictEqual(
-        capturedPayload.messages.length,
-        4,
-        "Should have passed all 4 messages to the model",
-      );
-
-      // Validate the mapper array values
+      assert.strictEqual(capturedPayload.messages.length, 4);
       assert.strictEqual(capturedPayload.messages[0].role, "user");
       assert.strictEqual(capturedPayload.messages[0].content, "Add one onion");
-
-      // Function call mapping
       assert.strictEqual(capturedPayload.messages[1].role, "assistant");
       assert.strictEqual(capturedPayload.messages[1].content[0].type, "tool-call");
-
-      // Function response mapping
       assert.strictEqual(capturedPayload.messages[2].role, "tool");
       assert.strictEqual(capturedPayload.messages[2].content[0].type, "tool-result");
-
-      // Final user message
       assert.strictEqual(capturedPayload.messages[3].role, "user");
       assert.strictEqual(capturedPayload.messages[3].content, "Remove it.");
     });
@@ -464,18 +430,13 @@ describe("VercelBackend", () => {
         };
       });
 
-      const backend = new VercelBackend({
-        model: "gemini-3-flash-preview",
-        url: "http://localhost:3000",
-      } as any);
-
       const evalTest: Eval = {
         name: "Duplicate tool call test case",
         messages: [{ role: "user", type: "message", content: "Load pages 1 and 2" }],
         expectedCall: [],
       };
 
-      const result = await backend.executeInBrowserEval(evalTest, dummyRegistry);
+      const result = await runBrowserEval(evalTest, dummyRegistry, { model: dummyModel });
 
       assert.strictEqual(result.toolCalls.length, 2);
       assert.strictEqual(result.toolCalls[0].functionName, "load_next_results");
@@ -511,24 +472,17 @@ describe("VercelBackend", () => {
         return { steps: [], text: "done" };
       });
 
-      const backend = new VercelBackend({
-        model: "gemini-3-flash-preview",
-        url: "http://localhost:3000",
-        debug: true,
-      } as any);
-
       const evalTest: Eval = {
         name: "Callback test case",
         messages: [{ role: "user", type: "message", content: "Run test" }],
         expectedCall: [],
       };
 
-      await backend.executeInBrowserEval(evalTest, dummyRegistry);
+      await runBrowserEval(evalTest, dummyRegistry, { model: dummyModel, debug: true });
 
       assert.strictEqual(typeof capturedCallbacks.onStart, "function");
       assert.strictEqual(typeof capturedCallbacks.onEnd, "function");
 
-      // Verify onToolExecutionStart executes safely
       assert.doesNotThrow(() => {
         capturedCallbacks.onStart!({
           callId: "call-1",
@@ -543,7 +497,6 @@ describe("VercelBackend", () => {
         });
       });
 
-      // Verify onToolExecutionEnd executes safely for success
       assert.doesNotThrow(() => {
         capturedCallbacks.onEnd!({
           callId: "call-1",
@@ -566,7 +519,6 @@ describe("VercelBackend", () => {
         });
       });
 
-      // Verify onToolExecutionEnd executes safely for error
       assert.doesNotThrow(() => {
         capturedCallbacks.onEnd!({
           callId: "call-1",
@@ -647,11 +599,7 @@ describe("VercelBackend", () => {
         expectedCall: [],
       };
 
-      const defaultBackend = new VercelBackend({
-        model: "gemini-3-flash-preview",
-        url: "http://localhost:3000",
-      } as any);
-      const result = await defaultBackend.executeInBrowserEval(evalCase, dummyRegistry);
+      const result = await runBrowserEval(evalCase, dummyRegistry, { model: dummyModel });
 
       assert.strictEqual(settleOptions.length, 1);
       assert.strictEqual(settleOptions[0], undefined);
@@ -661,21 +609,9 @@ describe("VercelBackend", () => {
       );
 
       // Short timeoutMs (< DEFAULT_SETTLE_TIMEOUT_MS) caps settle timeout down; large timeoutMs caps at DEFAULT_SETTLE_TIMEOUT_MS; 0 disables override.
-      await new VercelBackend({
-        model: "gemini-3-flash-preview",
-        url: "http://localhost:3000",
-        timeoutMs: 500,
-      } as any).executeInBrowserEval(evalCase, dummyRegistry);
-      await new VercelBackend({
-        model: "gemini-3-flash-preview",
-        url: "http://localhost:3000",
-        timeoutMs: 30_000,
-      } as any).executeInBrowserEval(evalCase, dummyRegistry);
-      await new VercelBackend({
-        model: "gemini-3-flash-preview",
-        url: "http://localhost:3000",
-        timeoutMs: 0,
-      } as any).executeInBrowserEval(evalCase, dummyRegistry);
+      await runBrowserEval(evalCase, dummyRegistry, { model: dummyModel, timeoutMs: 500 });
+      await runBrowserEval(evalCase, dummyRegistry, { model: dummyModel, timeoutMs: 30_000 });
+      await runBrowserEval(evalCase, dummyRegistry, { model: dummyModel, timeoutMs: 0 });
 
       assert.deepStrictEqual(settleOptions.slice(1), [
         { timeoutMs: 500 },
@@ -694,10 +630,6 @@ describe("VercelBackend", () => {
         messages: [{ role: "user", type: "message", content: "Hi" }],
         expectedCall: [],
       };
-      const backend = new VercelBackend({
-        model: "gemini-3-flash-preview",
-        url: "http://localhost:3000",
-      } as any);
 
       let generateImpl: (this: any) => Promise<any>;
       t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
@@ -705,15 +637,14 @@ describe("VercelBackend", () => {
       });
 
       const step = { text: "Done", toolCalls: [], toolResults: [] };
-      /** A run whose steps report the given usages, and whose SDK total is `total`. */
       const runWith = (stepUsages: unknown[], total: unknown) => {
         generateImpl = async function (this: any) {
-          stepUsages.forEach((usage, index) =>
+          stepUsages.forEach((stepUsage, index) =>
             this.settings.onStepFinish({
               stepNumber: index,
               finishReason: "tool-calls",
               ...step,
-              usage,
+              usage: stepUsage,
             }),
           );
           return { steps: stepUsages.map(() => step), text: "Done", usage: total };
@@ -728,7 +659,7 @@ describe("VercelBackend", () => {
         // Not the sum of the steps, to show which of the two is reported.
         { inputTokens: 999, outputTokens: 999, totalTokens: 1998 },
       );
-      const okResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      const okResult = await runBrowserEval(evalCase, dummyRegistry, { model: dummyModel });
       assert.strictEqual(okResult.llmSteps, 2);
       assert.strictEqual(okResult.termination, "completed");
       assert.strictEqual(okResult.steps?.[0]?.finishReason, "tool-calls");
@@ -751,7 +682,7 @@ describe("VercelBackend", () => {
         ],
         { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
       );
-      const partial = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      const partial = await runBrowserEval(evalCase, dummyRegistry, { model: dummyModel });
       assert.strictEqual(partial.llmSteps, 2);
       assert.ok(!("tokenUsage" in partial));
 
@@ -767,7 +698,7 @@ describe("VercelBackend", () => {
         throw new Error("provider failure");
       };
 
-      const errResult = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      const errResult = await runBrowserEval(evalCase, dummyRegistry, { model: dummyModel });
       assert.ok(errResult.error instanceof Error);
       assert.strictEqual(errResult.termination, "error");
       assert.strictEqual(errResult.steps?.length, 1);
@@ -788,22 +719,15 @@ describe("VercelBackend", () => {
         throw new Error("invalid API key");
       };
 
-      const failedAtOnce = await backend.executeInBrowserEval(evalCase, dummyRegistry);
+      const failedAtOnce = await runBrowserEval(evalCase, dummyRegistry, { model: dummyModel });
       assert.ok(failedAtOnce.error instanceof Error);
       assert.strictEqual(failedAtOnce.termination, "error");
       assert.strictEqual(failedAtOnce.llmSteps, 0);
       assert.ok(!("tokenUsage" in failedAtOnce));
     });
 
-    it("marks termination as step-limit when ToolLoopAgent hits maxSteps in executeInBrowserEval", async () => {
-      const backend = new VercelBackend({
-        url: "https://example.test",
-        evalsFile: "evals.json",
-        backend: "vercel",
-        model: "gemini-3-flash-preview",
-        maxSteps: 2,
-      });
-      (backend as any).aiModel = new MockLanguageModelV3({
+    it("marks termination as step-limit when ToolLoopAgent hits maxSteps in runBrowserEval", async () => {
+      const model = new MockLanguageModelV3({
         doGenerate: async () => ({
           content: [
             {
@@ -833,12 +757,13 @@ describe("VercelBackend", () => {
         executeTool: async () => ({ ok: true }),
       };
 
-      const result = await backend.executeInBrowserEval(
+      const result = await runBrowserEval(
         {
           messages: [{ type: "message", role: "user", content: "Add mushroom" }],
           expectedCall: null,
         },
         dummyRegistry,
+        { model, maxSteps: 2 },
       );
 
       assert.strictEqual(result.error, undefined);

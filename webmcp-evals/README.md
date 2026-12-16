@@ -13,7 +13,7 @@ A TypeScript evaluation framework and CLI for testing a website's WebMCP tools (
   - **`browser`**: Runs live evaluations against WebMCP tools exposed on web pages via Puppeteer, with the built-in agent or a Chrome extension agent (`--extension`).
   - **`smoke`**: Executes concrete expected tool calls against a live page without an LLM or API key.
   - **`simulate`**: Lets a simulated user converse with an agent (built-in or `--extension`) on a live page, then checks the final DOM, an optional LLM judge, or both.
-- **Model Backends**: Supports `@google/genai` (`gemini`), Ollama (`ollama`), and Vercel AI SDK (`vercel`).
+- **Model Providers**: Powered by the AI SDK; supports Google Gemini (default or `google:`), OpenAI (`openai:`), Anthropic (`anthropic:`), and local Ollama (`ollama:`) via `--model` prefixes.
 - **Reporters**: Supports `console`, `json`, and `html` output to the `.evals` directory.
 - **Constraint-Based Matching**: Matches expected tool calls using regex patterns, numerical ranges, type checks, and orderings (`ordered` and `unordered`).
 
@@ -25,8 +25,7 @@ src/
 │   └── webmcp-evals.ts      # Main CLI entrypoint
 ├── commands/
 │   └── index.ts             # Command handlers (local and browser)
-├── backends/                # LLM execution backends (Gemini, Vercel AI SDK, Ollama)
-├── evaluator/               # Core evaluation orchestration and browser automation
+├── evaluator/               # Core evaluation orchestration, AI SDK runner, and browser automation
 ├── extension/               # Chrome extension agent support (--extension)
 ├── matcher.ts               # Argument matching and trajectory evaluation engine
 ├── report/                  # HTML report templates and rendering
@@ -49,7 +48,7 @@ src/
    GOOGLE_AI=your_gemini_api_key
    OPENAI_API_KEY=your_openai_api_key
    ANTHROPIC_API_KEY=your_anthropic_api_key
-   # OLLAMA_HOST=http://localhost:11434
+   # OLLAMA_HOST=http://127.0.0.1:11434/v1
 
    # Optional: override the provider endpoint (useful for corporate LLM
    # gateways or self-hosted, OpenAI-compatible services).
@@ -79,7 +78,7 @@ Shared across commands:
 
 | Option             | Shorthand | Default            | Description                                                                                                   |
 | ------------------ | --------- | ------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `--model`          | `-m`      | `gemini-3.5-flash` | Model identifier                                                                                              |
+| `--model`          | `-m`      | `gemini-3.5-flash` | Model identifier (`google:`, `openai:`, `anthropic:`, or `ollama:` prefix; defaults to Google)                |
 | `--openai-api`     | —         | `chat-completions` | OpenAI API transport for `openai:` models (`chat-completions` or `responses`; env: `WEBMCP_EVALS_OPENAI_API`) |
 | `--runs`           | `-r`      | `1`                | Number of runs per test case                                                                                  |
 | `--max-steps`      | —         | —                  | Maximum agent step count                                                                                      |
@@ -99,24 +98,23 @@ Evaluates static tool schema JSON files.
 npx webmcp-evals local -t examples/pizza-maker/schema.json -e examples/pizza-maker/evals.json
 ```
 
-With Gemini backend and specified model:
+With a specific provider and model prefix:
 
 ```bash
-npx webmcp-evals local -b gemini -m gemini-3.5-flash -t examples/pizza-maker/schema.json -e examples/pizza-maker/evals.json
+npx webmcp-evals local -m google:gemini-3.5-flash -t examples/pizza-maker/schema.json -e examples/pizza-maker/evals.json
 ```
 
-| Option                        | Required | Default  | Description                                                               |
-| ----------------------------- | -------- | -------- | ------------------------------------------------------------------------- |
-| `-b, --backend <backend>`     | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)                           |
-| `-t, --tools <path>`          | Yes      | —        | Path to tool schema JSON file                                             |
-| `-e, --evals <path>`          | Yes      | —        | Path to evals test suite JSON file                                        |
-| `--system-prompt <text>`      | No       | —        | Custom system prompt text replacing the default prompt                    |
-| `--system-prompt-file <path>` | No       | —        | Path to a file containing a custom system prompt                          |
-| `--today <date>`              | No       | —        | Override the date injected into the system prompt (e.g. `2026-09-30`)     |
-| `--filter <pattern>`          | No       | —        | Only run cases whose `name` matches a substring or `/regex/flags` pattern |
-| `-c, --concurrency <number>`  | No       | `1`      | Number of test cases to execute concurrently                              |
-| `--open`                      | No       | `false`  | Automatically open the HTML report in browser upon completion             |
-| `--analyze`                   | No       | `false`  | Automatically run LLM report analysis on completion                       |
+| Option                        | Required | Default | Description                                                               |
+| ----------------------------- | -------- | ------- | ------------------------------------------------------------------------- |
+| `-t, --tools <path>`          | Yes      | —       | Path to tool schema JSON file                                             |
+| `-e, --evals <path>`          | Yes      | —       | Path to evals test suite JSON file                                        |
+| `--system-prompt <text>`      | No       | —       | Custom system prompt text replacing the default prompt                    |
+| `--system-prompt-file <path>` | No       | —       | Path to a file containing a custom system prompt                          |
+| `--today <date>`              | No       | —       | Override the date injected into the system prompt (e.g. `2026-09-30`)     |
+| `--filter <pattern>`          | No       | —       | Only run cases whose `name` matches a substring or `/regex/flags` pattern |
+| `-c, --concurrency <number>`  | No       | `1`     | Number of test cases to execute concurrently                              |
+| `--open`                      | No       | `false` | Automatically open the HTML report in browser upon completion             |
+| `--analyze`                   | No       | `false` | Automatically run LLM report analysis on completion                       |
 
 `local` exits with code 1 when any case fails or errors, so CI jobs and scripts can gate on the run. Tool `annotations` (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`) in `schema.json` are surfaced to the model automatically.
 
@@ -127,30 +125,28 @@ Reports include [case metrics](#case-metrics): case duration, tool calls, call e
 ### Command: `browser`
 
 Evaluates live WebMCP tools on a web page using Puppeteer.
-The `vercel` backend supports browser evals and lets the model prefix select a provider, for example
-`--model google:gemini-3.5-flash` or `--model openai:gpt-5`. The `gemini` and `ollama` adapters keep
-the same CLI contract but do not yet implement browser execution. To evaluate the tools against a
-Chrome extension agent instead of the built-in agent, pass `--extension` (see
+Use a `--model` prefix to select a provider, for example `--model google:gemini-3.5-flash`,
+`--model openai:gpt-5`, `--model anthropic:claude-sonnet-4-5`, or `--model ollama:qwen2.5:14b`.
+To evaluate the tools against a Chrome extension agent instead of the built-in agent, pass `--extension` (see
 [Evaluating Tools Against a Browser Extension Agent](#evaluating-tools-against-a-browser-extension-agent---extension)).
 
 ```bash
 npx webmcp-evals browser -u https://example.com/demo -e examples/pizza-maker/evals.json --open
 ```
 
-| Option                             | Required | Default  | Description                                                                                              |
-| ---------------------------------- | -------- | -------- | -------------------------------------------------------------------------------------------------------- |
-| `-b, --backend <backend>`          | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)                                                          |
-| `-u, --url <url>`                  | Yes      | —        | Target web page URL                                                                                      |
-| `-e, --evals <path>`               | Yes      | —        | Path to evals test suite JSON file                                                                       |
-| `--system-prompt <text>`           | No       | —        | Custom system prompt text replacing the default prompt                                                   |
-| `--system-prompt-file <path>`      | No       | —        | Path to a file containing a custom system prompt                                                         |
-| `--today <date>`                   | No       | —        | Override the date injected into the system prompt (e.g. `2026-09-30`)                                    |
-| `--filter <pattern>`               | No       | —        | Only run cases whose `name` matches a substring or `/regex/flags` pattern                                |
-| `--extension <id-or-name-or-path>` | No       | —        | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
-| `--timeout <milliseconds>`         | No       | `30000`  | Timeout for page navigation, extension panel readiness, and setup tool calls                             |
-| `-v, --verbose`                    | No       | `false`  | Print live page and turn logs                                                                            |
-| `--open`                           | No       | `false`  | Opens the HTML report in browser upon completion                                                         |
-| `--analyze`                        | No       | `false`  | Automatically run LLM report analysis on completion                                                      |
+| Option                             | Required | Default | Description                                                                                              |
+| ---------------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------- |
+| `-u, --url <url>`                  | Yes      | —       | Target web page URL                                                                                      |
+| `-e, --evals <path>`               | Yes      | —       | Path to evals test suite JSON file                                                                       |
+| `--system-prompt <text>`           | No       | —       | Custom system prompt text replacing the default prompt                                                   |
+| `--system-prompt-file <path>`      | No       | —       | Path to a file containing a custom system prompt                                                         |
+| `--today <date>`                   | No       | —       | Override the date injected into the system prompt (e.g. `2026-09-30`)                                    |
+| `--filter <pattern>`               | No       | —       | Only run cases whose `name` matches a substring or `/regex/flags` pattern                                |
+| `--extension <id-or-name-or-path>` | No       | —       | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
+| `--timeout <milliseconds>`         | No       | `30000` | Timeout for page navigation, extension panel readiness, and setup tool calls                             |
+| `-v, --verbose`                    | No       | `false` | Print live page and turn logs                                                                            |
+| `--open`                           | No       | `false` | Opens the HTML report in browser upon completion                                                         |
+| `--analyze`                        | No       | `false` | Automatically run LLM report analysis on completion                                                      |
 
 Like `simulate`, `browser` exits with code 1 when any case fails or errors, so CI jobs and scripts can check the exit code.
 

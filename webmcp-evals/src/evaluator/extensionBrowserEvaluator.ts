@@ -10,7 +10,7 @@
  */
 
 import chalk from "chalk";
-import type { RunEvent } from "../backends/index.js";
+import type { RunEvent } from "./agentRunner.js";
 import {
   type AgentExtensionController,
   connectExtensionController,
