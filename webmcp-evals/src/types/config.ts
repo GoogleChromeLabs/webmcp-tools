@@ -5,12 +5,16 @@
 
 import type { ChromeReleaseChannel } from "puppeteer-core";
 
+export type OpenAIApi = "chat-completions" | "responses";
+
 export type Config = {
   toolSchemaFile: string;
   evalsFile: string;
   backend: string;
   provider?: string;
   model: string;
+  /** OpenAI API transport for `openai:` models (`"chat-completions"` default, or `"responses"`). */
+  openaiApi?: OpenAIApi;
   debug?: boolean;
   runs?: number;
   // Upper bound on the local agent loop's step count. Fed to
@@ -76,6 +80,8 @@ export type WebmcpConfig = ExtensionConfigOptions & {
   backend: string;
   provider?: string;
   model: string;
+  /** OpenAI API transport for `openai:` models (`"chat-completions"` default, or `"responses"`). */
+  openaiApi?: OpenAIApi;
   debug?: boolean;
   runs?: number;
   maxSteps?: number;
@@ -105,6 +111,8 @@ export type SimulationConfig = ExtensionConfigOptions & {
   provider?: string;
   /** Model for the built-in agent. Also the default for cases that use a simulated user. */
   model: string;
+  /** OpenAI API transport for `openai:` models (`"chat-completions"` default, or `"responses"`). */
+  openaiApi?: OpenAIApi;
   /** Defaults to the analyzer's model, not to the agent's: a model should not
    * grade itself, and the judge's job is closer to the analyzer's than to the
    * agent's. */

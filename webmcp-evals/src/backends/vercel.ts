@@ -11,7 +11,7 @@ import { Tool, ToolCall } from "../types/tools.js";
 import { Backend, BrowserEvalResult, LocalEvalResult } from "../backends/index.js";
 import { BrowserToolRegistry, DEFAULT_SETTLE_TIMEOUT_MS } from "../evaluator/browser.js";
 import { mapJsonSchemaToVercelTools, mapMessages } from "../evaluator/mappers.js";
-import { getModel } from "../evaluator/models.js";
+import { getModel, getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { buildSystemPrompt } from "../evaluator/prompts.js";
 import { ConsoleLogger } from "../utils/logger.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
@@ -57,12 +57,14 @@ export class VercelBackend implements Backend {
     const executableTools = mapJsonSchemaToVercelTools(registry.getCurrentTools(), (fnName, args) =>
       registry.executeTool(fnName, args),
     );
+    const providerOptions = getOpenAIResponsesProviderOptions(this.aiModel);
 
     const pendingResult = generateText({
       model: this.aiModel,
       system,
       messages: aiMessages,
       tools: executableTools,
+      ...(providerOptions ? { providerOptions } : {}),
       // Enables multi-step trajectories. Tools have execute functions now,
       // so without a stopWhen the loop would run until the model itself
       // stops calling tools — which can be never. Cap it explicitly.
@@ -195,10 +197,13 @@ export class VercelBackend implements Backend {
         context: test.context,
       });
 
+      const providerOptions = getOpenAIResponsesProviderOptions(this.aiModel);
+
       const agentWithExec = new ToolLoopAgent({
         model: this.aiModel,
         tools: aiToolsWithExecution,
         instructions: system,
+        ...(providerOptions ? { providerOptions } : {}),
         onToolExecutionStart: (event) => {
           this.logger.debug(`\n[DEBUG] Tool "${event.toolCall.toolName}" starting...`);
           this.logger.dir((event.toolCall as any).args || (event.toolCall as any).input, {

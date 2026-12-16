@@ -7,7 +7,7 @@ import { readFile } from "fs/promises";
 import { resolve, dirname, join, basename, extname, sep } from "path";
 import { fileURLToPath } from "url";
 import { generateText } from "ai";
-import { getModel } from "../evaluator/models.js";
+import { getModel, getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { Config } from "../types/config.js";
 
 export const ANALYZER_MODEL_DEFAULT = "gemini-3.5-flash";
@@ -297,10 +297,12 @@ ${JSON.stringify(reportData, null, 2)}
 \`\`\`
 `;
 
+  const providerOptions = getOpenAIResponsesProviderOptions(modelInstance);
   const { text } = await generateText({
     model: modelInstance,
     system: systemPrompt,
     prompt: prompt,
+    ...(providerOptions ? { providerOptions } : {}),
   });
 
   return text;

@@ -17,6 +17,7 @@ import {
   type ConfirmPolicy,
   Config,
   type ExtensionConfigOptions,
+  type OpenAIApi,
   SimulationConfig,
   WebmcpConfig,
 } from "../types/config.js";
@@ -53,6 +54,7 @@ import { DEFAULT_CONFIRM_POLICY } from "../extension/index.js";
 
 export interface CommandOptions {
   model: string;
+  openaiApi?: OpenAIApi;
   runs: number;
   reporter: string[];
   outputDir: string;
@@ -195,6 +197,7 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
       evalsFile,
       backend: opts.backend || "vercel",
       model: opts.model,
+      ...(opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
@@ -332,6 +335,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
     warnIgnoredExtensionFlags(extOptions, command, [
       { key: "model", flag: "--model" },
       { key: "backend", flag: "--backend" },
+      ...(!opts.analyze ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
       { key: "today", flag: "--today" },
@@ -344,6 +348,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
       evalsFile,
       backend: extOptions.extension ? "extension" : opts.backend || "vercel",
       model: extOptions.extension ? `extension:${extOptions.extension}` : opts.model,
+      ...(!extOptions.extension && opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
@@ -731,11 +736,14 @@ export async function runSimulateCommand(
     const rawSimulations = await loadSimulations(simulationsFile);
     const simulations = filterEvals(rawSimulations, opts.filter);
 
+    const needsUserModel = simulations.some((s) => s.userScenario !== undefined);
+    const needsJudgeModel = simulations.some((s) => s.rubrics.length > 0);
     // With --extension, --model is only the default for the simulated user's model.
-    const modelUnused =
-      Boolean(opts.userModel) || !simulations.some((s) => s.userScenario !== undefined);
+    const modelUnused = Boolean(opts.userModel) || !needsUserModel;
+    const openaiApiUnused = !needsUserModel && !needsJudgeModel && !opts.analyze;
     warnIgnoredExtensionFlags(extOptions, command, [
       ...(modelUnused ? [{ key: "model", flag: "--model" }] : []),
+      ...(openaiApiUnused ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
       { key: "today", flag: "--today" },
@@ -746,6 +754,7 @@ export async function runSimulateCommand(
       url,
       simulationsFile,
       model: opts.model,
+      ...(opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       ...(opts.judgeModel ? { judgeModel: opts.judgeModel } : {}),
       ...(opts.userModel ? { userModel: opts.userModel } : {}),
       runs: opts.runs,
@@ -1050,6 +1059,7 @@ export async function runAnalyzeCommand(
     evalsFile: "",
     backend: localOpts.backend || globalOpts.backend || "vercel",
     model: localOpts.model || globalOpts.analyzerModel || ANALYZER_MODEL_DEFAULT,
+    ...(globalOpts.openaiApi ? { openaiApi: globalOpts.openaiApi } : {}),
     runs: globalOpts.runs,
     outputDir: globalOpts.outputDir,
     reporter: globalOpts.reporter,
