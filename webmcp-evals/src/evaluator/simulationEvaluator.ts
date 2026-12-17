@@ -77,8 +77,8 @@ export const DEFAULT_MAX_DURATION_MS = 300_000;
 
 /**
  * Cap on the agent's tool-calling steps within one turn. Matches
- * `VercelBackend`'s default: a turn of a simulated conversation is the same
- * unit of work as a whole browser eval.
+ * `DEFAULT_LOCAL_MAX_STEPS`: a turn of a simulated conversation is bounded so
+ * a stuck agent stops before burning tokens or the case's time budget.
  */
 export const DEFAULT_MAX_STEPS = 6;
 

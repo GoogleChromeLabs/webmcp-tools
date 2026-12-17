@@ -5,7 +5,7 @@
 
 import * as assert from "node:assert";
 import { describe, it } from "node:test";
-import type { Backend, BrowserEvalResult } from "../backends/index.js";
+import type { BrowserEvalResult } from "../evaluator/agentRunner.js";
 import type { Browser } from "../evaluator/browser.js";
 import { buildTestResults, executeInBrowserEvals } from "../evaluator/browserEvaluator.js";
 import type { WebmcpConfig } from "../types/config.js";
@@ -15,7 +15,6 @@ import { logger } from "../utils/logger.js";
 const baseConfig: WebmcpConfig = {
   url: "https://example.test",
   evalsFile: "evals.json",
-  backend: "vercel",
   model: "gemini-3-flash-preview",
 };
 
@@ -40,14 +39,8 @@ function createFakeBrowser(): Browser {
   } as unknown as Browser;
 }
 
-function browserBackendReturning(result: BrowserEvalResult): Backend {
-  return {
-    describe: () => "fake browser backend",
-    executeLocalEvals: async () => {
-      throw new Error("not used");
-    },
-    executeInBrowserEval: async () => result,
-  };
+function browserRunnerReturning(result: BrowserEvalResult) {
+  return async () => result;
 }
 
 describe("buildTestResults termination propagation", () => {
@@ -112,25 +105,22 @@ describe("buildTestResults termination propagation", () => {
 });
 
 describe("executeInBrowserEvals diagnostics and error preservation", () => {
-  it("forwards termination from the backend on completed and step-limit runs", async () => {
+  it("forwards termination from the runner on completed and step-limit runs", async () => {
     const testCase: Eval = {
       name: "Search",
       messages: [{ role: "user", type: "message", content: "Find shoes" }],
       expectedCall: [{ functionName: "search", arguments: { q: "shoes" } }],
     };
 
-    const results = await executeInBrowserEvals(
-      [testCase],
-      browserBackendReturning({
+    const results = await executeInBrowserEvals([testCase], baseConfig, undefined, {
+      launchBrowser: async () => createFakeBrowser(),
+      runBrowserCase: browserRunnerReturning({
         toolCalls: [{ functionName: "search", args: { q: "shoes" } }],
         steps: [{ finishReason: "tool-calls" }],
         llmSteps: 1,
         termination: "step-limit",
       }),
-      baseConfig,
-      undefined,
-      { launchBrowser: async () => createFakeBrowser() },
-    );
+    });
 
     assert.strictEqual(results.passCount, 1);
     assert.strictEqual(results.results[0]?.termination, "step-limit");
@@ -145,9 +135,9 @@ describe("executeInBrowserEvals diagnostics and error preservation", () => {
       expectedCall: [{ functionName: "search" }],
     };
 
-    const withPartial = await executeInBrowserEvals(
-      [testCase],
-      browserBackendReturning({
+    const withPartial = await executeInBrowserEvals([testCase], baseConfig, undefined, {
+      launchBrowser: async () => createFakeBrowser(),
+      runBrowserCase: browserRunnerReturning({
         toolCalls: [],
         steps: [
           {
@@ -161,10 +151,7 @@ describe("executeInBrowserEvals diagnostics and error preservation", () => {
         termination: "error",
         error: new Error("provider 429"),
       }),
-      baseConfig,
-      undefined,
-      { launchBrowser: async () => createFakeBrowser() },
-    );
+    });
 
     const errRow = withPartial.results[0]!;
     assert.strictEqual(errRow.outcome, "error");
@@ -173,19 +160,16 @@ describe("executeInBrowserEvals diagnostics and error preservation", () => {
     assert.strictEqual(errRow.trajectory?.length, 1);
     assert.strictEqual(errRow.trajectory?.[0]?.finishReason, "tool-calls");
 
-    const withoutPartial = await executeInBrowserEvals(
-      [testCase],
-      browserBackendReturning({
+    const withoutPartial = await executeInBrowserEvals([testCase], baseConfig, undefined, {
+      launchBrowser: async () => createFakeBrowser(),
+      runBrowserCase: browserRunnerReturning({
         toolCalls: [],
         steps: [],
         llmSteps: 0,
         termination: "error",
         error: new Error("immediate failure"),
       }),
-      baseConfig,
-      undefined,
-      { launchBrowser: async () => createFakeBrowser() },
-    );
+    });
 
     const emptyRow = withoutPartial.results[0]!;
     assert.strictEqual(emptyRow.outcome, "error");

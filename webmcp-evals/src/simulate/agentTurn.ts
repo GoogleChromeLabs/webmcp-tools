@@ -8,22 +8,16 @@
  * has just said something, and the agent answers — over as many tool-calling
  * steps as it needs — until it produces text.
  *
- * TODO(simulate): this mirrors `backends/vercel.ts#executeInBrowserEval` — the
- * same ToolLoopAgent wiring, the same per-step tool refresh, the same
- * reconciliation of tool calls against their results. It is separate because a
- * simulation needs a conversation that survives across turns, and that method
- * cannot express one: it takes an `Eval` with fixed `messages` and returns
- * nothing that can be fed back in for a second turn. Unifying them means
- * changing the `Backend` interface and every implementation of it, which is
- * not worth doing while the simulation type is still a proposal. Fold this
- * into the backend once it is accepted.
+ * Kept separate from `evaluator/agentRunner.ts#runBrowserEval` because a
+ * simulation maintains conversation `responseMessages` across turns, supports
+ * cooperative `abortSignal` cancellation, and streams `onProgress` snapshots.
  */
 
 import { LanguageModel, ModelMessage, stepCountIs, ToolLoopAgent } from "ai";
 import { BrowserConsoleError, LlmTokenUsage, TrajectoryStep } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { BrowserToolRegistry } from "../evaluator/browser.js";
-import { mapJsonSchemaToVercelTools } from "../evaluator/mappers.js";
+import { mapJsonSchemaToAiTools } from "../evaluator/mappers.js";
 import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
@@ -128,7 +122,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
         // Deliberately no abort signal here: aborting the model prevents
         // further agent work while letting any in-flight attempt stay `pending`
         // in case metrics instead of settling as a protocol `error`.
-        mapJsonSchemaToVercelTools(tools, (fnName, args) => registry.executeTool(fnName, args)),
+        mapJsonSchemaToAiTools(tools, (fnName, args) => registry.executeTool(fnName, args)),
       );
     };
     rebuildTools(registry.getCurrentTools());

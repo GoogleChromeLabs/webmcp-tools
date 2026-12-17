@@ -14,6 +14,7 @@ import {
   printConsoleSummary,
   printSimulationSummary,
   resolveExtensionCliOptions,
+  warnDeprecatedBackendFlag,
   warnIgnoredExtensionFlags,
 } from "../commands/index.js";
 import { buildCaseRunMetrics, summarizeCaseMetrics } from "../evaluator/caseMetrics.js";
@@ -547,6 +548,34 @@ describe("warnIgnoredExtensionFlags", () => {
     assert.deepStrictEqual(warningsFor({}, ["maxSteps"]), []);
     assert.deepStrictEqual(warningsFor({ extension: "WebMCP Agent" }, []), []);
     assert.deepStrictEqual(warningsFor({ extension: "WebMCP Agent" }, ["chromeChannel"]), []);
+  });
+});
+
+describe("warnDeprecatedBackendFlag", () => {
+  const warnFor = (value?: string): string[] => {
+    const warn = mock.method(console, "warn", () => undefined);
+    try {
+      warnDeprecatedBackendFlag(value);
+      return warn.mock.calls.map((call) => cleanAnsi(call.arguments[0]));
+    } finally {
+      warn.mock.restore();
+    }
+  };
+
+  it("stays quiet when --backend is not passed", () => {
+    assert.deepStrictEqual(warnFor(undefined), []);
+  });
+
+  it("prints provider-specific migration hints for gemini and ollama, and a generic warning otherwise", () => {
+    assert.deepStrictEqual(warnFor("gemini"), [
+      "⚠ Warning: --backend is deprecated and ignored. Gemini models run through the built-in AI SDK by default (e.g. --model google:gemini-3.5-flash).",
+    ]);
+    assert.deepStrictEqual(warnFor("  OLLAMA "), [
+      "⚠ Warning: --backend is deprecated and ignored. Select Ollama models with --model ollama:<model> instead (e.g. --model ollama:qwen2.5:14b).",
+    ]);
+    assert.deepStrictEqual(warnFor("vercel"), [
+      "⚠ Warning: --backend is deprecated and ignored. All models now run through the built-in AI SDK via --model.",
+    ]);
   });
 });
 

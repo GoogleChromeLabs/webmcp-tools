@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { LanguageModel } from "ai";
 import chalk from "chalk";
 import type { ChromeReleaseChannel } from "puppeteer-core";
 import { WebmcpConfig } from "../types/config.js";
@@ -22,7 +23,7 @@ import {
   type TrajectoryResult,
 } from "../utils.js";
 
-import { Backend, RunEvent } from "../backends/index.js";
+import { type BrowserEvalResult, type RunEvent, runBrowserEval } from "./agentRunner.js";
 import {
   Browser,
   BrowserPage,
@@ -36,6 +37,8 @@ import {
   scoreTrajectoryMetrics,
   summarizeCaseMetrics,
 } from "./caseMetrics.js";
+import { getModel } from "./models.js";
+import type { ToolRegistry } from "./toolRegistry.js";
 import { logger } from "../utils/logger.js";
 
 /**
@@ -46,23 +49,38 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 
 export type BrowserEvalDependencies = {
   launchBrowser?: (chromeChannel?: ChromeReleaseChannel) => Promise<Browser>;
+  model?: LanguageModel;
+  runBrowserCase?: (test: Eval, registry: ToolRegistry) => Promise<BrowserEvalResult>;
 };
 
 export async function executeInBrowserEvals(
   tests: Array<Eval>,
-  backend: Backend,
   config: WebmcpConfig,
   onEvent?: (event: RunEvent) => void,
   dependencies: BrowserEvalDependencies = {},
 ): Promise<TestResults> {
   const runs = config.runs || 1;
   const openBrowser = dependencies.launchBrowser ?? launchBrowser;
+  const runCase =
+    dependencies.runBrowserCase ??
+    (() => {
+      const model = dependencies.model ?? getModel(config);
+      return (test: Eval, registry: ToolRegistry) =>
+        runBrowserEval(test, registry, {
+          model,
+          maxSteps: config.maxSteps,
+          debug: config.debug,
+          timeoutMs: config.timeoutMs,
+          systemPrompt: config.systemPrompt,
+          today: config.today,
+        });
+    })();
 
   if (onEvent) {
     onEvent({
       type: "start",
       total: tests.length * runs,
-      message: `Running evals using ${backend.describe()} (${runs} runs)`,
+      message: `Running evals with model: ${config.model} (${runs} runs)`,
     });
   }
 
@@ -77,7 +95,7 @@ export async function executeInBrowserEvals(
     for (let r = 0; r < runs; r++) {
       for (const test of tests) {
         testCount++;
-        const results = await runSingleBrowserTest(test, browser, backend, config, r + 1);
+        const results = await runSingleBrowserTest(test, browser, runCase, config, r + 1);
 
         for (const result of results) {
           testResults.push(result);
@@ -119,7 +137,7 @@ function calculateTotalSteps(tests: Array<Eval>, runs: number): number {
 async function runSingleBrowserTest(
   test: Eval,
   browser: Browser,
-  backend: Backend,
+  runCase: (test: Eval, registry: ToolRegistry) => Promise<BrowserEvalResult>,
   config: WebmcpConfig,
   runIndex: number,
 ): Promise<TestResult[]> {
@@ -147,7 +165,7 @@ async function runSingleBrowserTest(
       );
     }
 
-    const evalResult = await backend.executeInBrowserEval(test, registry);
+    const evalResult = await runCase(test, registry);
     browserConsoleErrors = evalResult.browserConsoleErrors || [];
     llm = evalResult;
     partialTrajectory = evalResult.steps;

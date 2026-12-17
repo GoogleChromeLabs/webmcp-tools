@@ -23,7 +23,7 @@ This example demonstrates the argument matchers, trajectory controls, context in
 ## Running
 
 ```bash
-# Run all 6 cases concurrently with Gemini via the default multi-step Vercel backend
+# Run all 6 cases concurrently with Gemini
 npx webmcp-evals local \
   -m google:gemini-3.5-flash-lite \
   -t examples/advanced-matchers/schema.json \
@@ -36,12 +36,4 @@ npx webmcp-evals local \
   -t examples/advanced-matchers/schema.json \
   -e examples/advanced-matchers/evals.json \
   --filter "Multi-Step Rome"
-
-# Single-turn cases also work with the direct Gemini SDK backend
-npx webmcp-evals local \
-  -b gemini \
-  -m gemini-3.5-flash-lite \
-  -t examples/advanced-matchers/schema.json \
-  -e examples/advanced-matchers/evals.json \
-  --filter "Search Tokyo"
 ```

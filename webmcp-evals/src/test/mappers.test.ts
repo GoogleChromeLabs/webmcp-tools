@@ -6,7 +6,7 @@
 import * as assert from "node:assert";
 import { describe, it } from "node:test";
 import {
-  mapJsonSchemaToVercelTools,
+  mapJsonSchemaToAiTools,
   mapMessages,
   mapRawBrowserToolsToConfig,
   sanitizeSchema,
@@ -143,7 +143,7 @@ describe("mappers", () => {
     });
   });
 
-  describe("mapJsonSchemaToVercelTools", () => {
+  describe("mapJsonSchemaToAiTools", () => {
     it("should map tools into AI SDK tool shapes", () => {
       const tools: Tool[] = [
         {
@@ -153,7 +153,7 @@ describe("mappers", () => {
         },
       ];
 
-      const mapped = mapJsonSchemaToVercelTools(tools);
+      const mapped = mapJsonSchemaToAiTools(tools);
 
       assert.strictEqual(typeof mapped.search, "object");
       assert.strictEqual(mapped.search.description, "Search items");
@@ -177,7 +177,7 @@ describe("mappers", () => {
         },
       ];
 
-      const mapped = mapJsonSchemaToVercelTools(tools);
+      const mapped = mapJsonSchemaToAiTools(tools);
       assert.deepStrictEqual(mapped.list_hotels.inputSchema.jsonSchema, tools[0].parameters);
     });
 
@@ -198,7 +198,7 @@ describe("mappers", () => {
         },
       ];
 
-      const mapped = mapJsonSchemaToVercelTools(tools, executeFn);
+      const mapped = mapJsonSchemaToAiTools(tools, executeFn);
       assert.strictEqual(typeof mapped.add_item.execute, "function");
 
       const res = await mapped.add_item.execute({ id: 123 });

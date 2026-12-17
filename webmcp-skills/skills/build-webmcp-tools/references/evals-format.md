@@ -310,7 +310,7 @@ Key authoring rules for mid-chain failure tests:
     ```bash
     npx webmcp-evals local -m google:gemini-3.5-flash-lite -t schema.json -e evals.json
     ```
-    _(`-b` selects the backend: `vercel` (default, runs multi-step `mockOutput` trajectories via `MockResolver`), `gemini`, or `ollama` (single-turn only, without mock tool execution). `-m` picks the model; the default is `gemini-3.5-flash`, and a smaller model such as `gemini-3.5-flash-lite` runs faster and cheaper.)_
+    _(`-m` picks the provider and model via prefix — `google:` (default), `openai:`, `anthropic:`, or `ollama:`. All providers run multi-step `mockOutput` trajectories via `MockResolver`; the default model is `gemini-3.5-flash`, and a smaller model such as `gemini-3.5-flash-lite` runs faster and cheaper.)_
   - If tool selection or ordering fails, use the Failure-Mode Troubleshooting Matrix (§5) to diagnose and resolve schema or description issues before moving to code.
 - **If the user chooses implementation**: Proceed directly to Stage 6 without blocking.
 

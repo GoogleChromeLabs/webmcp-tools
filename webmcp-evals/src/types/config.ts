@@ -10,7 +10,6 @@ export type OpenAIApi = "chat-completions" | "responses";
 export type Config = {
   toolSchemaFile: string;
   evalsFile: string;
-  backend: string;
   provider?: string;
   model: string;
   /** OpenAI API transport for `openai:` models (`"chat-completions"` default, or `"responses"`). */
@@ -76,7 +75,6 @@ export type ExtensionConfigOptions = {
 export type WebmcpConfig = ExtensionConfigOptions & {
   url: string;
   evalsFile: string;
-  backend: string;
   provider?: string;
   model: string;
   /** OpenAI API transport for `openai:` models (`"chat-completions"` default, or `"responses"`). */
