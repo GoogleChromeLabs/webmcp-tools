@@ -347,6 +347,16 @@ export type CaseMetricsSummary = {
   argumentAccuracy?: number;
 } & Partial<ToolAttemptCounts>;
 
+/**
+ * Input-schema projection finding (e.g. `oneOf`/`anyOf` paths stripped when
+ * mapping tool schemas for the AI SDK).
+ */
+export type SchemaProjectionFinding = {
+  functionName: string;
+  strippedOneOfPaths: string[];
+  strippedAnyOfPaths: string[];
+};
+
 export type TestResults = {
   results: Array<TestResult>;
   testCount: number;
@@ -357,4 +367,10 @@ export type TestResults = {
   extension?: { id: string; name: string };
   /** Case metrics rollup; omitted when no case metrics were recorded. */
   caseMetricsSummary?: CaseMetricsSummary;
+  /**
+   * Local/static projection findings recorded during AI SDK tool mapping.
+   * Optional so older reports remain readable. Aggregated with trajectory
+   * `availableTools` projections by reporters.
+   */
+  schemaProjections?: SchemaProjectionFinding[];
 };

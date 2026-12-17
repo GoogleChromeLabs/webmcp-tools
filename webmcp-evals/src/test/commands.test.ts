@@ -1178,4 +1178,87 @@ describe("generateSimulationSummaryTable", () => {
     assert.match(oneJudgedOfTwo, /Run #2\/2:/);
     assert.match(oneJudgedOfTwo, /PASS \[cap-out\]/);
   });
+
+  it("prints schema projection diagnostics in console and simulation summaries", () => {
+    const evalOutput = consoleOutputOf(() =>
+      printConsoleSummary({
+        results: [
+          {
+            test: {
+              name: "palette",
+              messages: [{ role: "user", type: "message", content: "Read" }],
+              expectedCall: null,
+            },
+            response: null,
+            outcome: "pass",
+            runIndex: 1,
+            stepIndex: 1,
+          },
+        ],
+        testCount: 1,
+        passCount: 1,
+        failCount: 0,
+        errorCount: 0,
+        schemaProjections: [
+          {
+            functionName: "read_palette",
+            strippedOneOfPaths: ["properties.ink"],
+            strippedAnyOfPaths: ["properties.label"],
+          },
+        ],
+      }),
+    );
+    assert.match(evalOutput, /Schema projection diagnostics/);
+    assert.match(
+      evalOutput,
+      /read_palette: stripped oneOf@properties\.ink; anyOf@properties\.label/,
+    );
+
+    const simOutput = consoleOutputOf(() =>
+      printSimulationSummary(
+        {
+          results: [
+            simulationResult({
+              conversation: {
+                turns: [
+                  {
+                    index: 1,
+                    userMessage: "Search",
+                    agentText: "Done",
+                    toolCalls: [],
+                    steps: [
+                      {
+                        availableTools: [
+                          {
+                            functionName: "search_flights",
+                            description: "Search",
+                            parameters: {},
+                            schemaProjection: {
+                              strippedOneOfPaths: ["properties.cabin"],
+                              strippedAnyOfPaths: [],
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+                turnsUsed: 1,
+                agentTurnsStarted: 1,
+                endedBy: "user",
+                durationMs: 100,
+              },
+            }),
+          ],
+          simulationCount: 1,
+          passCount: 1,
+          failCount: 0,
+          errorCount: 0,
+        },
+        "http://localhost:5173",
+      ),
+    );
+    assert.match(simOutput, /Schema projection diagnostics/);
+    assert.match(simOutput, /search_flights: stripped oneOf@properties\.cabin/);
+  });
 });

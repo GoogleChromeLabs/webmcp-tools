@@ -25,7 +25,11 @@ import { ConsoleLogger } from "../utils/logger.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
 import { toTrajectoryStep } from "../utils/trajectory.js";
 import { BrowserToolRegistry, DEFAULT_SETTLE_TIMEOUT_MS } from "./browser.js";
-import { mapJsonSchemaToAiTools, mapMessages } from "./mappers.js";
+import {
+  mapJsonSchemaToAiTools,
+  mapJsonSchemaToAiToolsWithDiagnostics,
+  mapMessages,
+} from "./mappers.js";
 import { getModel, getOpenAIResponsesProviderOptions } from "./models.js";
 import { buildSystemPrompt } from "./prompts.js";
 import type { ToolRegistry } from "./toolRegistry.js";
@@ -318,14 +322,16 @@ export async function runBrowserEval(
     let currentTools = registry.getCurrentTools();
 
     const aiToolsWithExecution: Record<string, any> = {};
-    const rebuildTools = (toolsList: Tool[]) => {
+    const rebuildTools = (toolsList: Tool[]): Tool[] => {
       for (const key in aiToolsWithExecution) {
         delete aiToolsWithExecution[key];
       }
-      const mapped = mapJsonSchemaToAiTools(toolsList, (fnName, args) =>
-        registry.executeTool(fnName, args),
+      const { aiTools, toolsWithProjections } = mapJsonSchemaToAiToolsWithDiagnostics(
+        toolsList,
+        (fnName, args) => registry.executeTool(fnName, args),
       );
-      Object.assign(aiToolsWithExecution, mapped);
+      Object.assign(aiToolsWithExecution, aiTools);
+      return toolsWithProjections;
     };
 
     rebuildTools(currentTools);
@@ -364,8 +370,8 @@ export async function runBrowserEval(
           );
         }
         currentTools = registry.getCurrentTools();
-        rebuildTools(currentTools);
-        availableToolsPerStep.push([...currentTools]);
+        const snapshotTools = rebuildTools(currentTools);
+        availableToolsPerStep.push(snapshotTools);
         return undefined;
       },
     });

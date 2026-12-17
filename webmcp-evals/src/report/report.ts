@@ -16,6 +16,12 @@ import {
   ToolCallOutcome,
 } from "../types/evals.js";
 import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/contract.js";
+import {
+  collectSchemaProjectionSummaries,
+  collectSchemaProjectionsFromResults,
+  formatSchemaProjectionDetails,
+  formatSchemaProjectionReport,
+} from "../evaluator/mappers.js";
 import { matchesArgument } from "../matcher.js";
 import { sortObjectKeys } from "../utils.js";
 import {
@@ -152,7 +158,8 @@ function renderEvalsSummary(testResults: TestResults): string {
         </div>
         ${renderCaseMetricsSummary(testResults.caseMetricsSummary, {
           extensionAgent: Boolean(testResults.extension),
-        })}`;
+        })}
+        ${renderSchemaProjectionSection(testResults)}`;
 }
 
 function renderMetricsTable(table: MetricsTable): string {
@@ -205,6 +212,21 @@ export function renderCaseMetricsSummary(
           <ul class="text-xs text-slate-600 space-y-1 list-disc list-inside font-mono">
             ${items}
           </ul>${toolMetrics}${failureExamples}
+        </div>`;
+}
+
+export function renderSchemaProjectionSection(
+  results: Parameters<typeof collectSchemaProjectionsFromResults>[0],
+): string {
+  const lines = formatSchemaProjectionReport(collectSchemaProjectionsFromResults(results));
+  if (lines.length === 0) return "";
+  return `
+        <div class="mt-6 border-t border-slate-100 pt-4">
+          <h3 class="text-sm font-semibold text-slate-700 mb-2">Schema projection diagnostics</h3>
+          <p class="text-xs text-slate-500 mb-2">oneOf/anyOf paths stripped for provider compatibility (not proof of live model acceptance).</p>
+          <ul class="text-xs font-mono text-slate-600 space-y-1 list-disc list-inside">
+            ${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}
+          </ul>
         </div>`;
 }
 
@@ -802,8 +824,16 @@ export function renderTrajectory(trajectory?: any[]): string {
                 "</em>" +
                 '<div class="grid grid-cols-[180px_1fr] gap-x-4 gap-y-2.5 mt-2 bg-slate-50 p-3 rounded-md border border-slate-200 max-h-60 overflow-y-auto font-sans">' +
                 step.availableTools
-                  .map(
-                    (t: any) =>
+                  .map((t: any) => {
+                    const projSummaries = collectSchemaProjectionSummaries([t]);
+                    const projDetails =
+                      projSummaries.length > 0
+                        ? formatSchemaProjectionDetails(projSummaries[0]!)
+                        : "";
+                    const projNote = projDetails
+                      ? `<div class="text-[10px] text-amber-700 mt-1">Projection: ${escapeHtml(projDetails)}</div>`
+                      : "";
+                    return (
                       '<div class="flex items-start">' +
                       '<span class="px-1.5 py-0.5 font-mono font-semibold bg-slate-200 text-slate-800 border border-slate-300 rounded text-[10px] truncate max-w-full" title="' +
                       escapeHtml(t.functionName) +
@@ -815,8 +845,10 @@ export function renderTrajectory(trajectory?: any[]): string {
                       (t.description
                         ? escapeHtml(t.description)
                         : '<em class="text-slate-400">No description</em>') +
-                      "</div>",
-                  )
+                      projNote +
+                      "</div>"
+                    );
+                  })
                   .join("") +
                 "</div></div>";
             }

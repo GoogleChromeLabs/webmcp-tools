@@ -17,7 +17,7 @@ import { LanguageModel, ModelMessage, stepCountIs, ToolLoopAgent } from "ai";
 import { BrowserConsoleError, LlmTokenUsage, TrajectoryStep } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { BrowserToolRegistry } from "../evaluator/browser.js";
-import { mapJsonSchemaToAiTools } from "../evaluator/mappers.js";
+import { mapJsonSchemaToAiToolsWithDiagnostics } from "../evaluator/mappers.js";
 import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
@@ -115,15 +115,17 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
 
   try {
     const executableTools: Record<string, any> = {};
-    const rebuildTools = (tools: Tool[]) => {
+    const rebuildTools = (tools: Tool[]): Tool[] => {
       for (const key of Object.keys(executableTools)) delete executableTools[key];
-      Object.assign(
-        executableTools,
+      const { aiTools, toolsWithProjections } = mapJsonSchemaToAiToolsWithDiagnostics(
+        tools,
         // Deliberately no abort signal here: aborting the model prevents
         // further agent work while letting any in-flight attempt stay `pending`
         // in case metrics instead of settling as a protocol `error`.
-        mapJsonSchemaToAiTools(tools, (fnName, args) => registry.executeTool(fnName, args)),
+        (fnName, args) => registry.executeTool(fnName, args),
       );
+      Object.assign(executableTools, aiTools);
+      return toolsWithProjections;
     };
     rebuildTools(registry.getCurrentTools());
 
@@ -163,8 +165,8 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
           abortSignal?.throwIfAborted();
         }
         const tools = registry.getCurrentTools();
-        rebuildTools(tools);
-        availableToolsPerStep.push([...tools]);
+        const snapshotTools = rebuildTools(tools);
+        availableToolsPerStep.push(snapshotTools);
         return undefined;
       },
     });

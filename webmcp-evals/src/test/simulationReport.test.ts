@@ -712,4 +712,42 @@ describe("renderSimulationReport", () => {
     assert.match(html, /no tool calls recorded/);
     assert.doesNotMatch(html, /recovery:/);
   });
+
+  it("renders schema projection diagnostics in simulation summary when turns stripped unions", () => {
+    const run = result({
+      conversation: {
+        turns: [
+          {
+            index: 1,
+            userMessage: "Search flights",
+            agentText: "Done",
+            toolCalls: [],
+            steps: [
+              {
+                availableTools: [
+                  {
+                    functionName: "search_flights",
+                    description: "Search flights",
+                    parameters: {},
+                    schemaProjection: {
+                      strippedOneOfPaths: ["properties.cabin"],
+                      strippedAnyOfPaths: [],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        turnsUsed: 1,
+        agentTurnsStarted: 1,
+        endedBy: "user",
+        durationMs: 100,
+      },
+    });
+    const html = renderSimulationReport(config, resultsOf([run]));
+    assert.match(html, /Schema projection diagnostics/);
+    assert.match(html, /search_flights: stripped oneOf@properties\.cabin/);
+    assert.match(html, /Projection: stripped oneOf@properties\.cabin/);
+  });
 });

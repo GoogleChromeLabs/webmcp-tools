@@ -15,6 +15,7 @@ import {
   scoreTrajectoryMetrics,
   summarizeCaseMetrics,
 } from "./caseMetrics.js";
+import { collectSchemaProjectionsForTools } from "./mappers.js";
 import { MockResolver } from "./mockResolver.js";
 import { getModel } from "./models.js";
 import { LocalToolRegistry, type ToolRegistry } from "./toolRegistry.js";
@@ -257,6 +258,9 @@ export async function executeLocalEvals(
   }
 
   const caseMetricsSummary = summarizeCaseMetrics(testResults);
+  // Compute stripped oneOf/anyOf paths deterministically from the static tool
+  // definitions without mutating the caller's Tool objects.
+  const schemaProjections = collectSchemaProjectionsForTools(tools);
   return {
     results: testResults,
     testCount: jobs.length,
@@ -264,5 +268,6 @@ export async function executeLocalEvals(
     failCount,
     errorCount,
     ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
+    ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
   };
 }

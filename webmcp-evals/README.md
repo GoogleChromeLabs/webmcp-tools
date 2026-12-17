@@ -120,6 +120,20 @@ npx webmcp-evals local -m google:gemini-3.5-flash -t examples/pizza-maker/schema
 
 Reports include [case metrics](#case-metrics): case duration, tool calls, call efficiency, argument accuracy, LLM steps, and token usage.
 
+#### `outputSchema` and schema projection
+
+Static `schema.json` may declare optional `outputSchema`. Both local and browser
+loaders preserve it on the normalized `Tool` shape (`null` when absent). AI SDK
+tool mapping currently sends `inputSchema` only and **strips** `oneOf`/`anyOf`
+keywords for provider compatibility; stripped paths are recorded as
+`schemaProjection` diagnostics and surfaced in console summaries, HTML reports,
+and `results.schemaProjections` in JSON reports without mutating the source
+schema.
+
+Native browser `WebMCPTool.outputSchema` landed in Puppeteer 26.1.0
+([puppeteer#15579](https://github.com/puppeteer/puppeteer/pull/15579)). Older
+clients may omit the field, in which case `outputSchema` normalizes to `null`.
+
 ---
 
 ### Command: `browser`

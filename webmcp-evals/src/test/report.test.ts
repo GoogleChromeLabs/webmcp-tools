@@ -364,4 +364,59 @@ describe("Report Grouping & Rendering", () => {
     assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
     assert.match(html, /Step 2<\/strong>/);
   });
+
+  it("renders schema projection diagnostics in summary and trajectory with HTML escaping", () => {
+    const results: TestResult[] = [
+      {
+        test: {
+          name: "Projection escaping",
+          messages: [{ role: "user", type: "message", content: "Run tool" }],
+          expectedCall: null,
+        },
+        response: null,
+        outcome: "pass",
+        trajectory: [
+          {
+            availableTools: [
+              {
+                functionName: "tool: <img src=x onerror=alert(1)>",
+                description: "Test tool",
+                parameters: {},
+                schemaProjection: {
+                  strippedOneOfPaths: ["properties.<script>alert(2)</script>"],
+                  strippedAnyOfPaths: [],
+                },
+              },
+            ],
+          },
+        ],
+        runIndex: 1,
+        stepIndex: 1,
+      },
+    ];
+
+    const html = renderWebmcpReport(
+      {
+        url: "https://example.test",
+        evalsFile: "evals.json",
+        model: "test-model",
+      },
+      {
+        results,
+        testCount: 1,
+        passCount: 1,
+        failCount: 0,
+        errorCount: 0,
+      },
+    );
+
+    assert.match(html, /Schema projection diagnostics/);
+    assert.match(
+      html,
+      /Projection: stripped oneOf@properties\.&lt;script&gt;alert\(2\)&lt;\/script&gt;/,
+    );
+    assert.match(html, /tool: &lt;img src=x onerror=alert\(1\)&gt;: stripped/);
+    assert.doesNotMatch(html, /<img src=x onerror=alert\(1\)>/);
+    assert.doesNotMatch(html, /<script>alert\(2\)<\/script>/);
+  });
 });

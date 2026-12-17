@@ -24,6 +24,7 @@ import {
   BrowserConsoleError,
   CaseMetricsSummary,
   CaseRunMetrics,
+  SchemaProjectionFinding,
   TrajectoryStep,
 } from "../types/evals.js";
 import type { ToolCall } from "../types/tools.js";
@@ -69,6 +70,7 @@ import {
   runRecordedExtensionTurn,
 } from "../extension/index.js";
 import { buildSystemPrompt } from "./prompts.js";
+import { collectSchemaProjectionsFromResults } from "./mappers.js";
 import { getModel } from "./models.js";
 import { logger } from "../utils/logger.js";
 
@@ -124,6 +126,8 @@ export type SimulationResults = {
   extension?: { id: string; name: string };
   /** Case metrics rollup; omitted when none were recorded. */
   caseMetricsSummary?: CaseMetricsSummary;
+  /** Stripped input-schema projection findings across simulation turns; omitted when none. */
+  schemaProjections?: SchemaProjectionFinding[];
 };
 
 /**
@@ -815,6 +819,7 @@ export async function executeSimulations(
 
   // A simulation passes when its goal is reached, so recovery from failed tool calls means something.
   const caseMetricsSummary = summarizeCaseMetrics(results, { recovery: true });
+  const schemaProjections = collectSchemaProjectionsFromResults({ results });
   return {
     results,
     simulationCount: simulations.length,
@@ -827,5 +832,6 @@ export async function executeSimulations(
         }
       : {}),
     ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
+    ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
   };
 }

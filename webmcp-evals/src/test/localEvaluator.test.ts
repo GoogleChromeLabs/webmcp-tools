@@ -10,9 +10,16 @@ import { stripVTControlCharacters } from "node:util";
 import type { LocalEvalResult, RunEvent } from "../evaluator/agentRunner.js";
 import { formatCaseMetricsReport } from "../commands/index.js";
 import { executeLocalEvals } from "../evaluator/localEvaluator.js";
+import {
+  collectSchemaProjectionsFromResults,
+  formatSchemaProjectionReport,
+} from "../evaluator/mappers.js";
 import { caseRunRows } from "../report/caseMetricsFormat.js";
+import { renderReport } from "../report/report.js";
 import type { Config } from "../types/config.js";
 import type { Eval } from "../types/evals.js";
+import type { Tool } from "../types/tools.js";
+import { mockModelReplying } from "./mockModel.js";
 
 const config: Config = {
   toolSchemaFile: "tools.json",
@@ -466,5 +473,90 @@ describe("executeLocalEvals case metrics", () => {
     assert.strictEqual(results.results.length, 1);
     assert.strictEqual(results.results[0]?.outcome, "pass");
     assert.strictEqual(results.results[0]?.termination, "completed");
+  });
+});
+
+describe("executeLocalEvals schema projection reporting", () => {
+  it("surfaces stripped oneOf/anyOf from a mock-model local eval in results and HTML", async () => {
+    const tools: Tool[] = [
+      {
+        functionName: "read_palette",
+        description: "Read a sample",
+        parameters: {
+          type: "object",
+          properties: {
+            ink: { oneOf: [{ const: "ochre" }, { const: "teal" }] },
+            label: { anyOf: [{ type: "string" }, { type: "null" }] },
+          },
+        },
+        outputSchema: {
+          type: "object",
+          properties: { label: { type: "string" } },
+          required: ["label"],
+        },
+      },
+      {
+        functionName: "plain",
+        description: "No unions",
+        parameters: {
+          type: "object",
+          properties: { q: { type: "string" } },
+        },
+      },
+    ];
+    const results = await executeLocalEvals(
+      [
+        {
+          name: "static palette",
+          messages: [{ role: "user", type: "message", content: "Read the sample." }],
+          expectedCall: [],
+        },
+      ],
+      tools,
+      config,
+      undefined,
+      { model: mockModelReplying("Done") },
+    );
+
+    assert.strictEqual(results.errorCount, 0);
+    // Caller-owned tools must not be mutated in place.
+    assert.strictEqual(tools[0]!.schemaProjection, undefined);
+    assert.strictEqual(tools[1]!.schemaProjection, undefined);
+    assert.ok(results.schemaProjections);
+    assert.strictEqual(results.schemaProjections!.length, 1);
+    assert.strictEqual(results.schemaProjections![0]!.functionName, "read_palette");
+    assert.ok(results.schemaProjections![0]!.strippedOneOfPaths.some((p) => p.includes("ink")));
+    assert.ok(results.schemaProjections![0]!.strippedAnyOfPaths.some((p) => p.includes("label")));
+
+    const reportSummaries = collectSchemaProjectionsFromResults(results);
+    assert.strictEqual(reportSummaries.length, 1);
+    const lines = formatSchemaProjectionReport(reportSummaries);
+    assert.match(lines[0]!, /read_palette: stripped/);
+
+    const html = renderReport(config, results);
+    assert.match(html, /Schema projection diagnostics/);
+    assert.match(html, /read_palette/);
+    assert.match(html, /oneOf@/);
+    assert.match(html, /anyOf@/);
+  });
+
+  it("sorts and deduplicates results.schemaProjections deterministically", async () => {
+    const tools: Tool[] = [
+      Object.freeze({
+        functionName: "zeta_tool",
+        description: "Zeta",
+        parameters: { type: "object", properties: { a: { oneOf: [{ type: "string" }] } } },
+      }),
+      Object.freeze({
+        functionName: "alpha_tool",
+        description: "Alpha",
+        parameters: { type: "object", properties: { b: { anyOf: [{ type: "number" }] } } },
+      }),
+    ];
+    const results = await executeLocalEvals([], tools, config);
+    assert.deepStrictEqual(
+      results.schemaProjections?.map((s) => s.functionName),
+      ["alpha_tool", "zeta_tool"],
+    );
   });
 });
