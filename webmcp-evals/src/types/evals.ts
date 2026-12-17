@@ -44,10 +44,34 @@ export type EvalContext = {
 
 export type EvalMatchMode = "exact" | "prefix";
 
+/**
+ * One live user message and the tool calls expected after it for browser
+ * multi-turn evals (`turns`). `expectedCall: null` means the turn must make
+ * no tool calls.
+ */
+export type EvalTurn = {
+  message: string;
+  expectedCall: ExpectedCallNode[] | null;
+};
+
 export type Eval = {
   name?: string;
+  /**
+   * Legacy single-shot conversation history. Required unless `turns` is set.
+   * When `turns` is present the loader leaves this as an empty array.
+   */
   messages: Message[];
+  /**
+   * Legacy expected trajectory for the whole case. Required unless `turns` is
+   * set. When `turns` is present the loader leaves this as `null`.
+   */
   expectedCall: ExpectedCallNode[] | null;
+  /**
+   * Browser-only multi-turn form: one live user message per entry, matched
+   * with the existing trajectory matcher after that turn alone. Mutually
+   * exclusive with authored `messages` / `expectedCall`.
+   */
+  turns?: EvalTurn[];
   /** Optional per-case context surfaced in the system prompt. */
   context?: EvalContext;
   /** Optional per-case system prompt override (takes precedence over CLI `--system-prompt`). */
@@ -64,6 +88,7 @@ export type Eval = {
   /**
    * Maximum total tool calls permitted for this case. When greater than the
    * required call count, extra non-forbidden calls up to `maxCalls` are allowed.
+   * For `turns` cases this limit applies per turn.
    */
   maxCalls?: number;
   /**
@@ -260,6 +285,14 @@ export type TestResult = {
   browserConsoleErrors?: BrowserConsoleError[];
   runIndex?: number;
   stepIndex?: number;
+  /** 1-based turn index for browser `turns` cases; omitted for legacy cases. */
+  turnIndex?: number;
+  /**
+   * When a later turn never ran because an earlier turn failed or errored.
+   * Distinguishes "not scored" from an ordinary trajectory mismatch.
+   */
+  turnStatus?: "executed" | "unexecuted";
+
   /**
    * Case/run metrics. Attached to every step row for the same run so JSON
    * consumers can read them without joining on stepIndex. In memory those

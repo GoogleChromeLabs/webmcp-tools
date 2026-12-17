@@ -474,6 +474,7 @@ describe("runAgentTurn", () => {
 
     const failed = await runAgentTurn(turn());
     assert.strictEqual(failed.llmSteps, 1);
+    assert.strictEqual(failed.termination, "error");
     assert.strictEqual(failed.steps[0]?.finishReason, "tool-calls");
     assert.deepStrictEqual(failed.steps[0]?.usage, {
       inputTokens: 50,
@@ -485,5 +486,53 @@ describe("runAgentTurn", () => {
       outputTokens: 10,
       totalTokens: 60,
     });
+  });
+
+  it("reports termination as step-limit when stopWhen caps a turn, and completed otherwise", async (t) => {
+    t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+      const capped = await this.settings.stopWhen({
+        steps: [
+          { finishReason: "tool-calls", toolCalls: [{ toolName: "addToCart" }] },
+          { finishReason: "tool-calls", toolCalls: [{ toolName: "addToCart" }] },
+        ],
+      });
+      assert.strictEqual(capped, true);
+      return {
+        text: "",
+        steps: [
+          {
+            text: "",
+            finishReason: "tool-calls",
+            toolCalls: [],
+            toolResults: [],
+            usage: { inputTokens: 30, outputTokens: 10 },
+          },
+          {
+            text: "",
+            finishReason: "tool-calls",
+            toolCalls: [],
+            toolResults: [],
+            usage: { inputTokens: 40, outputTokens: 10 },
+          },
+        ],
+        responseMessages: [],
+      };
+    });
+
+    const cappedResult = await runAgentTurn(turn({ maxSteps: 2 }));
+    assert.strictEqual(cappedResult.termination, "step-limit");
+    assert.strictEqual(cappedResult.steps.length, 2);
+    assert.strictEqual(cappedResult.steps[1]?.finishReason, "tool-calls");
+
+    t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
+      return {
+        text: "All set.",
+        steps: [{ text: "All set.", finishReason: "stop", toolCalls: [], toolResults: [] }],
+        responseMessages: [{ role: "assistant", content: "All set." }],
+      };
+    });
+
+    const completedResult = await runAgentTurn(turn({ maxSteps: 2 }));
+    assert.strictEqual(completedResult.termination, "completed");
   });
 });

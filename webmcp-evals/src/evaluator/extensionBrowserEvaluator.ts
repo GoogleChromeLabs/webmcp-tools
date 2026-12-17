@@ -40,6 +40,7 @@ import { logger } from "../utils/logger.js";
 import { evaluateExecutionTrajectory } from "../utils.js";
 import { type BrowserPage, BrowserToolRegistry, DEFAULT_SETTLE_TIMEOUT_MS } from "./browser.js";
 import { buildTestResults, DEFAULT_TIMEOUT_MS } from "./browserEvaluator.js";
+import { isTurnsEval } from "./evalsLoader.js";
 import {
   buildCaseRunMetrics,
   scoreTrajectoryMetrics,
@@ -154,6 +155,12 @@ export async function executeExtensionBrowserEvals(
 ): Promise<TestResults> {
   if (!config.extension) {
     throw new Error("executeExtensionBrowserEvals requires `config.extension` to be set.");
+  }
+  if (tests.some(isTurnsEval)) {
+    throw new Error(
+      'Browser "turns" cases are not supported with --extension yet. ' +
+        "Run without --extension, or convert the case to legacy messages/expectedCall.",
+    );
   }
 
   const runs = config.runs || 1;
