@@ -24,6 +24,7 @@ import {
 } from "../utils.js";
 
 import { type BrowserEvalResult, type RunEvent, runBrowserEval } from "./agentRunner.js";
+import { collectSchemaProjectionsFromResults } from "./mappers.js";
 import {
   Browser,
   BrowserPage,
@@ -117,6 +118,7 @@ export async function executeInBrowserEvals(
   }
 
   const caseMetricsSummary = summarizeCaseMetrics(testResults);
+  const schemaProjections = collectSchemaProjectionsFromResults({ results: testResults });
   return {
     results: testResults,
     testCount,
@@ -124,6 +126,7 @@ export async function executeInBrowserEvals(
     failCount,
     errorCount,
     ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
+    ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
   };
 }
 

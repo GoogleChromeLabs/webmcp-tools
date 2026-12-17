@@ -747,6 +747,8 @@ export function printSimulationSummary(results: SimulationResults, url: string):
     );
     console.log("");
   }
+
+  printSchemaProjectionDiagnostics(results);
 }
 
 export async function runSimulateCommand(
@@ -992,6 +994,23 @@ export function formatCaseMetricsReport(
   return lines.join("\n");
 }
 
+function printSchemaProjectionDiagnostics(
+  finalResults: Parameters<typeof collectSchemaProjectionsFromResults>[0],
+): void {
+  const projectionLines = formatSchemaProjectionReport(
+    collectSchemaProjectionsFromResults(finalResults),
+  );
+  if (projectionLines.length > 0) {
+    console.log(
+      chalk.bold("Schema projection diagnostics") + " (oneOf/anyOf stripped for provider)",
+    );
+    for (const line of projectionLines) {
+      console.log(chalk.dim(`  ${line}`));
+    }
+    console.log("");
+  }
+}
+
 export function printConsoleSummary(finalResults: any): void {
   console.log("\n" + chalk.bold.underline("Evaluation summary") + "\n");
   const table = generateConsoleSummaryTable(finalResults);
@@ -1020,18 +1039,7 @@ export function printConsoleSummary(finalResults: any): void {
     console.log("");
   }
 
-  const projectionLines = formatSchemaProjectionReport(
-    collectSchemaProjectionsFromResults(finalResults),
-  );
-  if (projectionLines.length > 0) {
-    console.log(
-      chalk.bold("Schema projection diagnostics") + " (oneOf/anyOf stripped for provider)",
-    );
-    for (const line of projectionLines) {
-      console.log(chalk.dim(`  ${line}`));
-    }
-    console.log("");
-  }
+  printSchemaProjectionDiagnostics(finalResults);
 }
 
 async function outputReports(
@@ -1065,19 +1073,7 @@ async function outputReports(
 
   if (reporters.includes("json")) {
     jsonPath = resolve(process.cwd(), outputDir, `report-${timestamp}.json`);
-    const schemaProjections = collectSchemaProjectionsFromResults(finalResults);
-    await writeFile(
-      jsonPath,
-      JSON.stringify(
-        {
-          config,
-          results: finalResults,
-          ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
-        },
-        null,
-        2,
-      ),
-    );
+    await writeFile(jsonPath, JSON.stringify({ config, results: finalResults }, null, 2));
     console.log(`JSON report saved to ${jsonPath}`);
   }
 

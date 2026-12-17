@@ -519,6 +519,9 @@ describe("executeLocalEvals schema projection reporting", () => {
     );
 
     assert.strictEqual(results.errorCount, 0);
+    // Caller-owned tools must not be mutated in place.
+    assert.strictEqual(tools[0]!.schemaProjection, undefined);
+    assert.strictEqual(tools[1]!.schemaProjection, undefined);
     assert.ok(results.schemaProjections);
     assert.strictEqual(results.schemaProjections!.length, 1);
     assert.strictEqual(results.schemaProjections![0]!.functionName, "read_palette");
@@ -535,5 +538,25 @@ describe("executeLocalEvals schema projection reporting", () => {
     assert.match(html, /read_palette/);
     assert.match(html, /oneOf@/);
     assert.match(html, /anyOf@/);
+  });
+
+  it("sorts and deduplicates results.schemaProjections deterministically", async () => {
+    const tools: Tool[] = [
+      Object.freeze({
+        functionName: "zeta_tool",
+        description: "Zeta",
+        parameters: { type: "object", properties: { a: { oneOf: [{ type: "string" }] } } },
+      }),
+      Object.freeze({
+        functionName: "alpha_tool",
+        description: "Alpha",
+        parameters: { type: "object", properties: { b: { anyOf: [{ type: "number" }] } } },
+      }),
+    ];
+    const results = await executeLocalEvals([], tools, config);
+    assert.deepStrictEqual(
+      results.schemaProjections?.map((s) => s.functionName),
+      ["alpha_tool", "zeta_tool"],
+    );
   });
 });

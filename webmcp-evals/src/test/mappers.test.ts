@@ -7,9 +7,12 @@ import * as assert from "node:assert";
 import { describe, it } from "node:test";
 import {
   collectSchemaProjectionSummaries,
+  collectSchemaProjectionsForTools,
   collectSchemaProjectionsFromResults,
+  formatSchemaProjectionDetails,
   formatSchemaProjectionReport,
   mapJsonSchemaToAiTools,
+  mapJsonSchemaToAiToolsWithDiagnostics,
   mapMessages,
   mapRawBrowserToolsToConfig,
   mapToolSchemaEntriesToTools,
@@ -92,10 +95,46 @@ describe("mappers", () => {
       assert.ok(diagnostic.strippedAnyOfPaths.some((p) => p.includes("nested")));
       assert.deepStrictEqual(sanitized.properties.nested, {});
     });
+
+    it("handles root-level, array-nested, and combined oneOf/anyOf keywords", () => {
+      const input = {
+        type: "object",
+        oneOf: [{ required: ["a"] }],
+        anyOf: [{ required: ["b"] }],
+        prefixItems: [{ oneOf: [{ type: "string" }] }],
+      };
+      const { sanitized, diagnostic } = sanitizeSchemaWithDiagnostics(input);
+      assert.deepStrictEqual(diagnostic.strippedOneOfPaths, ["$", "prefixItems[0]"]);
+      assert.deepStrictEqual(diagnostic.strippedAnyOfPaths, ["$"]);
+      assert.strictEqual("oneOf" in sanitized, false);
+      assert.strictEqual("anyOf" in sanitized, false);
+      assert.deepStrictEqual(sanitized.prefixItems, [{}]);
+    });
+
+    it("preserves tool parameters literally named oneOf/anyOf and literal default/const/enum/examples data", () => {
+      const input = {
+        type: "object",
+        properties: {
+          oneOf: { type: "string", description: "Pick one tag" },
+          anyOf: { type: "boolean", description: "Allow any" },
+          filter: {
+            type: "object",
+            default: { oneOf: ["a", "b"] },
+            const: { anyOf: [1, 2] },
+            enum: [{ oneOf: ["x"] }],
+            examples: [{ anyOf: ["y"] }],
+          },
+        },
+        required: ["oneOf"],
+      };
+      const { sanitized, diagnostic } = sanitizeSchemaWithDiagnostics(input);
+      assert.deepStrictEqual(sanitized, input);
+      assert.deepStrictEqual(diagnostic, { strippedOneOfPaths: [], strippedAnyOfPaths: [] });
+    });
   });
 
   describe("mapToolSchemaEntriesToTools", () => {
-    it("preserves outputSchema objects and nulls", () => {
+    it("preserves outputSchema objects, nulls, and omitted outputSchema/inputSchema", () => {
       const mapped = mapToolSchemaEntriesToTools([
         {
           name: "search_flights",
@@ -112,12 +151,34 @@ describe("mappers", () => {
           inputSchema: { type: "object" },
           outputSchema: null,
         },
+        {
+          name: "ping",
+          description: "Ping",
+          inputSchema: null,
+        },
       ]);
       assert.deepStrictEqual(mapped[0].outputSchema, {
         type: "object",
         properties: { flight_id: { type: "string" } },
       });
       assert.strictEqual(mapped[1].outputSchema, null);
+      assert.strictEqual(mapped[2].outputSchema, null);
+      assert.deepStrictEqual(mapped[2].parameters, {});
+    });
+
+    it("preserves annotations and formats tool descriptions", () => {
+      const mapped = mapToolSchemaEntriesToTools([
+        {
+          name: "delete_item",
+          description: "Delete an item",
+          inputSchema: { type: "object" },
+          outputSchema: null,
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+      ]);
+      assert.deepStrictEqual(mapped[0].annotations, { readOnlyHint: false, destructiveHint: true });
+      assert.strictEqual(mapped[0].outputSchema, null);
+      assert.ok(mapped[0].description.includes("Delete an item"));
     });
   });
 
@@ -301,7 +362,7 @@ describe("mappers", () => {
     });
 
     it("preserves outputSchema when the browser tool supplies it", () => {
-      // Simulates a future Puppeteer field — not evidence that #15579 shipped.
+      // Simulates Puppeteer 26.1.0+ (puppeteer#15579) while this package pins puppeteer-core ^25.16.0.
       const rawTools = [
         {
           name: "search_flights",
@@ -322,32 +383,44 @@ describe("mappers", () => {
   });
 
   describe("schema projection reporting", () => {
-    it("surfaces stripped paths from tools after mapJsonSchemaToAiTools", () => {
-      const tools: Tool[] = [
-        {
-          functionName: "book",
-          description: "Book",
-          parameters: {
-            type: "object",
-            properties: {
-              guests: { type: "string", oneOf: [{ const: "1" }] },
-              seat: { anyOf: [{ type: "string" }] },
-            },
+    it("surfaces stripped paths without mutating frozen input tools", () => {
+      const bookTool: Tool = Object.freeze({
+        functionName: "book",
+        description: "Book",
+        parameters: {
+          type: "object",
+          properties: {
+            guests: { type: "string", oneOf: [{ const: "1" }] },
+            seat: { anyOf: [{ type: "string" }] },
           },
         },
-        {
-          functionName: "plain",
-          description: "Plain",
-          parameters: { type: "object", properties: { q: { type: "string" } } },
-        },
-      ];
+      });
+      const plainTool: Tool = Object.freeze({
+        functionName: "plain",
+        description: "Plain",
+        parameters: { type: "object", properties: { q: { type: "string" } } },
+      });
+      const tools: Tool[] = [bookTool, plainTool];
+
+      // Pure mapper does not mutate or throw on frozen tools.
       mapJsonSchemaToAiTools(tools);
-      const summaries = collectSchemaProjectionSummaries(tools);
+      assert.strictEqual(bookTool.schemaProjection, undefined);
+      assert.strictEqual(plainTool.schemaProjection, undefined);
+
+      const { toolsWithProjections, projections } = mapJsonSchemaToAiToolsWithDiagnostics(tools);
+      assert.strictEqual(toolsWithProjections[1]!.schemaProjection, undefined);
+      assert.deepStrictEqual(projections, collectSchemaProjectionsForTools(tools));
+
+      const summaries = collectSchemaProjectionSummaries(toolsWithProjections);
       assert.strictEqual(summaries.length, 1);
       assert.strictEqual(summaries[0]!.functionName, "book");
       assert.ok(summaries[0]!.strippedOneOfPaths.some((p) => p.includes("guests")));
       assert.ok(summaries[0]!.strippedAnyOfPaths.some((p) => p.includes("seat")));
 
+      assert.strictEqual(
+        formatSchemaProjectionDetails(summaries[0]!),
+        "stripped oneOf@properties.guests; anyOf@properties.seat",
+      );
       const lines = formatSchemaProjectionReport(summaries);
       assert.strictEqual(lines.length, 1);
       assert.match(lines[0]!, /book: stripped/);
@@ -355,8 +428,8 @@ describe("mappers", () => {
       assert.match(lines[0]!, /anyOf@/);
     });
 
-    it("collects unique projections from trajectory availableTools", () => {
-      const tool: Tool = {
+    it("merges unique projections across dynamic browser steps and simulation turns", () => {
+      const step1Tool: Tool = {
         functionName: "book",
         description: "Book",
         parameters: {},
@@ -365,16 +438,42 @@ describe("mappers", () => {
           strippedAnyOfPaths: [],
         },
       };
+      const step2Tool: Tool = {
+        functionName: "book",
+        description: "Book",
+        parameters: {},
+        schemaProjection: {
+          strippedOneOfPaths: ["properties.guests", "properties.date"],
+          strippedAnyOfPaths: ["properties.seat"],
+        },
+      };
+      const simTool: Tool = {
+        functionName: "alpha",
+        description: "Alpha",
+        parameters: {},
+        schemaProjection: {
+          strippedOneOfPaths: ["properties.choice"],
+          strippedAnyOfPaths: [],
+        },
+      };
       const fromResults = collectSchemaProjectionsFromResults({
         results: [
-          { trajectory: [{ availableTools: [tool] }, { availableTools: [tool] }] },
-          { trajectory: [{ availableTools: [{ ...tool, functionName: "alpha" }] }] },
+          { trajectory: [{ availableTools: [step1Tool] }, { availableTools: [step2Tool] }] },
+          { conversation: { turns: [{ steps: [{ availableTools: [simTool] }] }] } },
         ],
       });
-      assert.deepStrictEqual(
-        fromResults.map((s) => s.functionName),
-        ["alpha", "book"],
-      );
+      assert.deepStrictEqual(fromResults, [
+        {
+          functionName: "alpha",
+          strippedOneOfPaths: ["properties.choice"],
+          strippedAnyOfPaths: [],
+        },
+        {
+          functionName: "book",
+          strippedOneOfPaths: ["properties.guests", "properties.date"],
+          strippedAnyOfPaths: ["properties.seat"],
+        },
+      ]);
     });
 
     it("includes top-level schemaProjections from local evals without trajectory tools", () => {

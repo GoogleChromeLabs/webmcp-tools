@@ -21,6 +21,7 @@ import {
   renderBrowserConsoleErrors,
   renderCaseMetricsSummary,
   renderRunMetrics,
+  renderSchemaProjectionSection,
   renderSetupCalls,
   renderTrajectory,
 } from "./report.js";
@@ -84,7 +85,8 @@ function renderSummary(results: SimulationResults): string {
         </div>
         ${renderCaseMetricsSummary(results.caseMetricsSummary, {
           extensionAgent: Boolean(results.extension),
-        })}`;
+        })}
+        ${renderSchemaProjectionSection(results)}`;
 }
 
 function renderConfiguration(

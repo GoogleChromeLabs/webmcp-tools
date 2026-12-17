@@ -348,8 +348,8 @@ export type CaseMetricsSummary = {
 } & Partial<ToolAttemptCounts>;
 
 /**
- * Provider input-schema projection finding (e.g. oneOf/anyOf stripped for Vercel).
- * Distinct from Gemini `outputSchema` → `responseJsonSchema` mapping.
+ * Input-schema projection finding (e.g. `oneOf`/`anyOf` paths stripped when
+ * mapping tool schemas for the AI SDK).
  */
 export type SchemaProjectionFinding = {
   functionName: string;
@@ -368,10 +368,9 @@ export type TestResults = {
   /** Case metrics rollup; omitted when no case metrics were recorded. */
   caseMetricsSummary?: CaseMetricsSummary;
   /**
-   * Local/static projection findings recorded by the backend that mapped tools.
+   * Local/static projection findings recorded during AI SDK tool mapping.
    * Optional so older reports remain readable. Aggregated with trajectory
-   * `availableTools` projections by reporters — never invent losses for backends
-   * that did not strip.
+   * `availableTools` projections by reporters.
    */
   schemaProjections?: SchemaProjectionFinding[];
 };

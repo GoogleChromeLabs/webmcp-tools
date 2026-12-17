@@ -43,13 +43,13 @@ export type SchemaProjectionDiagnostic = {
 };
 
 export type ToolsSchema = {
-  tools: [ToolSchema];
+  tools: ToolSchema[];
 };
 
 export type ToolSchema = {
   name: string;
   description: string;
-  inputSchema: object | null;
-  outputSchema: object | null;
+  inputSchema?: object | null;
+  outputSchema?: object | null;
   annotations?: ToolAnnotations;
 };

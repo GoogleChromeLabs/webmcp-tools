@@ -122,16 +122,17 @@ Reports include [case metrics](#case-metrics): case duration, tool calls, call e
 
 #### `outputSchema` and schema projection
 
-Static `schema.json` may declare optional `outputSchema`. Local loaders preserve
-it on the normalized `Tool` shape. The Gemini backend maps a present object to
-`FunctionDeclaration.responseJsonSchema` (tool-result schema). Null/absent
-schemas are omitted. Vercel mapping still **strips** nested `oneOf`/`anyOf` for
-SDK compatibility; diagnostics record stripped paths without mutating the source.
+Static `schema.json` may declare optional `outputSchema`. Both local and browser
+loaders preserve it on the normalized `Tool` shape (`null` when absent). AI SDK
+tool mapping currently sends `inputSchema` only and **strips** `oneOf`/`anyOf`
+keywords for provider compatibility; stripped paths are recorded as
+`schemaProjection` diagnostics and surfaced in console summaries, HTML reports,
+and `results.schemaProjections` in JSON reports without mutating the source
+schema.
 
-Native browser `WebMCPTool.outputSchema` depends on
-[puppeteer#15579](https://github.com/puppeteer/puppeteer/pull/15579) (still open).
-Until that ships, live tools normalize missing `outputSchema` to `null`. Do not
-treat type casts as evidence of native support.
+Native browser `WebMCPTool.outputSchema` landed in Puppeteer 26.1.0
+([puppeteer#15579](https://github.com/puppeteer/puppeteer/pull/15579)). Older
+clients may omit the field, in which case `outputSchema` normalizes to `null`.
 
 ---
 

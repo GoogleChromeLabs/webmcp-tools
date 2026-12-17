@@ -19,6 +19,7 @@ import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/c
 import {
   collectSchemaProjectionSummaries,
   collectSchemaProjectionsFromResults,
+  formatSchemaProjectionDetails,
   formatSchemaProjectionReport,
 } from "../evaluator/mappers.js";
 import { matchesArgument } from "../matcher.js";
@@ -214,8 +215,10 @@ export function renderCaseMetricsSummary(
         </div>`;
 }
 
-function renderSchemaProjectionSection(testResults: TestResults): string {
-  const lines = formatSchemaProjectionReport(collectSchemaProjectionsFromResults(testResults));
+export function renderSchemaProjectionSection(
+  results: Parameters<typeof collectSchemaProjectionsFromResults>[0],
+): string {
+  const lines = formatSchemaProjectionReport(collectSchemaProjectionsFromResults(results));
   if (lines.length === 0) return "";
   return `
         <div class="mt-6 border-t border-slate-100 pt-4">
@@ -822,15 +825,14 @@ export function renderTrajectory(trajectory?: any[]): string {
                 '<div class="grid grid-cols-[180px_1fr] gap-x-4 gap-y-2.5 mt-2 bg-slate-50 p-3 rounded-md border border-slate-200 max-h-60 overflow-y-auto font-sans">' +
                 step.availableTools
                   .map((t: any) => {
-                    const projLines = formatSchemaProjectionReport(
-                      collectSchemaProjectionSummaries([t]),
-                    );
-                    const projNote =
-                      projLines.length > 0
-                        ? `<div class="text-[10px] text-amber-700 mt-1">Projection: ${escapeHtml(
-                            projLines[0]!.slice(projLines[0]!.indexOf(": ") + 2),
-                          )}</div>`
+                    const projSummaries = collectSchemaProjectionSummaries([t]);
+                    const projDetails =
+                      projSummaries.length > 0
+                        ? formatSchemaProjectionDetails(projSummaries[0]!)
                         : "";
+                    const projNote = projDetails
+                      ? `<div class="text-[10px] text-amber-700 mt-1">Projection: ${escapeHtml(projDetails)}</div>`
+                      : "";
                     return (
                       '<div class="flex items-start">' +
                       '<span class="px-1.5 py-0.5 font-mono font-semibold bg-slate-200 text-slate-800 border border-slate-300 rounded text-[10px] truncate max-w-full" title="' +
