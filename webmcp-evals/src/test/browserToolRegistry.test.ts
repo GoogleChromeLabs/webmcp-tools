@@ -320,36 +320,21 @@ describe("BrowserToolRegistry", () => {
   });
 
   it("should handle declarative tool without autosubmit, listen for toolinvoked, and resolve pending form submission on timeout", async () => {
-    const listeners: Record<string, Function[]> = {};
     const page = new MockBrowserPage();
-    page.webmcp = {
-      once: (event: string, cb: Function) => {
-        listeners[event] = listeners[event] || [];
-        listeners[event].push(cb);
+    const emitter = new EventEmitter();
+    const tool = {
+      name: "book_table",
+      description: "Form-based tool without autosubmit",
+      formElement: Promise.resolve({} as any),
+      annotations: { autosubmit: false },
+      execute: async () => {
+        // Trigger toolinvoked listener like Puppeteer CDP event would
+        emitter.emit("toolinvoked", { tool });
+        // Promise that doesn't resolve immediately (simulating form wait)
+        return new Promise(() => {});
       },
-      off: (event: string, cb: Function) => {
-        if (listeners[event]) {
-          listeners[event] = listeners[event].filter((l) => l !== cb);
-        }
-      },
-      tools: () => [
-        {
-          name: "book_table",
-          description: "Form-based tool without autosubmit",
-          formElement: Promise.resolve({} as any),
-          annotations: { autosubmit: false },
-          execute: async () => {
-            // Trigger toolinvoked listener like Puppeteer CDP event would
-            const invokedCb = listeners["toolinvoked"]?.[0];
-            if (invokedCb) {
-              invokedCb({ tool: { name: "book_table" } });
-            }
-            // Promise that doesn't resolve immediately (simulating form wait)
-            return new Promise(() => {});
-          },
-        },
-      ],
     };
+    page.webmcp = Object.assign(emitter, { tools: () => [tool] });
 
     // Override setTimeout in execution context with fast timeout for speed
     const registry = createRegistry(page);
@@ -364,6 +349,7 @@ describe("BrowserToolRegistry", () => {
       global.setTimeout = origSetTimeout;
     }
 
+    assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
     // The form's handler has not run: the wait above is the registry's own, so the
     // attempt is pending and has no duration.
     assert.deepStrictEqual(registry.getToolAttemptMetrics(), [
@@ -375,6 +361,154 @@ describe("BrowserToolRegistry", () => {
         pendingReason: "form-submission",
       },
     ]);
+  });
+
+  it("records a completed literal pending-form message as completed, not pending", async () => {
+    const page = new MockBrowserPage();
+    page.webmcp = {
+      tools: () => [
+        {
+          name: "status",
+          description: "Returns literal text",
+          inputSchema: { type: "object" },
+          execute: async () => ({ status: "Completed", output: "pending form submission" }),
+        },
+      ],
+    };
+    const registry = createRegistry(page);
+    assert.strictEqual(await registry.executeTool("status"), "pending form submission");
+    const [attempt] = registry.getToolAttemptMetrics();
+    assert.strictEqual(attempt?.outcome, "completed");
+    assert.strictEqual(attempt?.pendingReason, undefined);
+    assert.strictEqual(typeof attempt?.durationMs, "number");
+  });
+
+  it("does not consume a declarative form listener on a different tool invocation", async () => {
+    const page = new MockBrowserPage();
+    const emitter = new EventEmitter();
+    const complete: Array<(result: unknown) => void> = [];
+    const tools = ["form_a", "form_b"].map((name) => ({
+      name,
+      description: name,
+      formElement: Promise.resolve({}),
+      annotations: { autosubmit: false },
+      execute: () => new Promise((resolve) => complete.push(resolve)),
+    }));
+    const unrelatedTool = { name: "other_tool", description: "Other" };
+    page.webmcp = Object.assign(emitter, { tools: () => tools });
+    const registry = createRegistry(page);
+
+    const origSetTimeout = global.setTimeout;
+    const calls: Array<Promise<unknown>> = [];
+    try {
+      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 20)) as any;
+      calls.push(...tools.map((tool) => registry.executeTool(tool.name)));
+      await sleep(5);
+      assert.strictEqual(complete.length, 2);
+      // An unrelated invocation must not consume either form's listener.
+      emitter.emit("toolinvoked", { tool: unrelatedTool });
+      assert.strictEqual(emitter.listenerCount("toolinvoked"), 2);
+      // In both cases native invocation has started, but human submission has not.
+      emitter.emit("toolinvoked", { tool: tools[0] });
+      emitter.emit("toolinvoked", { tool: tools[1] });
+      const result = await Promise.all(calls);
+      assert.deepStrictEqual(result, ["pending form submission", "pending form submission"]);
+      assert.deepStrictEqual(
+        registry.getToolAttemptMetrics().map((a) => ({
+          functionName: a.functionName,
+          outcome: a.outcome,
+          pendingReason: a.pendingReason,
+        })),
+        [
+          { functionName: "form_a", outcome: "pending", pendingReason: "form-submission" },
+          { functionName: "form_b", outcome: "pending", pendingReason: "form-submission" },
+        ],
+      );
+      assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+    } finally {
+      global.setTimeout = origSetTimeout;
+      complete.forEach((resolve) => resolve({ status: "Completed", output: "submitted" }));
+      await Promise.all(calls);
+    }
+  });
+
+  it("clears the timer and records completed when a declarative form finishes before timeout", async () => {
+    const page = new MockBrowserPage();
+    const emitter = new EventEmitter();
+    let resolveExecute: (value: unknown) => void = () => undefined;
+    const tool = {
+      name: "quick_form",
+      description: "Form that finishes before timeout",
+      formElement: Promise.resolve({}),
+      annotations: { autosubmit: false },
+      execute: () => {
+        emitter.emit("toolinvoked", { tool });
+        return new Promise((resolve) => {
+          resolveExecute = resolve;
+        });
+      },
+    };
+    page.webmcp = Object.assign(emitter, { tools: () => [tool] });
+    const registry = createRegistry(page);
+
+    const origSetTimeout = global.setTimeout;
+    try {
+      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 80)) as any;
+      const pending = registry.executeTool("quick_form", { item: "desk" });
+      await sleep(5);
+      // Even if a completed form returns literal "pending form submission", it is completed.
+      resolveExecute({ status: "Completed", output: "pending form submission" });
+      const result = await pending;
+      assert.strictEqual(result, "pending form submission");
+      await sleep(100);
+    } finally {
+      global.setTimeout = origSetTimeout;
+    }
+
+    assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+    const [attempt] = registry.getToolAttemptMetrics();
+    assert.strictEqual(attempt?.outcome, "completed");
+    assert.strictEqual(attempt?.pendingReason, undefined);
+    assert.strictEqual(typeof attempt?.durationMs, "number");
+  });
+
+  it("clears the timer and records error when a declarative form errors before timeout", async () => {
+    const page = new MockBrowserPage();
+    const emitter = new EventEmitter();
+    let resolveExecute: (value: unknown) => void = () => undefined;
+    const tool = {
+      name: "broken_form",
+      description: "Form that errors before timeout",
+      formElement: Promise.resolve({}),
+      annotations: { autosubmit: false },
+      execute: () => {
+        emitter.emit("toolinvoked", { tool });
+        return new Promise((resolve) => {
+          resolveExecute = resolve;
+        });
+      },
+    };
+    page.webmcp = Object.assign(emitter, { tools: () => [tool] });
+    const registry = createRegistry(page);
+
+    const origSetTimeout = global.setTimeout;
+    try {
+      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 80)) as any;
+      const pending = registry.executeTool("broken_form", {});
+      await sleep(5);
+      resolveExecute({ status: "Error", errorText: "validation failed" });
+      const result = await pending;
+      assert.deepStrictEqual(result, { error: "validation failed" });
+      await sleep(100);
+    } finally {
+      global.setTimeout = origSetTimeout;
+    }
+
+    assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+    const [attempt] = registry.getToolAttemptMetrics();
+    assert.strictEqual(attempt?.outcome, "error");
+    assert.strictEqual(attempt?.error, "validation failed");
+    assert.strictEqual(typeof attempt?.durationMs, "number");
   });
 
   it("should propagate isError flag on structured MCP response as failure", async () => {
@@ -445,33 +579,21 @@ describe("BrowserToolRegistry", () => {
   });
 
   it("should forward the abort signal to declarative form tools and surface cancellation", async () => {
-    const listeners: Record<string, Function[]> = {};
+    const emitter = new EventEmitter();
     const controller = new AbortController();
     let receivedOptions: any = null;
     const page = new MockBrowserPage();
-    page.webmcp = {
-      once: (event: string, cb: Function) => {
-        listeners[event] = listeners[event] || [];
-        listeners[event].push(cb);
+    const tool = {
+      name: "book_table",
+      description: "Form-based tool without autosubmit",
+      formElement: Promise.resolve({} as any),
+      annotations: { autosubmit: false },
+      execute: async (_input: unknown, options: any) => {
+        receivedOptions = options;
+        return { status: "Canceled" };
       },
-      off: (event: string, cb: Function) => {
-        if (listeners[event]) {
-          listeners[event] = listeners[event].filter((l) => l !== cb);
-        }
-      },
-      tools: () => [
-        {
-          name: "book_table",
-          description: "Form-based tool without autosubmit",
-          formElement: Promise.resolve({} as any),
-          annotations: { autosubmit: false },
-          execute: async (_input: unknown, options: any) => {
-            receivedOptions = options;
-            return { status: "Canceled" };
-          },
-        },
-      ],
     };
+    page.webmcp = Object.assign(emitter, { tools: () => [tool] });
 
     const registry = createRegistry(page);
     const result = await registry.executeToolChecked(
@@ -485,7 +607,7 @@ describe("BrowserToolRegistry", () => {
       success: false,
       error: 'Tool "book_table" invocation was canceled before it completed',
     });
-    assert.strictEqual(listeners["toolinvoked"]?.length ?? 0, 0);
+    assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
     assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);
   });
 
@@ -578,35 +700,23 @@ describe("BrowserToolRegistry", () => {
   });
 
   it("should clear the declarative pending-form timer when aborted and surface cancellation", async () => {
-    const listeners: Record<string, Function[]> = {};
+    const emitter = new EventEmitter();
     const controller = new AbortController();
     let resolveExecute: (value: unknown) => void = () => undefined;
     const page = new MockBrowserPage();
-    page.webmcp = {
-      once: (event: string, cb: Function) => {
-        listeners[event] = listeners[event] || [];
-        listeners[event].push(cb);
+    const tool = {
+      name: "book_table",
+      description: "Form-based tool without autosubmit",
+      formElement: Promise.resolve({} as any),
+      annotations: { autosubmit: false },
+      execute: async () => {
+        emitter.emit("toolinvoked", { tool });
+        return await new Promise((resolve) => {
+          resolveExecute = resolve;
+        });
       },
-      off: (event: string, cb: Function) => {
-        if (listeners[event]) {
-          listeners[event] = listeners[event].filter((l) => l !== cb);
-        }
-      },
-      tools: () => [
-        {
-          name: "book_table",
-          description: "Form-based tool without autosubmit",
-          formElement: Promise.resolve({} as any),
-          annotations: { autosubmit: false },
-          execute: async () => {
-            listeners["toolinvoked"]?.[0]?.({ tool: { name: "book_table" } });
-            return await new Promise((resolve) => {
-              resolveExecute = resolve;
-            });
-          },
-        },
-      ],
     };
+    page.webmcp = Object.assign(emitter, { tools: () => [tool] });
 
     const registry = createRegistry(page);
     const origSetTimeout = global.setTimeout;
@@ -631,7 +741,7 @@ describe("BrowserToolRegistry", () => {
       global.setTimeout = origSetTimeout;
     }
 
-    assert.strictEqual(listeners["toolinvoked"]?.length ?? 0, 0);
+    assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
     assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);
     const [attempt] = registry.getToolAttemptMetrics();
     assert.strictEqual(attempt?.outcome, "error");
@@ -642,32 +752,20 @@ describe("BrowserToolRegistry", () => {
   });
 
   it("should interpret declarative form Completed/isError responses and detach listeners", async () => {
-    const listeners: Record<string, Function[]> = {};
+    const emitter = new EventEmitter();
     const controller = new AbortController();
     const page = new MockBrowserPage();
-    page.webmcp = {
-      once: (event: string, cb: Function) => {
-        listeners[event] = listeners[event] || [];
-        listeners[event].push(cb);
-      },
-      off: (event: string, cb: Function) => {
-        if (listeners[event]) {
-          listeners[event] = listeners[event].filter((l) => l !== cb);
-        }
-      },
-      tools: () => [
-        {
-          name: "book_table",
-          description: "Form-based tool without autosubmit",
-          formElement: Promise.resolve({} as any),
-          annotations: { autosubmit: false },
-          execute: async () => ({
-            status: "Completed",
-            output: { content: [{ type: "text", text: "Table full" }], isError: true },
-          }),
-        },
-      ],
+    const tool = {
+      name: "book_table",
+      description: "Form-based tool without autosubmit",
+      formElement: Promise.resolve({} as any),
+      annotations: { autosubmit: false },
+      execute: async () => ({
+        status: "Completed",
+        output: { content: [{ type: "text", text: "Table full" }], isError: true },
+      }),
     };
+    page.webmcp = Object.assign(emitter, { tools: () => [tool] });
 
     const registry = createRegistry(page);
     const result = await registry.executeToolChecked(
@@ -677,7 +775,7 @@ describe("BrowserToolRegistry", () => {
     );
 
     assert.deepStrictEqual(result, { success: false, error: "Table full" });
-    assert.strictEqual(listeners["toolinvoked"]?.length ?? 0, 0);
+    assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
     assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);
   });
 

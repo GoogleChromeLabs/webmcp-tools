@@ -40,6 +40,11 @@ export async function launchBrowser(
 /** Result of a declarative form tool that is still waiting for a human to submit it. */
 export const PENDING_FORM_RESULT = "pending form submission";
 
+/** Keep internal lifecycle state separate from arbitrary tool output. */
+export type BrowserToolExecutionOutcome =
+  | { success: true; result: any; pendingFormSubmission?: true }
+  | { success: false; error: string };
+
 /** Default quiet window with no tool changes before `waitForToolsToSettle` resolves. */
 const DEFAULT_SETTLE_QUIET_MS = 250;
 /** Default upper bound for `waitForToolsToSettle`. */
@@ -230,7 +235,7 @@ export class BrowserToolRegistry implements ToolRegistry {
     name: string,
     args: Record<string, unknown> = {},
     options?: ExecuteToolOptions,
-  ): Promise<{ success: true; result: any } | { success: false; error: string }> {
+  ): Promise<BrowserToolExecutionOutcome> {
     const stopCollecting = this.startCollectingBrowserConsoleErrors(name, args);
     try {
       return await this.executeToolWithoutConsoleCapture(name, args, options);
@@ -291,7 +296,7 @@ export class BrowserToolRegistry implements ToolRegistry {
     name: string,
     args: Record<string, unknown> = {},
     options?: ExecuteToolOptions,
-  ): Promise<{ success: true; result: any } | { success: false; error: string }> {
+  ): Promise<BrowserToolExecutionOutcome> {
     try {
       const tools = this.page.webmcp.tools() || [];
       const tool = tools.find((t) => t.name === name);
@@ -314,10 +319,9 @@ export class BrowserToolRegistry implements ToolRegistry {
       }
 
       if (isDeclarativeWithoutAutosubmit) {
-        return await new Promise<
-          { success: true; result: any } | { success: false; error: string }
-        >((resolve) => {
+        return await new Promise<BrowserToolExecutionOutcome>((resolve) => {
           let timer: NodeJS.Timeout | null = null;
+          let settled = false;
           const signal = options?.signal;
 
           const clearPendingWait = () => {
@@ -333,42 +337,52 @@ export class BrowserToolRegistry implements ToolRegistry {
             signal?.removeEventListener("abort", onAbort);
           };
 
+          const finish = (outcome: BrowserToolExecutionOutcome) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(outcome);
+          };
+
           const onAbort = () => {
             clearPendingWait();
           };
 
           const onToolInvoked = (call: WebMCPToolCall) => {
-            if (signal?.aborted) return;
-            if (!call.tool || call.tool.name === name) {
-              timer = setTimeout(() => {
-                cleanup();
-                resolve({ success: true, result: PENDING_FORM_RESULT });
-              }, 1000);
-            }
+            if (settled || signal?.aborted) return;
+            // Scope to this registered WebMCPTool descriptor instead of using a
+            // global `once("toolinvoked")` listener, which would be consumed by
+            // any concurrent or unrelated invocation on the page.
+            if (call.tool !== tool) return;
+            this.page.webmcp.off("toolinvoked", onToolInvoked);
+            timer = setTimeout(() => {
+              finish({
+                success: true,
+                result: PENDING_FORM_RESULT,
+                pendingFormSubmission: true,
+              });
+            }, 1000);
           };
 
-          this.page.webmcp.once("toolinvoked", onToolInvoked);
+          this.page.webmcp.on("toolinvoked", onToolInvoked);
           signal?.addEventListener("abort", onAbort, { once: true });
 
           let executePromise: Promise<WebMCPToolCallResult>;
           try {
             executePromise = options ? tool.execute(args, options) : tool.execute(args);
           } catch (err: unknown) {
-            cleanup();
             const message = err instanceof Error ? err.message : String(err);
-            resolve({ success: false, error: message });
+            finish({ success: false, error: message });
             return;
           }
 
           executePromise
             .then((res: WebMCPToolCallResult) => {
-              cleanup();
-              resolve(interpretToolResponse(name, res));
+              finish(interpretToolResponse(name, res));
             })
             .catch((err: unknown) => {
-              cleanup();
               const message = err instanceof Error ? err.message : String(err);
-              resolve({ success: false, error: message });
+              finish({ success: false, error: message });
             });
         });
       }
@@ -420,7 +434,7 @@ export class BrowserToolRegistry implements ToolRegistry {
     // A declarative form that waits to be submitted has not run its handler. The time
     // until the registry answered for it is the registry's own wait, not the tool's.
     settle(
-      outcome.success && outcome.result === PENDING_FORM_RESULT
+      outcome.success && outcome.pendingFormSubmission
         ? { outcome: "pending", pendingReason: "form-submission" }
         : { ...attemptOutcomeOf(outcome), durationMs: Math.round(performance.now() - startedAt) },
     );
