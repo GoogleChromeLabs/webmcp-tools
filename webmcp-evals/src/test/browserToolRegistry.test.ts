@@ -7,7 +7,70 @@ import * as assert from "node:assert";
 import { EventEmitter, getEventListeners } from "node:events";
 import { describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { BrowserPage, BrowserToolRegistry, type SettleClock } from "../evaluator/browser.js";
+import {
+  BrowserPage,
+  BrowserToolRegistry,
+  PENDING_FORM_RESULT,
+  type SettleClock,
+} from "../evaluator/browser.js";
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+interface ControlledTimers {
+  readonly pendingCount: number;
+  readonly clearedCount: number;
+  fireAll(): void;
+}
+
+/**
+ * Replaces global `setTimeout` / `clearTimeout` with deterministic in-memory
+ * queues so declarative form tests verify actual timer cancellation without
+ * wall-clock races.
+ */
+async function withControlledTimers<T>(run: (timers: ControlledTimers) => Promise<T>): Promise<T> {
+  const origSetTimeout = global.setTimeout;
+  const origClearTimeout = global.clearTimeout;
+  const pending = new Map<number, () => void>();
+  let nextId = 1;
+  let clearedCount = 0;
+
+  global.setTimeout = ((cb: (...args: any[]) => void, _ms?: number, ...args: any[]) => {
+    const id = nextId++;
+    pending.set(id, () => cb(...args));
+    return id as unknown as NodeJS.Timeout;
+  }) as typeof global.setTimeout;
+
+  global.clearTimeout = ((id: unknown) => {
+    if (typeof id === "number" && pending.delete(id)) {
+      clearedCount++;
+    }
+  }) as typeof global.clearTimeout;
+
+  const controls: ControlledTimers = {
+    get pendingCount() {
+      return pending.size;
+    },
+    get clearedCount() {
+      return clearedCount;
+    },
+    fireAll() {
+      const entries = [...pending.entries()];
+      pending.clear();
+      for (const [, fn] of entries) {
+        fn();
+      }
+    },
+  };
+
+  try {
+    return await run(controls);
+  } finally {
+    global.setTimeout = origSetTimeout;
+    global.clearTimeout = origClearTimeout;
+  }
+}
 
 class MockBrowserPage {
   public evaluateResult: unknown = "complete";
@@ -336,18 +399,17 @@ describe("BrowserToolRegistry", () => {
     };
     page.webmcp = Object.assign(emitter, { tools: () => [tool] });
 
-    // Override setTimeout in execution context with fast timeout for speed
     const registry = createRegistry(page);
-
-    // Fast-forward or test using speed up: since code uses 1000ms timeout, let's test execution
-    const origSetTimeout = global.setTimeout;
-    try {
-      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 10)) as any;
-      const result = await registry.executeTool("book_table", { guests: 2 });
-      assert.strictEqual(result, "pending form submission");
-    } finally {
-      global.setTimeout = origSetTimeout;
-    }
+    await withControlledTimers(async (timers) => {
+      const pending = registry.executeTool("book_table", { guests: 2 });
+      await flushMicrotasks();
+      assert.strictEqual(timers.pendingCount, 1);
+      assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+      timers.fireAll();
+      const result = await pending;
+      assert.strictEqual(result, PENDING_FORM_RESULT);
+      assert.strictEqual(timers.pendingCount, 0);
+    });
 
     assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
     // The form's handler has not run: the wait above is the registry's own, so the
@@ -363,6 +425,48 @@ describe("BrowserToolRegistry", () => {
     ]);
   });
 
+  it("exposes pendingFormSubmission on executeToolChecked only for pending-form timeouts", async () => {
+    const page = new MockBrowserPage();
+    const emitter = new EventEmitter();
+    const pendingTool = {
+      name: "book_table",
+      description: "Pending form tool",
+      formElement: Promise.resolve({} as any),
+      annotations: { autosubmit: false },
+      execute: () => {
+        emitter.emit("toolinvoked", { tool: pendingTool });
+        return new Promise(() => {});
+      },
+    };
+    const literalTool = {
+      name: "status",
+      description: "Returns literal text",
+      inputSchema: { type: "object" },
+      execute: async () => ({ status: "Completed", output: PENDING_FORM_RESULT }),
+    };
+    page.webmcp = Object.assign(emitter, { tools: () => [pendingTool, literalTool] });
+    const registry = createRegistry(page);
+
+    await withControlledTimers(async (timers) => {
+      const pendingOutcomePromise = registry.executeToolChecked("book_table", {});
+      await flushMicrotasks();
+      timers.fireAll();
+      const pendingOutcome = await pendingOutcomePromise;
+      assert.deepStrictEqual(pendingOutcome, {
+        success: true,
+        result: PENDING_FORM_RESULT,
+        pendingFormSubmission: true,
+      });
+    });
+
+    const completedOutcome = await registry.executeToolChecked("status", {});
+    assert.deepStrictEqual(completedOutcome, {
+      success: true,
+      result: PENDING_FORM_RESULT,
+    });
+    assert.strictEqual("pendingFormSubmission" in completedOutcome, false);
+  });
+
   it("records a completed literal pending-form message as completed, not pending", async () => {
     const page = new MockBrowserPage();
     page.webmcp = {
@@ -371,12 +475,12 @@ describe("BrowserToolRegistry", () => {
           name: "status",
           description: "Returns literal text",
           inputSchema: { type: "object" },
-          execute: async () => ({ status: "Completed", output: "pending form submission" }),
+          execute: async () => ({ status: "Completed", output: PENDING_FORM_RESULT }),
         },
       ],
     };
     const registry = createRegistry(page);
-    assert.strictEqual(await registry.executeTool("status"), "pending form submission");
+    assert.strictEqual(await registry.executeTool("status"), PENDING_FORM_RESULT);
     const [attempt] = registry.getToolAttemptMetrics();
     assert.strictEqual(attempt?.outcome, "completed");
     assert.strictEqual(attempt?.pendingReason, undefined);
@@ -398,38 +502,128 @@ describe("BrowserToolRegistry", () => {
     page.webmcp = Object.assign(emitter, { tools: () => tools });
     const registry = createRegistry(page);
 
-    const origSetTimeout = global.setTimeout;
     const calls: Array<Promise<unknown>> = [];
-    try {
-      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 20)) as any;
-      calls.push(...tools.map((tool) => registry.executeTool(tool.name)));
-      await sleep(5);
-      assert.strictEqual(complete.length, 2);
-      // An unrelated invocation must not consume either form's listener.
-      emitter.emit("toolinvoked", { tool: unrelatedTool });
+    await withControlledTimers(async (timers) => {
+      try {
+        calls.push(...tools.map((tool) => registry.executeTool(tool.name)));
+        await flushMicrotasks();
+        assert.strictEqual(complete.length, 2);
+        // An unrelated invocation must not consume either form's listener.
+        emitter.emit("toolinvoked", { tool: unrelatedTool });
+        assert.strictEqual(emitter.listenerCount("toolinvoked"), 2);
+        assert.strictEqual(timers.pendingCount, 0);
+        // First form's invocation detaches only its own listener, leaving form_b attached.
+        emitter.emit("toolinvoked", { tool: tools[0] });
+        assert.strictEqual(emitter.listenerCount("toolinvoked"), 1);
+        assert.strictEqual(timers.pendingCount, 1);
+        emitter.emit("toolinvoked", { tool: tools[1] });
+        assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+        assert.strictEqual(timers.pendingCount, 2);
+
+        timers.fireAll();
+        const result = await Promise.all(calls);
+        assert.deepStrictEqual(result, [PENDING_FORM_RESULT, PENDING_FORM_RESULT]);
+        assert.deepStrictEqual(
+          registry.getToolAttemptMetrics().map((a) => ({
+            functionName: a.functionName,
+            outcome: a.outcome,
+            pendingReason: a.pendingReason,
+          })),
+          [
+            { functionName: "form_a", outcome: "pending", pendingReason: "form-submission" },
+            { functionName: "form_b", outcome: "pending", pendingReason: "form-submission" },
+          ],
+        );
+        assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+        assert.strictEqual(timers.pendingCount, 0);
+      } finally {
+        complete.forEach((resolve) => resolve({ status: "Completed", output: "submitted" }));
+        await Promise.all(calls);
+      }
+    });
+  });
+
+  it("claims each toolinvoked event once when the same declarative form tool is invoked concurrently", async () => {
+    const page = new MockBrowserPage();
+    const emitter = new EventEmitter();
+    const resolvers: Array<(result: unknown) => void> = [];
+    const tool = {
+      name: "book_table",
+      description: "Same declarative form called twice concurrently",
+      formElement: Promise.resolve({}),
+      annotations: { autosubmit: false },
+      execute: () => new Promise((resolve) => resolvers.push(resolve)),
+    };
+    page.webmcp = Object.assign(emitter, { tools: () => [tool] });
+    const registry = createRegistry(page);
+
+    await withControlledTimers(async (timers) => {
+      const first = registry.executeTool("book_table", { guests: 2 });
+      const second = registry.executeTool("book_table", { guests: 4 });
+      let secondSettled = false;
+      void second.then(() => {
+        secondSettled = true;
+      });
+      await flushMicrotasks();
+
+      assert.strictEqual(resolvers.length, 2);
       assert.strictEqual(emitter.listenerCount("toolinvoked"), 2);
-      // In both cases native invocation has started, but human submission has not.
-      emitter.emit("toolinvoked", { tool: tools[0] });
-      emitter.emit("toolinvoked", { tool: tools[1] });
-      const result = await Promise.all(calls);
-      assert.deepStrictEqual(result, ["pending form submission", "pending form submission"]);
-      assert.deepStrictEqual(
-        registry.getToolAttemptMetrics().map((a) => ({
-          functionName: a.functionName,
-          outcome: a.outcome,
-          pendingReason: a.pendingReason,
-        })),
-        [
-          { functionName: "form_a", outcome: "pending", pendingReason: "form-submission" },
-          { functionName: "form_b", outcome: "pending", pendingReason: "form-submission" },
-        ],
-      );
+
+      // A single toolinvoked event must claim only one of the two concurrent calls.
+      emitter.emit("toolinvoked", { id: "call-1", tool });
+      assert.strictEqual(emitter.listenerCount("toolinvoked"), 1);
+      assert.strictEqual(timers.pendingCount, 1);
+
+      timers.fireAll();
+      assert.strictEqual(await first, PENDING_FORM_RESULT);
+      await flushMicrotasks();
+      assert.strictEqual(secondSettled, false, "second call must wait for its own toolinvoked");
+
+      // Second call's own toolinvoked event starts its timer and settles cleanly.
+      emitter.emit("toolinvoked", { id: "call-2", tool });
       assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
-    } finally {
-      global.setTimeout = origSetTimeout;
-      complete.forEach((resolve) => resolve({ status: "Completed", output: "submitted" }));
-      await Promise.all(calls);
-    }
+      assert.strictEqual(timers.pendingCount, 1);
+      timers.fireAll();
+      assert.strictEqual(await second, PENDING_FORM_RESULT);
+      assert.strictEqual(timers.pendingCount, 0);
+    });
+  });
+
+  it("matches same-frame re-registered declarative descriptors while isolating different frames", async () => {
+    const page = new MockBrowserPage();
+    const emitter = new EventEmitter();
+    const mainFrame = { _id: "frame-main" };
+    const otherFrame = { _id: "frame-sub" };
+    const originalTool = {
+      name: "book_table",
+      description: "Original descriptor",
+      frame: mainFrame,
+      formElement: Promise.resolve({}),
+      annotations: { autosubmit: false },
+      execute: () => new Promise(() => {}),
+    };
+    const reRegisteredSameFrame = { ...originalTool };
+    const sameNameDifferentFrame = { ...originalTool, frame: otherFrame };
+    page.webmcp = Object.assign(emitter, { tools: () => [originalTool] });
+    const registry = createRegistry(page);
+
+    await withControlledTimers(async (timers) => {
+      const pending = registry.executeTool("book_table", { guests: 2 });
+      await flushMicrotasks();
+
+      // Same tool name in a different frame must not trigger this call's timer.
+      emitter.emit("toolinvoked", { id: "other-frame", tool: sameNameDifferentFrame });
+      assert.strictEqual(emitter.listenerCount("toolinvoked"), 1);
+      assert.strictEqual(timers.pendingCount, 0);
+
+      // Re-registered descriptor in the same frame matches and starts the timer.
+      emitter.emit("toolinvoked", { id: "same-frame", tool: reRegisteredSameFrame });
+      assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+      assert.strictEqual(timers.pendingCount, 1);
+
+      timers.fireAll();
+      assert.strictEqual(await pending, PENDING_FORM_RESULT);
+    });
   });
 
   it("clears the timer and records completed when a declarative form finishes before timeout", async () => {
@@ -451,19 +645,17 @@ describe("BrowserToolRegistry", () => {
     page.webmcp = Object.assign(emitter, { tools: () => [tool] });
     const registry = createRegistry(page);
 
-    const origSetTimeout = global.setTimeout;
-    try {
-      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 80)) as any;
+    await withControlledTimers(async (timers) => {
       const pending = registry.executeTool("quick_form", { item: "desk" });
-      await sleep(5);
+      await flushMicrotasks();
+      assert.strictEqual(timers.pendingCount, 1);
       // Even if a completed form returns literal "pending form submission", it is completed.
-      resolveExecute({ status: "Completed", output: "pending form submission" });
+      resolveExecute({ status: "Completed", output: PENDING_FORM_RESULT });
       const result = await pending;
-      assert.strictEqual(result, "pending form submission");
-      await sleep(100);
-    } finally {
-      global.setTimeout = origSetTimeout;
-    }
+      assert.strictEqual(result, PENDING_FORM_RESULT);
+      assert.strictEqual(timers.pendingCount, 0, "must clear pending-form timer on completion");
+      assert.strictEqual(timers.clearedCount, 1);
+    });
 
     assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
     const [attempt] = registry.getToolAttemptMetrics();
@@ -491,24 +683,110 @@ describe("BrowserToolRegistry", () => {
     page.webmcp = Object.assign(emitter, { tools: () => [tool] });
     const registry = createRegistry(page);
 
-    const origSetTimeout = global.setTimeout;
-    try {
-      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 80)) as any;
+    await withControlledTimers(async (timers) => {
       const pending = registry.executeTool("broken_form", {});
-      await sleep(5);
+      await flushMicrotasks();
+      assert.strictEqual(timers.pendingCount, 1);
       resolveExecute({ status: "Error", errorText: "validation failed" });
       const result = await pending;
       assert.deepStrictEqual(result, { error: "validation failed" });
-      await sleep(100);
-    } finally {
-      global.setTimeout = origSetTimeout;
-    }
+      assert.strictEqual(timers.pendingCount, 0, "must clear pending-form timer on error");
+      assert.strictEqual(timers.clearedCount, 1);
+    });
 
     assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
     const [attempt] = registry.getToolAttemptMetrics();
     assert.strictEqual(attempt?.outcome, "error");
     assert.strictEqual(attempt?.error, "validation failed");
     assert.strictEqual(typeof attempt?.durationMs, "number");
+  });
+
+  it("formats declarative sync throws and async rejections consistently and cleans up listeners/timers", async () => {
+    const page = new MockBrowserPage();
+    const emitter = new EventEmitter();
+    const controller = new AbortController();
+    let rejectAsync: (err: unknown) => void = () => undefined;
+
+    const syncThrowTool = {
+      name: "sync_throw_form",
+      description: "Throws synchronously",
+      formElement: Promise.resolve({}),
+      annotations: { autosubmit: false },
+      execute: () => {
+        throw new Error("sync boom");
+      },
+    };
+    const asyncRejectTool = {
+      name: "async_reject_form",
+      description: "Rejects after toolinvoked",
+      formElement: Promise.resolve({}),
+      annotations: { autosubmit: false },
+      execute: () => {
+        emitter.emit("toolinvoked", { tool: asyncRejectTool });
+        return new Promise((_resolve, reject) => {
+          rejectAsync = reject;
+        });
+      },
+    };
+    const lateRejectTool = {
+      name: "late_reject_form",
+      description: "Rejects after pending-form timeout",
+      formElement: Promise.resolve({}),
+      annotations: { autosubmit: false },
+      execute: () => {
+        emitter.emit("toolinvoked", { tool: lateRejectTool });
+        return new Promise((_resolve, reject) => {
+          rejectAsync = reject;
+        });
+      },
+    };
+    page.webmcp = Object.assign(emitter, {
+      tools: () => [syncThrowTool, asyncRejectTool, lateRejectTool],
+    });
+    const registry = createRegistry(page);
+
+    const syncResult = await registry.executeToolChecked(
+      "sync_throw_form",
+      {},
+      { signal: controller.signal },
+    );
+    assert.deepStrictEqual(syncResult, {
+      success: false,
+      error: "Tool execution error: sync boom",
+    });
+    assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+    assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);
+
+    await withControlledTimers(async (timers) => {
+      const asyncPending = registry.executeToolChecked(
+        "async_reject_form",
+        {},
+        { signal: controller.signal },
+      );
+      await flushMicrotasks();
+      assert.strictEqual(timers.pendingCount, 1);
+      rejectAsync(new Error("async boom"));
+      assert.deepStrictEqual(await asyncPending, {
+        success: false,
+        error: "Tool execution error: async boom",
+      });
+      assert.strictEqual(timers.pendingCount, 0);
+      assert.strictEqual(timers.clearedCount, 1);
+      assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
+      assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);
+
+      // Late rejection after the pending-form timeout must not surface an unhandled rejection.
+      const latePending = registry.executeToolChecked("late_reject_form", {});
+      await flushMicrotasks();
+      timers.fireAll();
+      assert.deepStrictEqual(await latePending, {
+        success: true,
+        result: PENDING_FORM_RESULT,
+        pendingFormSubmission: true,
+      });
+      rejectAsync(new Error("late rejection after timeout"));
+      await flushMicrotasks();
+    });
   });
 
   it("should propagate isError flag on structured MCP response as failure", async () => {
@@ -719,27 +997,27 @@ describe("BrowserToolRegistry", () => {
     page.webmcp = Object.assign(emitter, { tools: () => [tool] });
 
     const registry = createRegistry(page);
-    const origSetTimeout = global.setTimeout;
-    try {
-      global.setTimeout = ((cb: Function, _ms: number) => origSetTimeout(cb, 20)) as any;
+    await withControlledTimers(async (timers) => {
       const pending = registry.executeTool(
         "book_table",
         { guests: 2 },
         { signal: controller.signal },
       );
-      // Abort before the 20ms form timer fires, then deliver Canceled after it would have fired.
-      await sleep(5);
+      await flushMicrotasks();
+      assert.strictEqual(timers.pendingCount, 1);
+
+      // Abort before the pending-form timer fires, then deliver Canceled.
       controller.abort();
-      await sleep(30);
+      assert.strictEqual(timers.pendingCount, 0);
+      assert.strictEqual(timers.clearedCount, 1);
+      timers.fireAll();
       resolveExecute({ status: "Canceled" });
 
       const result = await pending;
       assert.deepStrictEqual(result, {
         error: 'Tool "book_table" invocation was canceled before it completed',
       });
-    } finally {
-      global.setTimeout = origSetTimeout;
-    }
+    });
 
     assert.strictEqual(emitter.listenerCount("toolinvoked"), 0);
     assert.strictEqual(getEventListeners(controller.signal, "abort").length, 0);

@@ -7,6 +7,7 @@ import puppeteer, { Browser, ChromeReleaseChannel, ConsoleMessage } from "puppet
 import type {
   Frame,
   Page as BrowserPage,
+  WebMCPTool,
   WebMCPToolCall,
   WebMCPToolCallResult,
 } from "puppeteer-core";
@@ -76,11 +77,34 @@ function canceledInvocationError(name: string, errorText?: string): string {
   return detail ? `${base}: ${detail}` : base;
 }
 
+function formatToolExecutionError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return `Tool execution error: ${message}`;
+}
+
+function matchesDeclarativeTool(
+  invokedTool: WebMCPToolCall["tool"] | undefined,
+  target: WebMCPTool,
+): boolean {
+  if (!invokedTool) return false;
+  if (invokedTool === target) return true;
+  // Puppeteer's `invokeTool` addresses a tool by `(frameId, toolName)` and
+  // `#onToolsAdded` replaces the descriptor object on re-registration, so match
+  // the same `(frame, name)` pair when `frame` is present while keeping
+  // different frames and frame-less mocks isolated.
+  return (
+    target.frame !== undefined &&
+    invokedTool.frame === target.frame &&
+    invokedTool.name === target.name
+  );
+}
+
 export class BrowserToolRegistry implements ToolRegistry {
   private currentTools: Tool[] = [];
   private browserConsoleErrors: BrowserConsoleError[] = [];
   private activeToolCalls = new Map<symbol, BrowserConsoleError["toolCalls"][number]>();
   private stopObservingBrowserConsole: (() => void) | undefined;
+  private claimedFormInvocations = new WeakSet<WebMCPToolCall>();
   private toolAttempts: AttemptedToolCallMetric[] = [];
   private nextInvocationSeq = 1;
 
@@ -350,10 +374,17 @@ export class BrowserToolRegistry implements ToolRegistry {
 
           const onToolInvoked = (call: WebMCPToolCall) => {
             if (settled || signal?.aborted) return;
-            // Scope to this registered WebMCPTool descriptor instead of using a
-            // global `once("toolinvoked")` listener, which would be consumed by
-            // any concurrent or unrelated invocation on the page.
-            if (call.tool !== tool) return;
+            // Scope to this registered WebMCPTool descriptor (or its same-frame
+            // re-registration) and claim each `WebMCPToolCall` at most once so
+            // concurrent calls to the same or different tools never consume
+            // each other's `toolinvoked` event.
+            if (
+              !matchesDeclarativeTool(call?.tool, tool) ||
+              this.claimedFormInvocations.has(call)
+            ) {
+              return;
+            }
+            this.claimedFormInvocations.add(call);
             this.page.webmcp.off("toolinvoked", onToolInvoked);
             timer = setTimeout(() => {
               finish({
@@ -371,8 +402,7 @@ export class BrowserToolRegistry implements ToolRegistry {
           try {
             executePromise = options ? tool.execute(args, options) : tool.execute(args);
           } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : String(err);
-            finish({ success: false, error: message });
+            finish({ success: false, error: formatToolExecutionError(err) });
             return;
           }
 
@@ -381,8 +411,7 @@ export class BrowserToolRegistry implements ToolRegistry {
               finish(interpretToolResponse(name, res));
             })
             .catch((err: unknown) => {
-              const message = err instanceof Error ? err.message : String(err);
-              finish({ success: false, error: message });
+              finish({ success: false, error: formatToolExecutionError(err) });
             });
         });
       }
@@ -390,8 +419,7 @@ export class BrowserToolRegistry implements ToolRegistry {
       const res = await (options ? tool.execute(args, options) : tool.execute(args));
       return interpretToolResponse(name, res);
     } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : String(e);
-      return { success: false, error: `Tool execution error: ${message}` };
+      return { success: false, error: formatToolExecutionError(e) };
     }
   }
 
