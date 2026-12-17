@@ -179,6 +179,27 @@ describe("generateConsoleSummaryTable", () => {
     assert.deepStrictEqual(details, [`${"x".repeat(57)}...`, "Execution error"]);
   });
 
+  it("annotates failed rows with (step-limit) when the agent loop hit maxSteps", () => {
+    const table = generateConsoleSummaryTable({
+      results: [
+        {
+          runIndex: 1,
+          stepIndex: 1,
+          test: { name: "Capped", expectedCall: [{ functionName: "func1" }] },
+          response: { missing: "Did not execute this step" },
+          outcome: "fail",
+          termination: "step-limit",
+        },
+      ],
+      passCount: 0,
+    });
+
+    const details = Array.from(table as any)
+      .filter((row: any) => Array.isArray(row) && row.length > 1)
+      .map((row: any) => cleanAnsi(row[4]));
+    assert.deepStrictEqual(details, ["No tool called (step-limit)"]);
+  });
+
   it("says no tool was called when the agent only replied with text or never reached a step", () => {
     const failedRow = (name: string, response: unknown) => ({
       runIndex: 1,

@@ -11,6 +11,7 @@ import {
   SimulationEndReason,
   SimulationVerdict,
 } from "../types/simulations.js";
+import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { ConversationResult } from "./conversation.js";
 import { JUDGE_SYSTEM_PROMPT } from "./prompts.js";
 import { ToolCallOutcome } from "./toolSequence.js";
@@ -201,11 +202,14 @@ export async function judgeSimulation(
     expectedLabelSet.add(label);
   }
 
+  const providerOptions = getOpenAIResponsesProviderOptions(model);
+
   const generated = await generateObject({
     model,
     schema: verdictSchema,
     system: JUDGE_SYSTEM_PROMPT,
     prompt: buildJudgePrompt(request),
+    ...(providerOptions ? { providerOptions } : {}),
     ...(abortSignal ? { abortSignal } : {}),
   });
 

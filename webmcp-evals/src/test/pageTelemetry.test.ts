@@ -107,6 +107,24 @@ describe("normalizeWebMcpResult", () => {
       { error: "Tool threw TypeError" },
     );
 
+    assert.deepStrictEqual(
+      normalizeWebMcpResult("search", {
+        status: "Canceled",
+      }),
+      { error: 'Tool "search" invocation was canceled before it completed' },
+    );
+
+    assert.deepStrictEqual(
+      normalizeWebMcpResult("search", {
+        status: "Canceled",
+        errorText: "Navigation interrupted tool",
+      }),
+      {
+        error:
+          'Tool "search" invocation was canceled before it completed: Navigation interrupted tool',
+      },
+    );
+
     assert.strictEqual(normalizeWebMcpResult("ping", { status: "Completed" }), "Success");
   });
 });
@@ -387,6 +405,39 @@ describe("PageToolCallRecorder", () => {
       );
     } finally {
       warn.mock.restore();
+      recorder.dispose();
+    }
+  });
+
+  it("records canceled tool invocations as errors and clears active console attribution", () => {
+    const page = new FakeWebMcpPage();
+    const recorder = PageToolCallRecorder.attach(page as unknown as Page);
+
+    try {
+      recorder.markTurnStart();
+      page.invoke("call-cancel", "addToCart", { itemId: "sku-9" });
+      page.respond("call-cancel", "Canceled");
+      // Console error after cancellation should not be attributed to the canceled call.
+      page.emitConsoleError("Unrelated later error");
+
+      const turn = recorder.flushTurn("Canceled.");
+      assert.deepStrictEqual(turn.toolCalls, [
+        {
+          functionName: "addToCart",
+          args: { itemId: "sku-9" },
+          result: { error: 'Tool "addToCart" invocation was canceled before it completed' },
+        },
+      ]);
+
+      const [attempt] = recorder.getToolAttemptMetrics();
+      assert.strictEqual(attempt?.outcome, "error");
+      assert.strictEqual(
+        attempt?.error,
+        'Tool "addToCart" invocation was canceled before it completed',
+      );
+      assert.strictEqual(typeof attempt?.durationMs, "number");
+      assert.deepStrictEqual(recorder.getBrowserConsoleErrors(), []);
+    } finally {
       recorder.dispose();
     }
   });

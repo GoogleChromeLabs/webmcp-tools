@@ -15,7 +15,8 @@ import {
   runSmokeCommand,
   runAnalyzeCommand,
 } from "../commands/index.js";
-import type { ConfirmPolicy } from "../types/config.js";
+import { parseOpenAIApi } from "../evaluator/models.js";
+import type { ConfirmPolicy, OpenAIApi } from "../types/config.js";
 import type { VerdictEvaluator } from "../types/simulations.js";
 
 const require = createRequire(import.meta.url);
@@ -68,6 +69,14 @@ function unitInterval(value: string): number {
   return parsed;
 }
 
+function parseOpenAIApiOption(value: string): OpenAIApi {
+  try {
+    return parseOpenAIApi(value);
+  } catch {
+    throw new InvalidArgumentError('Expected one of: "chat-completions", "responses".');
+  }
+}
+
 function addExtensionOptions(command: Command): Command {
   return command
     .option(
@@ -105,6 +114,11 @@ program
 // Global options shared across commands
 program
   .option("-m, --model <model>", "Model identifier", "gemini-3.5-flash")
+  .option(
+    "--openai-api <transport>",
+    "OpenAI API transport for openai: models: chat-completions (default) or responses (env: WEBMCP_EVALS_OPENAI_API)",
+    parseOpenAIApiOption,
+  )
   .option("-r, --runs <number>", "Number of runs per test case", (v) => parseInt(v, 10), 1)
   .option("--max-steps <number>", "Maximum agent step count", (v) => parseInt(v, 10))
   .option("--reporter <reporters...>", "Reporters to use (console, json, html)", [

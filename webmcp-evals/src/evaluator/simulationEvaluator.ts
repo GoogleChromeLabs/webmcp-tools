@@ -214,6 +214,7 @@ function resolveOne(config: SimulationConfig, modelId: string): LanguageModel {
   return getModel({
     model: modelId,
     ...(carriesProvider ? {} : { provider: config.provider }),
+    ...(config.openaiApi ? { openaiApi: config.openaiApi } : {}),
   });
 }
 

@@ -220,6 +220,8 @@
     }
 
     function selectSlot(t) {
+      const list = state.selectedDate ? (AVAILABILITY[state.selectedDate] || []) : [];
+      if (!list.includes(t)) return;
       state.selectedSlot = t;
       state.confirmed = null;
       successEl.classList.remove("is-visible");
@@ -438,6 +440,12 @@
     },
     annotations: { readOnlyHint: false },
     async execute({ date, time, name, email }) {
+      // Reject before mutating the widget so an unavailable slot cannot clear
+      // a prior confirmation or drive the UI into a booked state.
+      const available = AVAILABILITY[date] || [];
+      if (!available.includes(time)) {
+        return { ok: false, error: "Slot unavailable or input invalid." };
+      }
       widgetWith.jumpToMonth(new Date(date + "T00:00"));
       widgetWith.selectDate(date);
       widgetWith.selectSlot(time);

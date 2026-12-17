@@ -24,9 +24,11 @@ import { BrowserConsoleError, LlmTokenUsage, TrajectoryStep } from "../types/eva
 import { Tool, ToolCall } from "../types/tools.js";
 import { BrowserToolRegistry } from "../evaluator/browser.js";
 import { mapJsonSchemaToVercelTools } from "../evaluator/mappers.js";
+import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
+import { toTrajectoryStep } from "../utils/trajectory.js";
 
 export type AgentTurnProgress = {
   text: string;
@@ -110,13 +112,12 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
     registry instanceof BrowserToolRegistry ? registry.getBrowserConsoleErrors() : undefined;
 
   const asTrajectory = (steps: any[]): TrajectoryStep[] =>
-    steps.map((step, index) => ({
-      text: step.text,
-      reasoningText: step.reasoningText,
-      toolCalls: step.toolCalls,
-      toolResults: step.toolResults,
-      availableTools: availableToolsPerStep[index] || [],
-    }));
+    steps.map((step, index) =>
+      toTrajectoryStep(step, {
+        availableTools: availableToolsPerStep[index] || [],
+        fallback: stepsHistory[index],
+      }),
+    );
 
   try {
     const executableTools: Record<string, any> = {};
@@ -124,32 +125,29 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       for (const key of Object.keys(executableTools)) delete executableTools[key];
       Object.assign(
         executableTools,
-        // Deliberately no abort signal here: ToolRegistry.executeTool has no
-        // cancellation contract. Aborting the model prevents further agent work,
-        // but cannot promise to stop a page tool that has already started.
+        // Deliberately no abort signal here: aborting the model prevents
+        // further agent work while letting any in-flight attempt stay `pending`
+        // in case metrics instead of settling as a protocol `error`.
         mapJsonSchemaToVercelTools(tools, (fnName, args) => registry.executeTool(fnName, args)),
       );
     };
     rebuildTools(registry.getCurrentTools());
 
+    const providerOptions = getOpenAIResponsesProviderOptions(model);
+
     const agent = new ToolLoopAgent({
       model,
       tools: executableTools,
       instructions: request.systemPrompt ?? SYSTEM_PROMPT,
-      // The browser eval path leaves this to the SDK's default. A simulation
-      // runs one of these per turn and several turns per case, so an agent
-      // that will not stop costs real money as well as time.
+      ...(providerOptions ? { providerOptions } : {}),
+      // A simulation runs one of these per turn and several turns per case, so
+      // cap each turn explicitly rather than falling back to the 20-step default.
       stopWhen: stepCountIs(maxSteps),
       onStepFinish: (event: any) => {
         if (event.usage) {
           stepUsages.push(event.usage);
         }
-        stepsHistory.push({
-          text: event.text,
-          reasoningText: event.reasoningText,
-          toolCalls: event.toolCalls,
-          toolResults: event.toolResults,
-        });
+        stepsHistory.push(toTrajectoryStep(event));
         const progressTokenUsage = extractTokenUsage(undefined, stepUsages);
         onProgress?.({
           text: stepsHistory

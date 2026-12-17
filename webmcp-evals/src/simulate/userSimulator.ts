@@ -4,6 +4,7 @@
  */
 
 import { generateText, LanguageModel, ModelMessage } from "ai";
+import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { END_CONVERSATION_MARKER, userSimulatorSystemPrompt } from "./prompts.js";
 
 /**
@@ -75,10 +76,12 @@ export async function simulateUserTurn(
   abortSignal?: AbortSignal,
 ): Promise<UserTurnResult> {
   const { system, messages } = buildUserSimulatorMessages(request);
+  const providerOptions = getOpenAIResponsesProviderOptions(model);
   const generated = await generateText({
     model,
     system,
     messages,
+    ...(providerOptions ? { providerOptions } : {}),
     ...(abortSignal ? { abortSignal } : {}),
   });
   return parseSimulatedUserReply(generated.text || "");
