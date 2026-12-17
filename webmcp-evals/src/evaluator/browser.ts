@@ -7,6 +7,7 @@ import puppeteer, { Browser, ChromeReleaseChannel, ConsoleMessage } from "puppet
 import type {
   Frame,
   Page as BrowserPage,
+  WebMCPTool,
   WebMCPToolCall,
   WebMCPToolCallResult,
 } from "puppeteer-core";
@@ -40,6 +41,11 @@ export async function launchBrowser(
 /** Result of a declarative form tool that is still waiting for a human to submit it. */
 export const PENDING_FORM_RESULT = "pending form submission";
 
+/** Keep internal lifecycle state separate from arbitrary tool output. */
+export type BrowserToolExecutionOutcome =
+  | { success: true; result: any; pendingFormSubmission?: true }
+  | { success: false; error: string };
+
 /** Default quiet window with no tool changes before `waitForToolsToSettle` resolves. */
 const DEFAULT_SETTLE_QUIET_MS = 250;
 /** Default upper bound for `waitForToolsToSettle`. */
@@ -71,11 +77,34 @@ function canceledInvocationError(name: string, errorText?: string): string {
   return detail ? `${base}: ${detail}` : base;
 }
 
+function formatToolExecutionError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return `Tool execution error: ${message}`;
+}
+
+function matchesDeclarativeTool(
+  invokedTool: WebMCPToolCall["tool"] | undefined,
+  target: WebMCPTool,
+): boolean {
+  if (!invokedTool) return false;
+  if (invokedTool === target) return true;
+  // Puppeteer's `invokeTool` addresses a tool by `(frameId, toolName)` and
+  // `#onToolsAdded` replaces the descriptor object on re-registration, so match
+  // the same `(frame, name)` pair when `frame` is present while keeping
+  // different frames and frame-less mocks isolated.
+  return (
+    target.frame !== undefined &&
+    invokedTool.frame === target.frame &&
+    invokedTool.name === target.name
+  );
+}
+
 export class BrowserToolRegistry implements ToolRegistry {
   private currentTools: Tool[] = [];
   private browserConsoleErrors: BrowserConsoleError[] = [];
   private activeToolCalls = new Map<symbol, BrowserConsoleError["toolCalls"][number]>();
   private stopObservingBrowserConsole: (() => void) | undefined;
+  private claimedFormInvocations = new WeakSet<WebMCPToolCall>();
   private toolAttempts: AttemptedToolCallMetric[] = [];
   private nextInvocationSeq = 1;
 
@@ -230,7 +259,7 @@ export class BrowserToolRegistry implements ToolRegistry {
     name: string,
     args: Record<string, unknown> = {},
     options?: ExecuteToolOptions,
-  ): Promise<{ success: true; result: any } | { success: false; error: string }> {
+  ): Promise<BrowserToolExecutionOutcome> {
     const stopCollecting = this.startCollectingBrowserConsoleErrors(name, args);
     try {
       return await this.executeToolWithoutConsoleCapture(name, args, options);
@@ -291,7 +320,7 @@ export class BrowserToolRegistry implements ToolRegistry {
     name: string,
     args: Record<string, unknown> = {},
     options?: ExecuteToolOptions,
-  ): Promise<{ success: true; result: any } | { success: false; error: string }> {
+  ): Promise<BrowserToolExecutionOutcome> {
     try {
       const tools = this.page.webmcp.tools() || [];
       const tool = tools.find((t) => t.name === name);
@@ -314,10 +343,9 @@ export class BrowserToolRegistry implements ToolRegistry {
       }
 
       if (isDeclarativeWithoutAutosubmit) {
-        return await new Promise<
-          { success: true; result: any } | { success: false; error: string }
-        >((resolve) => {
+        return await new Promise<BrowserToolExecutionOutcome>((resolve) => {
           let timer: NodeJS.Timeout | null = null;
+          let settled = false;
           const signal = options?.signal;
 
           const clearPendingWait = () => {
@@ -333,42 +361,57 @@ export class BrowserToolRegistry implements ToolRegistry {
             signal?.removeEventListener("abort", onAbort);
           };
 
+          const finish = (outcome: BrowserToolExecutionOutcome) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(outcome);
+          };
+
           const onAbort = () => {
             clearPendingWait();
           };
 
           const onToolInvoked = (call: WebMCPToolCall) => {
-            if (signal?.aborted) return;
-            if (!call.tool || call.tool.name === name) {
-              timer = setTimeout(() => {
-                cleanup();
-                resolve({ success: true, result: PENDING_FORM_RESULT });
-              }, 1000);
+            if (settled || signal?.aborted) return;
+            // Scope to this registered WebMCPTool descriptor (or its same-frame
+            // re-registration) and claim each `WebMCPToolCall` at most once so
+            // concurrent calls to the same or different tools never consume
+            // each other's `toolinvoked` event.
+            if (
+              !matchesDeclarativeTool(call?.tool, tool) ||
+              this.claimedFormInvocations.has(call)
+            ) {
+              return;
             }
+            this.claimedFormInvocations.add(call);
+            this.page.webmcp.off("toolinvoked", onToolInvoked);
+            timer = setTimeout(() => {
+              finish({
+                success: true,
+                result: PENDING_FORM_RESULT,
+                pendingFormSubmission: true,
+              });
+            }, 1000);
           };
 
-          this.page.webmcp.once("toolinvoked", onToolInvoked);
+          this.page.webmcp.on("toolinvoked", onToolInvoked);
           signal?.addEventListener("abort", onAbort, { once: true });
 
           let executePromise: Promise<WebMCPToolCallResult>;
           try {
             executePromise = options ? tool.execute(args, options) : tool.execute(args);
           } catch (err: unknown) {
-            cleanup();
-            const message = err instanceof Error ? err.message : String(err);
-            resolve({ success: false, error: message });
+            finish({ success: false, error: formatToolExecutionError(err) });
             return;
           }
 
           executePromise
             .then((res: WebMCPToolCallResult) => {
-              cleanup();
-              resolve(interpretToolResponse(name, res));
+              finish(interpretToolResponse(name, res));
             })
             .catch((err: unknown) => {
-              cleanup();
-              const message = err instanceof Error ? err.message : String(err);
-              resolve({ success: false, error: message });
+              finish({ success: false, error: formatToolExecutionError(err) });
             });
         });
       }
@@ -376,8 +419,7 @@ export class BrowserToolRegistry implements ToolRegistry {
       const res = await (options ? tool.execute(args, options) : tool.execute(args));
       return interpretToolResponse(name, res);
     } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : String(e);
-      return { success: false, error: `Tool execution error: ${message}` };
+      return { success: false, error: formatToolExecutionError(e) };
     }
   }
 
@@ -420,7 +462,7 @@ export class BrowserToolRegistry implements ToolRegistry {
     // A declarative form that waits to be submitted has not run its handler. The time
     // until the registry answered for it is the registry's own wait, not the tool's.
     settle(
-      outcome.success && outcome.result === PENDING_FORM_RESULT
+      outcome.success && outcome.pendingFormSubmission
         ? { outcome: "pending", pendingReason: "form-submission" }
         : { ...attemptOutcomeOf(outcome), durationMs: Math.round(performance.now() - startedAt) },
     );
