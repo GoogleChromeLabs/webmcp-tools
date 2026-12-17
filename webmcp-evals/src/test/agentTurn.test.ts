@@ -6,6 +6,7 @@
 import * as assert from "node:assert";
 import { describe, it } from "node:test";
 import * as ai from "ai";
+import { MockLanguageModelV3 } from "ai/test";
 import type { SettleToolsOptions, ToolRegistry } from "../evaluator/toolRegistry.js";
 import { runAgentTurn } from "../simulate/agentTurn.js";
 
@@ -31,7 +32,7 @@ describe("runAgentTurn", () => {
     let captured: any = null;
     t.mock.method(ai.ToolLoopAgent.prototype, "generate", async (options: any) => {
       captured = options;
-      return { steps: [], text: "Sure.", response: { messages: [] } };
+      return { steps: [], text: "Sure.", responseMessages: [] };
     });
 
     const history = [
@@ -54,7 +55,7 @@ describe("runAgentTurn", () => {
       steps: [],
       text: "Added.",
       responseMessages: generatedMessages,
-      response: { messages: generatedMessages },
+      response: { messages: [{ role: "assistant", content: "Added." }] },
     }));
 
     const result = await runAgentTurn(turn());
@@ -63,70 +64,127 @@ describe("runAgentTurn", () => {
     assert.strictEqual(result.text, "Added.");
   });
 
-  it("preserves tool call and result when the turn ends with assistant text", async (t) => {
-    // AI SDK: response.messages is the final step only; responseMessages keeps
-    // every step. A cart id must survive into the next turn's history.
-    const fullHistory = [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "tool-call",
-            toolCallId: "call-cart-42",
-            toolName: "addToCart",
-            input: { productId: "cart-42" },
-          },
-        ],
+  it("preserves tool call and result through the real AI SDK loop into the next turn", async () => {
+    // Runs the real ToolLoopAgent against a scripted MockLanguageModelV3 (no
+    // generate() stub) so the test exercises AI SDK 7's responseMessages vs
+    // final-step-only response.messages directly.
+    const promptsReceived: unknown[][] = [];
+    const usage = {
+      inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 5, text: 5, reasoning: 0 },
+    };
+    let callCount = 0;
+    const scriptedModel = new MockLanguageModelV3({
+      doGenerate: async (options) => {
+        promptsReceived.push(options.prompt);
+        callCount++;
+        if (callCount === 1) {
+          return {
+            content: [
+              {
+                type: "tool-call",
+                toolCallId: "call-cart-42",
+                toolName: "addToCart",
+                input: JSON.stringify({ productId: "cart-42" }),
+              },
+            ],
+            finishReason: { unified: "tool-calls", raw: "tool_calls" },
+            usage,
+            warnings: [],
+          };
+        }
+        if (callCount === 2) {
+          return {
+            content: [{ type: "text", text: "Added cart-42 to your cart." }],
+            finishReason: { unified: "stop", raw: "stop" },
+            usage,
+            warnings: [],
+          };
+        }
+        return {
+          content: [{ type: "text", text: "Your cart id is cart-42." }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage,
+          warnings: [],
+        };
       },
-      {
-        role: "tool",
-        content: [
-          {
-            type: "tool-result",
-            toolCallId: "call-cart-42",
-            toolName: "addToCart",
-            output: { type: "json", value: { ok: true, cartId: "cart-42" } },
-          },
-        ],
-      },
-      { role: "assistant", content: "Added cart-42 to your cart." },
-    ];
-    const finalStepOnly = [{ role: "assistant", content: "Added cart-42 to your cart." }];
-    t.mock.method(ai.ToolLoopAgent.prototype, "generate", async () => ({
-      steps: [
+    });
+
+    const cartRegistry: ToolRegistry = {
+      getCurrentTools: () => [
         {
-          text: "",
-          toolCalls: [
-            {
-              toolName: "addToCart",
-              toolCallId: "call-cart-42",
-              input: { productId: "cart-42" },
-            },
-          ],
-          toolResults: [
-            {
-              toolName: "addToCart",
-              toolCallId: "call-cart-42",
-              result: { ok: true, cartId: "cart-42" },
-            },
-          ],
+          functionName: "addToCart",
+          description: "Adds an item to the cart",
+          parameters: {
+            type: "object",
+            properties: { productId: { type: "string" } },
+            required: ["productId"],
+          },
         },
-        { text: "Added cart-42 to your cart.", toolCalls: [], toolResults: [] },
       ],
-      text: "Added cart-42 to your cart.",
-      responseMessages: fullHistory,
-      response: { messages: finalStepOnly },
-    }));
+      executeTool: async (name, args) => {
+        assert.strictEqual(name, "addToCart");
+        assert.deepStrictEqual(args, { productId: "cart-42" });
+        return { ok: true, cartId: "cart-42" };
+      },
+    };
 
-    const result = await runAgentTurn(turn());
+    const turn1Messages = [{ role: "user" as const, content: "Add cart-42 to my cart." }];
+    const turn1 = await runAgentTurn({
+      messages: turn1Messages,
+      registry: cartRegistry,
+      model: scriptedModel,
+      maxSteps: 6,
+    });
 
-    assert.deepStrictEqual(result.responseMessages, fullHistory);
-    assert.strictEqual(result.responseMessages.length, 3);
-    assert.notDeepStrictEqual(
-      result.responseMessages,
-      finalStepOnly,
-      "must not keep only the final-step response.messages",
+    assert.strictEqual(turn1.error, undefined);
+    assert.strictEqual(turn1.text, "Added cart-42 to your cart.");
+    assert.strictEqual(turn1.steps.length, 2);
+    assert.deepStrictEqual(
+      turn1.responseMessages.map((m) => m.role),
+      ["assistant", "tool", "assistant"],
     );
+
+    const toolCallPart = (turn1.responseMessages[0]?.content as any[])?.find(
+      (p) => p.type === "tool-call",
+    );
+    assert.strictEqual(toolCallPart?.toolCallId, "call-cart-42");
+    assert.strictEqual(toolCallPart?.toolName, "addToCart");
+
+    const toolResultPart = (turn1.responseMessages[1]?.content as any[])?.find(
+      (p) => p.type === "tool-result",
+    );
+    assert.strictEqual(toolResultPart?.toolCallId, "call-cart-42");
+    assert.deepStrictEqual(toolResultPart?.output, {
+      type: "json",
+      value: { ok: true, cartId: "cart-42" },
+    });
+
+    // Feed Turn 1's responseMessages into Turn 2 (mirroring conversation.ts)
+    // and verify the model actually receives the prior tool call and result
+    // without duplicating Turn 1's user message.
+    const turn2 = await runAgentTurn({
+      messages: [
+        ...turn1Messages,
+        ...turn1.responseMessages,
+        { role: "user" as const, content: "What was the cart id?" },
+      ],
+      registry: cartRegistry,
+      model: scriptedModel,
+      maxSteps: 6,
+    });
+
+    assert.strictEqual(turn2.error, undefined);
+    assert.strictEqual(turn2.text, "Your cart id is cart-42.");
+    assert.strictEqual(promptsReceived.length, 3);
+
+    const turn2Prompt = promptsReceived[2] as Array<{ role: string; content: unknown }>;
+    assert.deepStrictEqual(
+      turn2Prompt.map((m) => m.role),
+      ["system", "user", "assistant", "tool", "assistant", "user"],
+    );
+    assert.match(JSON.stringify(turn2Prompt[3]), /call-cart-42/);
+    assert.match(JSON.stringify(turn2Prompt[3]), /cart-42/);
   });
 
   it("pairs each tool call with its own result when one tool is called twice", async (t) => {
@@ -145,7 +203,7 @@ describe("runAgentTurn", () => {
         },
       ],
       text: "Both added.",
-      response: { messages: [] },
+      responseMessages: [],
     }));
 
     const result = await runAgentTurn(turn());
@@ -203,7 +261,7 @@ describe("runAgentTurn", () => {
     let captured: any = null;
     t.mock.method(ai.ToolLoopAgent.prototype, "generate", async (options: any) => {
       captured = options;
-      return { steps: [], text: "", response: { messages: [] } };
+      return { steps: [], text: "", responseMessages: [] };
     });
 
     const controller = new AbortController();
@@ -216,7 +274,7 @@ describe("runAgentTurn", () => {
     let captured: any = null;
     t.mock.method(ai.ToolLoopAgent.prototype, "generate", async (options: any) => {
       captured = options;
-      return { steps: [], text: "", response: { messages: [] } };
+      return { steps: [], text: "", responseMessages: [] };
     });
 
     await runAgentTurn(turn());
@@ -264,7 +322,7 @@ describe("runAgentTurn", () => {
           { text: "Filtered.", toolCalls: [], toolResults: [] },
         ],
         text: "Filtered.",
-        response: { messages: [] },
+        responseMessages: [],
       };
     });
 
@@ -306,7 +364,7 @@ describe("runAgentTurn", () => {
 
     t.mock.method(ai.ToolLoopAgent.prototype, "generate", async function (this: any) {
       await this.settings.prepareStep({ stepNumber: 1, steps: [{}] });
-      return { steps: [], text: "", response: { messages: [] } };
+      return { steps: [], text: "", responseMessages: [] };
     });
 
     const result = await runAgentTurn(
@@ -345,7 +403,7 @@ describe("runAgentTurn", () => {
         ],
         text: "Done.",
         usage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 },
-        response: { messages: [] },
+        responseMessages: [],
       };
     });
 

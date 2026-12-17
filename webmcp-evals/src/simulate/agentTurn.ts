@@ -187,7 +187,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       text: generated.text || "",
       steps: asTrajectory(rawSteps),
       toolCalls: collectToolCalls(rawSteps),
-      // Prefer the SDK's accumulated responseMessages (all steps). `response.messages`
+      // Use the SDK's accumulated responseMessages (all steps). `response.messages`
       // is only the final step; using it drops earlier tool calls/results from the
       // next turn's history after a turn that ends in assistant text.
       responseMessages: generated.responseMessages ?? [],
