@@ -11,6 +11,30 @@ import { makeSignaturePreservingFetch } from "./googleThoughtSignatures.js";
 
 const VALID_OPENAI_APIS: ReadonlySet<OpenAIApi> = new Set(["chat-completions", "responses"]);
 
+const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1";
+
+/**
+ * Normalizes `OLLAMA_HOST` into an OpenAI-compatible base URL ending in `/v1`.
+ *
+ * `OLLAMA_HOST` is also the standard environment variable for the `ollama` CLI,
+ * which omits `/v1` (e.g. `http://localhost:11434` or `127.0.0.1:11434`).
+ * Appending `/v1` when absent avoids hitting `/chat/completions` instead of
+ * `/v1/chat/completions`, while preserving explicit `/v1` URLs.
+ */
+export function resolveOllamaBaseURL(rawHost?: string): string {
+  const trimmed = rawHost?.trim();
+  if (!trimmed) {
+    return DEFAULT_OLLAMA_BASE_URL;
+  }
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+    ? trimmed
+    : trimmed.startsWith(":")
+      ? `http://127.0.0.1${trimmed}`
+      : `http://${trimmed}`;
+  const normalized = withScheme.replace(/\/+$/, "");
+  return normalized.endsWith("/v1") ? normalized : `${normalized}/v1`;
+}
+
 /**
  * Parses and validates an explicit OpenAI API transport value.
  */
@@ -116,7 +140,7 @@ export function getModel(config: { model?: string; provider?: string; openaiApi?
 
   if (config.provider === "ollama" || modelId.startsWith("ollama:")) {
     const ollama = createOpenAI({
-      baseURL: process.env.OLLAMA_HOST || "http://127.0.0.1:11434/v1",
+      baseURL: resolveOllamaBaseURL(process.env.OLLAMA_HOST),
       apiKey: "ollama", // Required by standard but ignored by Ollama locally
     });
     // Ollama's OpenAI compatibility surface implements /v1/chat/completions,

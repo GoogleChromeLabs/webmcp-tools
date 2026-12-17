@@ -48,7 +48,7 @@ src/
    GOOGLE_AI=your_gemini_api_key
    OPENAI_API_KEY=your_openai_api_key
    ANTHROPIC_API_KEY=your_anthropic_api_key
-   # OLLAMA_HOST=http://127.0.0.1:11434/v1
+   # OLLAMA_HOST=http://localhost:11434
 
    # Optional: override the provider endpoint (useful for corporate LLM
    # gateways or self-hosted, OpenAI-compatible services).
