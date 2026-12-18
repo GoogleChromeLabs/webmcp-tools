@@ -3,19 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { LanguageModel } from "ai";
 import { Config, WebmcpConfig } from "../types/config.js";
-import { CaseRunMetrics, Eval, TestResult, TestResults } from "../types/evals.js";
+import { CaseRunMetrics, Eval, TestResult, TestResults, TrajectoryStep } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
 import { evaluateExecutionTrajectory } from "../utils.js";
-import { Backend, RunEvent } from "../backends/index.js";
+import { type LocalEvalResult, type RunEvent, runLocalEval } from "./agentRunner.js";
 import {
   buildCaseRunMetrics,
   type CaseLlmMetrics,
   scoreTrajectoryMetrics,
   summarizeCaseMetrics,
 } from "./caseMetrics.js";
+import { collectSchemaProjectionsForTools } from "./mappers.js";
 import { MockResolver } from "./mockResolver.js";
-import { LocalToolRegistry } from "./toolRegistry.js";
+import { getModel } from "./models.js";
+import { LocalToolRegistry, type ToolRegistry } from "./toolRegistry.js";
+
+export type LocalEvalDependencies = {
+  model?: LanguageModel;
+  runLocalCase?: (test: Eval, registry: ToolRegistry) => Promise<LocalEvalResult>;
+};
 
 interface LocalCaseOutcome {
   rows: TestResult[];
@@ -26,14 +34,28 @@ interface LocalCaseOutcome {
 
 export async function executeLocalEvals(
   tests: Array<Eval>,
-  backend: Backend,
   tools: Array<Tool>,
   config: Config | WebmcpConfig,
   onEvent?: (event: RunEvent) => void,
+  dependencies: LocalEvalDependencies = {},
 ): Promise<TestResults> {
   const runs = config.runs || 1;
   const rawConcurrency = "concurrency" in config && config.concurrency ? config.concurrency : 1;
   const concurrency = Math.max(1, Math.floor(rawConcurrency));
+
+  const runCase =
+    dependencies.runLocalCase ??
+    (() => {
+      const model = dependencies.model ?? getModel(config);
+      return (test: Eval, registry: ToolRegistry) =>
+        runLocalEval(test, registry, {
+          model,
+          maxSteps: config.maxSteps,
+          debug: config.debug,
+          systemPrompt: config.systemPrompt,
+          today: config.today,
+        });
+    })();
 
   const jobs: Array<{ runIndex: number; test: Eval }> = [];
   for (let r = 0; r < runs; r++) {
@@ -46,7 +68,7 @@ export async function executeLocalEvals(
     onEvent({
       type: "start",
       total: jobs.length,
-      message: `Running evals using ${backend.describe()} (${runs} runs)`,
+      message: `Running evals with model: ${config.model} (${runs} runs)`,
     });
   }
 
@@ -57,6 +79,7 @@ export async function executeLocalEvals(
     const { runIndex, test } = job;
     const caseStartedAt = performance.now();
     let llm: CaseLlmMetrics | undefined;
+    let partialTrajectory: TrajectoryStep[] | undefined;
     let toolCalls: number | undefined;
     let trajectoryMetrics: { callEfficiency?: number; argumentAccuracy?: number } | undefined;
     let metrics: CaseRunMetrics | undefined;
@@ -79,8 +102,9 @@ export async function executeLocalEvals(
     try {
       const resolver = new MockResolver(test.expectedCall, test.mocks);
       const registry = new LocalToolRegistry(tools, resolver);
-      const response = await backend.executeLocalEvals(test, registry);
+      const response = await runCase(test, registry);
       llm = response;
+      partialTrajectory = response.steps;
 
       if (response.error) {
         throw response.error;
@@ -116,6 +140,7 @@ export async function executeLocalEvals(
           test,
           response: null,
           outcome: "pass",
+          ...(response.termination ? { termination: response.termination } : {}),
           trajectory: recordedTrajectory,
           metrics: caseMetrics(),
           runIndex,
@@ -142,6 +167,7 @@ export async function executeLocalEvals(
             response: traj.actual,
             outcome: traj.outcome,
             ...(traj.failureReason ? { failureReason: traj.failureReason } : {}),
+            ...(response.termination ? { termination: response.termination } : {}),
             trajectory: recordedTrajectory,
             metrics: caseMetrics(),
             runIndex,
@@ -180,6 +206,8 @@ export async function executeLocalEvals(
         response: null as any,
         outcome: "error",
         error: message,
+        termination: "error",
+        ...(partialTrajectory?.length ? { trajectory: partialTrajectory } : {}),
         metrics: caseMetrics(),
         runIndex,
         stepIndex: rows.length + 1,
@@ -230,6 +258,9 @@ export async function executeLocalEvals(
   }
 
   const caseMetricsSummary = summarizeCaseMetrics(testResults);
+  // Compute stripped oneOf/anyOf paths deterministically from the static tool
+  // definitions without mutating the caller's Tool objects.
+  const schemaProjections = collectSchemaProjectionsForTools(tools);
   return {
     results: testResults,
     testCount: jobs.length,
@@ -237,5 +268,6 @@ export async function executeLocalEvals(
     failCount,
     errorCount,
     ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
+    ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
   };
 }

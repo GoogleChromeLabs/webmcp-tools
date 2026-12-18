@@ -13,7 +13,7 @@ A TypeScript evaluation framework and CLI for testing a website's WebMCP tools (
   - **`browser`**: Runs live evaluations against WebMCP tools exposed on web pages via Puppeteer, with the built-in agent or a Chrome extension agent (`--extension`).
   - **`smoke`**: Executes concrete expected tool calls against a live page without an LLM or API key.
   - **`simulate`**: Lets a simulated user converse with an agent (built-in or `--extension`) on a live page, then checks the final DOM, an optional LLM judge, or both.
-- **Model Backends**: Supports `@google/genai` (`gemini`), Ollama (`ollama`), and Vercel AI SDK (`vercel`).
+- **Model Providers**: Powered by the AI SDK; supports Google Gemini (default or `google:`), OpenAI (`openai:`), Anthropic (`anthropic:`), and local Ollama (`ollama:`) via `--model` prefixes.
 - **Reporters**: Supports `console`, `json`, and `html` output to the `.evals` directory.
 - **Constraint-Based Matching**: Matches expected tool calls using regex patterns, numerical ranges, type checks, and orderings (`ordered` and `unordered`).
 
@@ -25,8 +25,7 @@ src/
 │   └── webmcp-evals.ts      # Main CLI entrypoint
 ├── commands/
 │   └── index.ts             # Command handlers (local and browser)
-├── backends/                # LLM execution backends (Gemini, Vercel AI SDK, Ollama)
-├── evaluator/               # Core evaluation orchestration and browser automation
+├── evaluator/               # Core evaluation orchestration, AI SDK runner, and browser automation
 ├── extension/               # Chrome extension agent support (--extension)
 ├── matcher.ts               # Argument matching and trajectory evaluation engine
 ├── report/                  # HTML report templates and rendering
@@ -56,6 +55,10 @@ src/
    # OPENAI_BASE_URL=https://your-proxy.example.com/v1
    # ANTHROPIC_BASE_URL=https://your-proxy.example.com/anthropic
    # GOOGLE_GENERATIVE_AI_BASE_URL=https://your-proxy.example.com/google
+
+   # Optional: select the OpenAI API transport for `openai:` models
+   # (`chat-completions` by default, or `responses` for models that require /v1/responses).
+   # WEBMCP_EVALS_OPENAI_API=responses
    ```
 
 3. **Build the Package**
@@ -73,16 +76,17 @@ src/
 
 Shared across commands:
 
-| Option             | Shorthand | Default            | Description                                                             |
-| ------------------ | --------- | ------------------ | ----------------------------------------------------------------------- |
-| `--model`          | `-m`      | `gemini-3.5-flash` | Model identifier                                                        |
-| `--runs`           | `-r`      | `1`                | Number of runs per test case                                            |
-| `--max-steps`      | —         | —                  | Maximum agent step count                                                |
-| `--reporter`       | —         | `console html`     | Reporters to use (`console`, `json`, `html`)                            |
-| `--output-dir`     | `-o`      | `.evals`           | Output directory for reports                                            |
-| `--analyzer-model` | —         | `gemini-3.5-flash` | Model identifier for report analysis                                    |
-| `--open-analysis`  | —         | `false`            | Automatically open the analysis report                                  |
-| `--chrome-channel` | —         | `chrome-canary`    | Chrome channel (`chrome`, `chrome-beta`, `chrome-canary`, `chrome-dev`) |
+| Option             | Shorthand | Default            | Description                                                                                                   |
+| ------------------ | --------- | ------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `--model`          | `-m`      | `gemini-3.5-flash` | Model identifier (`google:`, `openai:`, `anthropic:`, or `ollama:` prefix; defaults to Google)                |
+| `--openai-api`     | —         | `chat-completions` | OpenAI API transport for `openai:` models (`chat-completions` or `responses`; env: `WEBMCP_EVALS_OPENAI_API`) |
+| `--runs`           | `-r`      | `1`                | Number of runs per test case                                                                                  |
+| `--max-steps`      | —         | —                  | Maximum agent step count                                                                                      |
+| `--reporter`       | —         | `console html`     | Reporters to use (`console`, `json`, `html`)                                                                  |
+| `--output-dir`     | `-o`      | `.evals`           | Output directory for reports                                                                                  |
+| `--analyzer-model` | —         | `gemini-3.5-flash` | Model identifier for report analysis                                                                          |
+| `--open-analysis`  | —         | `false`            | Automatically open the analysis report                                                                        |
+| `--chrome-channel` | —         | `chrome-canary`    | Chrome channel (`chrome`, `chrome-beta`, `chrome-canary`, `chrome-dev`)                                       |
 
 ---
 
@@ -94,58 +98,69 @@ Evaluates static tool schema JSON files.
 npx webmcp-evals local -t examples/pizza-maker/schema.json -e examples/pizza-maker/evals.json
 ```
 
-With Gemini backend and specified model:
+With a specific provider and model prefix:
 
 ```bash
-npx webmcp-evals local -b gemini -m gemini-3.5-flash -t examples/pizza-maker/schema.json -e examples/pizza-maker/evals.json
+npx webmcp-evals local -m google:gemini-3.5-flash -t examples/pizza-maker/schema.json -e examples/pizza-maker/evals.json
 ```
 
-| Option                        | Required | Default  | Description                                                               |
-| ----------------------------- | -------- | -------- | ------------------------------------------------------------------------- |
-| `-b, --backend <backend>`     | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)                           |
-| `-t, --tools <path>`          | Yes      | —        | Path to tool schema JSON file                                             |
-| `-e, --evals <path>`          | Yes      | —        | Path to evals test suite JSON file                                        |
-| `--system-prompt <text>`      | No       | —        | Custom system prompt text replacing the default prompt                    |
-| `--system-prompt-file <path>` | No       | —        | Path to a file containing a custom system prompt                          |
-| `--today <date>`              | No       | —        | Override the date injected into the system prompt (e.g. `2026-09-30`)     |
-| `--filter <pattern>`          | No       | —        | Only run cases whose `name` matches a substring or `/regex/flags` pattern |
-| `-c, --concurrency <number>`  | No       | `1`      | Number of test cases to execute concurrently                              |
-| `--open`                      | No       | `false`  | Automatically open the HTML report in browser upon completion             |
-| `--analyze`                   | No       | `false`  | Automatically run LLM report analysis on completion                       |
+| Option                        | Required | Default | Description                                                               |
+| ----------------------------- | -------- | ------- | ------------------------------------------------------------------------- |
+| `-t, --tools <path>`          | Yes      | —       | Path to tool schema JSON file                                             |
+| `-e, --evals <path>`          | Yes      | —       | Path to evals test suite JSON file                                        |
+| `--system-prompt <text>`      | No       | —       | Custom system prompt text replacing the default prompt                    |
+| `--system-prompt-file <path>` | No       | —       | Path to a file containing a custom system prompt                          |
+| `--today <date>`              | No       | —       | Override the date injected into the system prompt (e.g. `2026-09-30`)     |
+| `--filter <pattern>`          | No       | —       | Only run cases whose `name` matches a substring or `/regex/flags` pattern |
+| `-c, --concurrency <number>`  | No       | `1`     | Number of test cases to execute concurrently                              |
+| `--open`                      | No       | `false` | Automatically open the HTML report in browser upon completion             |
+| `--analyze`                   | No       | `false` | Automatically run LLM report analysis on completion                       |
 
 `local` exits with code 1 when any case fails or errors, so CI jobs and scripts can gate on the run. Tool `annotations` (`readOnlyHint`, `consequentialHint`, `untrustedContentHint`) in `schema.json` are surfaced to the model automatically.
 
 Reports include [case metrics](#case-metrics): case duration, tool calls, call efficiency, argument accuracy, LLM steps, and token usage.
+
+#### `outputSchema` and schema projection
+
+Static `schema.json` may declare optional `outputSchema`. Both local and browser
+loaders preserve it on the normalized `Tool` shape (`null` when absent). AI SDK
+tool mapping currently sends `inputSchema` only and **strips** `oneOf`/`anyOf`
+keywords for provider compatibility; stripped paths are recorded as
+`schemaProjection` diagnostics and surfaced in console summaries, HTML reports,
+and `results.schemaProjections` in JSON reports without mutating the source
+schema.
+
+Native browser `WebMCPTool.outputSchema` landed in Puppeteer 26.1.0
+([puppeteer#15579](https://github.com/puppeteer/puppeteer/pull/15579)). Older
+clients may omit the field, in which case `outputSchema` normalizes to `null`.
 
 ---
 
 ### Command: `browser`
 
 Evaluates live WebMCP tools on a web page using Puppeteer.
-The `vercel` backend supports browser evals and lets the model prefix select a provider, for example
-`--model google:gemini-3.5-flash` or `--model openai:gpt-5`. The `gemini` and `ollama` adapters keep
-the same CLI contract but do not yet implement browser execution. To evaluate the tools against a
-Chrome extension agent instead of the built-in agent, pass `--extension` (see
+Use a `--model` prefix to select a provider, for example `--model google:gemini-3.5-flash`,
+`--model openai:gpt-5`, `--model anthropic:claude-sonnet-4-5`, or `--model ollama:qwen2.5:14b`.
+To evaluate the tools against a Chrome extension agent instead of the built-in agent, pass `--extension` (see
 [Evaluating Tools Against a Browser Extension Agent](#evaluating-tools-against-a-browser-extension-agent---extension)).
 
 ```bash
 npx webmcp-evals browser -u https://example.com/demo -e examples/pizza-maker/evals.json --open
 ```
 
-| Option                             | Required | Default  | Description                                                                                              |
-| ---------------------------------- | -------- | -------- | -------------------------------------------------------------------------------------------------------- |
-| `-b, --backend <backend>`          | No       | `vercel` | Model backend (`vercel`, `gemini`, or `ollama`)                                                          |
-| `-u, --url <url>`                  | Yes      | —        | Target web page URL                                                                                      |
-| `-e, --evals <path>`               | Yes      | —        | Path to evals test suite JSON file                                                                       |
-| `--system-prompt <text>`           | No       | —        | Custom system prompt text replacing the default prompt                                                   |
-| `--system-prompt-file <path>`      | No       | —        | Path to a file containing a custom system prompt                                                         |
-| `--today <date>`                   | No       | —        | Override the date injected into the system prompt (e.g. `2026-09-30`)                                    |
-| `--filter <pattern>`               | No       | —        | Only run cases whose `name` matches a substring or `/regex/flags` pattern                                |
-| `--extension <id-or-name-or-path>` | No       | —        | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
-| `--timeout <milliseconds>`         | No       | `30000`  | Timeout for page navigation, extension panel readiness, and setup tool calls                             |
-| `-v, --verbose`                    | No       | `false`  | Print live page and turn logs                                                                            |
-| `--open`                           | No       | `false`  | Opens the HTML report in browser upon completion                                                         |
-| `--analyze`                        | No       | `false`  | Automatically run LLM report analysis on completion                                                      |
+| Option                             | Required | Default | Description                                                                                              |
+| ---------------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------- |
+| `-u, --url <url>`                  | Yes      | —       | Target web page URL                                                                                      |
+| `-e, --evals <path>`               | Yes      | —       | Path to evals test suite JSON file                                                                       |
+| `--system-prompt <text>`           | No       | —       | Custom system prompt text replacing the default prompt                                                   |
+| `--system-prompt-file <path>`      | No       | —       | Path to a file containing a custom system prompt                                                         |
+| `--today <date>`                   | No       | —       | Override the date injected into the system prompt (e.g. `2026-09-30`)                                    |
+| `--filter <pattern>`               | No       | —       | Only run cases whose `name` matches a substring or `/regex/flags` pattern                                |
+| `--extension <id-or-name-or-path>` | No       | —       | Evaluate against a Chrome extension agent ([extension options](#extension-options-browser-and-simulate)) |
+| `--timeout <milliseconds>`         | No       | `30000` | Timeout for page navigation, extension panel readiness, and setup tool calls                             |
+| `-v, --verbose`                    | No       | `false` | Print live page and turn logs                                                                            |
+| `--open`                           | No       | `false` | Opens the HTML report in browser upon completion                                                         |
+| `--analyze`                        | No       | `false` | Automatically run LLM report analysis on completion                                                      |
 
 Like `simulate`, `browser` exits with code 1 when any case fails or errors, so CI jobs and scripts can check the exit code.
 
@@ -226,8 +241,8 @@ npx webmcp-evals simulate \
 | `--analyze`                        | No       | `false`        | Automatically run LLM report analysis upon completion (enables JSON output if not already selected)      |
 | `-v, --verbose`                    | No       | `false`        | Print live page and conversation logs                                                                    |
 
-The global `--model`, `--runs`, `--max-steps`, `--reporter`, `--output-dir`, `--analyzer-model`,
-`--open-analysis`, and `--chrome-channel` options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
+The global `--model`, `--openai-api`, `--runs`, `--max-steps`, `--reporter`, `--output-dir`,
+`--analyzer-model`, `--open-analysis`, and `--chrome-channel` options also apply. There is no `--max-turns` option: `maxTurns` is an optional, case-specific limit
 for `userScenario` cases and defaults to `1` when omitted. Cases with `userMessage` always run one
 turn and cannot set `maxTurns`.
 
@@ -310,7 +325,7 @@ Where to find them:
 
 - **HTML report**: the summary shows the totals and the per-tool breakdown, and every run has a "Case metrics" box, which lists the run's tool calls when there is a page.
 - **Console**: the totals, then one row per case run, then one row per tool.
-- **JSON report**: each entry of `results.results` has `metrics`, and `results.caseMetricsSummary` has the totals.
+- **JSON report**: each entry of `results.results` has `metrics` (plus `termination` — `"completed"`, `"step-limit"`, or `"error"` — for built-in agent runs, and per-step `finishReason` and `usage` on `trajectory` entries), and `results.caseMetricsSummary` has the totals.
   - `metrics` has `durationMs`, `llmSteps`, `tokenUsage`, `attempted`, `callEfficiency`, `argumentAccuracy` (`local` and `browser` only), and — when tools ran on a live page — the `toolAttempts` list and the outcome counts `completed`, `errors`, `reportedFailures`, `pending`, and `unanswered`. `completed` counts every call the tool answered, so succeeded is `completed - reportedFailures`. `unanswered` counts the pending calls that are not a form waiting to be submitted.
   - In `local` and `browser` reports, `results.results` has one entry for each step of a case, and every entry of a case repeats the same `metrics`. Count a case once, or read `caseMetricsSummary`.
   - `caseMetricsSummary` has `caseCount`, `totalDurationMs`, `totalLlmSteps`, `tokenUsage`, `attempted`, and — for `local` and `browser` — `casesWithCallEfficiency`, `callEfficiency`, `casesWithArgumentAccuracy`, and `argumentAccuracy`; and — when tools ran on a live page — the outcome counts, `toolSuccessRate`, and `toolBreakdown`. Each total comes with the number of case runs it covers, for example `casesWithDuration` or `casesWithToolAttempts`. `simulate` reports add `casesWithFailedAttempts`, `recoveredCases`, and `recoveryRate`.
@@ -396,6 +411,43 @@ When `webmcp-evals` launches Chrome (Options A and C), it uses the `--chrome-cha
     ]
   }
 ]
+```
+
+### Multi-turn browser cases (`turns`)
+
+For the `browser` command only (built-in agent; `--extension` is not supported yet), a
+case may use a nonempty `turns` array instead of `messages` / `expectedCall`. Each entry
+is one live user message; after that turn the existing trajectory matcher scores only
+that turn's tool calls. `expectedCall: null` means the turn must make no tool calls. Each
+turn defaults to `6` tool-calling steps (`DEFAULT_MAX_STEPS`, overridable via
+`--max-steps`, vs `20` for legacy `browser`). Do not mix `turns` with legacy fields on
+the same case. `local` and `smoke` reject `turns` with an actionable error.
+
+Each executed turn records its own `termination` (`"completed"`, `"step-limit"`, or
+`"error"`); unexecuted turns after an earlier failure or error omit `termination`.
+`callEfficiency` and `argumentAccuracy` are scored independently per turn (never aligned
+across turns) and averaged across turns when every turn executes without error, or omitted
+when any turn errors or is left unexecuted.
+
+See the runnable [swatch-turns example](examples/swatch-turns/).
+
+```json
+{
+  "name": "Prepare then apply",
+  "turns": [
+    {
+      "message": "Prepare ivory.",
+      "expectedCall": [{ "functionName": "prepare", "arguments": { "color": "ivory" } }]
+    },
+    {
+      "message": "Make it blue and apply.",
+      "expectedCall": [
+        { "functionName": "prepare", "arguments": { "color": "blue" } },
+        { "functionName": "apply", "arguments": {} }
+      ]
+    }
+  ]
+}
 ```
 
 ## Simulation Suite Schema (`simulations.json`)

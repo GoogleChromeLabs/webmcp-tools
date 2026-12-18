@@ -24,6 +24,7 @@ import {
   BrowserConsoleError,
   CaseMetricsSummary,
   CaseRunMetrics,
+  SchemaProjectionFinding,
   TrajectoryStep,
 } from "../types/evals.js";
 import type { ToolCall } from "../types/tools.js";
@@ -69,6 +70,7 @@ import {
   runRecordedExtensionTurn,
 } from "../extension/index.js";
 import { buildSystemPrompt } from "./prompts.js";
+import { collectSchemaProjectionsFromResults } from "./mappers.js";
 import { getModel } from "./models.js";
 import { logger } from "../utils/logger.js";
 
@@ -77,8 +79,8 @@ export const DEFAULT_MAX_DURATION_MS = 300_000;
 
 /**
  * Cap on the agent's tool-calling steps within one turn. Matches
- * `VercelBackend`'s default: a turn of a simulated conversation is the same
- * unit of work as a whole browser eval.
+ * `DEFAULT_LOCAL_MAX_STEPS`: a turn of a simulated conversation is bounded so
+ * a stuck agent stops before burning tokens or the case's time budget.
  */
 export const DEFAULT_MAX_STEPS = 6;
 
@@ -124,6 +126,8 @@ export type SimulationResults = {
   extension?: { id: string; name: string };
   /** Case metrics rollup; omitted when none were recorded. */
   caseMetricsSummary?: CaseMetricsSummary;
+  /** Stripped input-schema projection findings across simulation turns; omitted when none. */
+  schemaProjections?: SchemaProjectionFinding[];
 };
 
 /**
@@ -190,6 +194,7 @@ function resolveOne(config: SimulationConfig, modelId: string): LanguageModel {
   return getModel({
     model: modelId,
     ...(carriesProvider ? {} : { provider: config.provider }),
+    ...(config.openaiApi ? { openaiApi: config.openaiApi } : {}),
   });
 }
 
@@ -814,6 +819,7 @@ export async function executeSimulations(
 
   // A simulation passes when its goal is reached, so recovery from failed tool calls means something.
   const caseMetricsSummary = summarizeCaseMetrics(results, { recovery: true });
+  const schemaProjections = collectSchemaProjectionsFromResults({ results });
   return {
     results,
     simulationCount: simulations.length,
@@ -826,5 +832,6 @@ export async function executeSimulations(
         }
       : {}),
     ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
+    ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
   };
 }

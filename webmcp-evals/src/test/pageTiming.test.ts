@@ -15,7 +15,6 @@ import type { AttemptedToolCallMetric, Eval, TestResult } from "../types/evals.j
 const mockConfig: Config = {
   toolSchemaFile: "tools.json",
   evalsFile: "evals.json",
-  backend: "vercel",
   model: "test",
   chromeChannel: "chrome-canary",
 };

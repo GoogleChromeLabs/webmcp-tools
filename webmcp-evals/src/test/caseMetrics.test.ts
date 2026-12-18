@@ -34,7 +34,6 @@ import type { Config, WebmcpConfig } from "../types/config.js";
 const mockConfig: Config = {
   toolSchemaFile: "tools.json",
   evalsFile: "evals.json",
-  backend: "vercel",
   model: "test",
   chromeChannel: "chrome-canary",
 };
@@ -42,7 +41,6 @@ const mockConfig: Config = {
 const mockBrowserConfig: WebmcpConfig = {
   url: "http://localhost:5173",
   evalsFile: "evals.json",
-  backend: "vercel",
   model: "test",
   chromeChannel: "chrome-canary",
 };

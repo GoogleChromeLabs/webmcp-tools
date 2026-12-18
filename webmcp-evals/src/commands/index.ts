@@ -17,10 +17,11 @@ import {
   type ConfirmPolicy,
   Config,
   type ExtensionConfigOptions,
+  type OpenAIApi,
   SimulationConfig,
   WebmcpConfig,
 } from "../types/config.js";
-import { type CaseMetricsSummary, Eval, FunctionCall, type TestResult } from "../types/evals.js";
+import { type CaseMetricsSummary, FunctionCall, type TestResult } from "../types/evals.js";
 import { Tool, ToolsSchema } from "../types/tools.js";
 import {
   executeLocalEvals,
@@ -29,6 +30,7 @@ import {
   executeSimulations,
   executeSmokeEvals,
 } from "../evaluator/index.js";
+import { isTurnsEval, validateEvals } from "../evaluator/evalsLoader.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
 import type { SimulationVerdict } from "../types/simulations.js";
 import { rubricLabel } from "../simulate/judge.js";
@@ -45,14 +47,19 @@ import {
   toolFailureExamples,
   toolMetricsTable,
 } from "../report/caseMetricsFormat.js";
-import { createBackend, type RunEvent } from "../backends/index.js";
-import { formatToolDescription } from "../evaluator/prompts.js";
+import type { RunEvent } from "../evaluator/agentRunner.js";
 import { matchesArgument } from "../matcher.js";
 import { analyzeEvalReport, ANALYZER_MODEL_DEFAULT, formatShortTitle } from "../analyzer/index.js";
 import { DEFAULT_CONFIRM_POLICY } from "../extension/index.js";
+import {
+  collectSchemaProjectionsFromResults,
+  formatSchemaProjectionReport,
+  mapToolSchemaEntriesToTools,
+} from "../evaluator/mappers.js";
 
 export interface CommandOptions {
   model: string;
+  openaiApi?: OpenAIApi;
   runs: number;
   reporter: string[];
   outputDir: string;
@@ -180,8 +187,39 @@ export function resolveExtensionCliOptions(opts: Partial<CommandOptions>): Exten
   };
 }
 
+/**
+ * Warns when the deprecated `-b` / `--backend` flag is passed. The flag is
+ * kept as a hidden no-op on `local` and `browser` so existing scripts do not
+ * break; all models now run through the built-in AI SDK via `--model`.
+ */
+export function warnDeprecatedBackendFlag(backend?: string): void {
+  if (backend === undefined) return;
+  const normalized = backend.trim().toLowerCase();
+  if (normalized === "gemini") {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. Gemini models run through the built-in AI SDK by default (e.g. --model google:gemini-3.5-flash).",
+      ),
+    );
+  } else if (normalized === "ollama") {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. Select Ollama models with --model ollama:<model> instead (e.g. --model ollama:qwen2.5:14b).",
+      ),
+    );
+  } else {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. All models now run through the built-in AI SDK via --model.",
+      ),
+    );
+  }
+}
+
 export async function runLocalCommand(options: CommandOptions, command?: Command): Promise<void> {
   const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
+
+  warnDeprecatedBackendFlag(opts.backend);
 
   const toolsFile = opts.tools!;
   const evalsFile = opts.evals!;
@@ -193,8 +231,8 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
     const config: Config = {
       toolSchemaFile: toolsFile,
       evalsFile,
-      backend: opts.backend || "vercel",
       model: opts.model,
+      ...(opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
@@ -207,17 +245,10 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
     const toolsSchema: ToolsSchema = JSON.parse(
       await readFile(resolve(process.cwd(), toolsFile), "utf-8"),
     );
-    const tools: Array<Tool> = toolsSchema.tools.map((t) => ({
-      description: formatToolDescription(t.description, t.annotations),
-      functionName: t.name,
-      parameters: t.inputSchema || {},
-      ...(t.annotations ? { annotations: t.annotations } : {}),
-    }));
+    const tools: Array<Tool> = mapToolSchemaEntriesToTools(toolsSchema.tools);
 
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "local"), opts.filter);
 
     const reporters = opts.reporter || ["console", "html"];
     const useConsole = reporters.includes("console");
@@ -234,8 +265,7 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
       });
     }
 
-    const backend = createBackend(config);
-    const finalResults = await executeLocalEvals(tests, backend, tools, config, (event) => {
+    const finalResults = await executeLocalEvals(tests, tools, config, (event) => {
       if (useConsole && progressBar) {
         if (event.type === "start") {
           console.log(event.message);
@@ -319,6 +349,8 @@ export function warnIgnoredExtensionFlags(
 export async function runWebCommand(options: CommandOptions, command?: Command): Promise<void> {
   const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
 
+  warnDeprecatedBackendFlag(opts.backend);
+
   const url = opts.url!;
   const evalsFile = opts.evals!;
 
@@ -331,7 +363,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
     const extOptions = resolveExtensionCliOptions(opts);
     warnIgnoredExtensionFlags(extOptions, command, [
       { key: "model", flag: "--model" },
-      { key: "backend", flag: "--backend" },
+      ...(!opts.analyze ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
       { key: "today", flag: "--today" },
@@ -342,8 +374,8 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
     const config: WebmcpConfig = {
       url,
       evalsFile,
-      backend: extOptions.extension ? "extension" : opts.backend || "vercel",
       model: extOptions.extension ? `extension:${extOptions.extension}` : opts.model,
+      ...(!extOptions.extension && opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
@@ -357,10 +389,15 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
       ...extOptions,
     };
 
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "browser"), opts.filter);
+
+    if (config.extension && tests.some(isTurnsEval)) {
+      throw new Error(
+        'Browser "turns" cases are not supported with --extension yet. ' +
+          "Run without --extension, or convert the case to legacy messages/expectedCall.",
+      );
+    }
 
     const reporters = opts.reporter || ["console", "html"];
     const useConsole = reporters.includes("console");
@@ -403,7 +440,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
 
     const finalResults = config.extension
       ? await executeExtensionBrowserEvals(tests, config, onRunEvent)
-      : await executeInBrowserEvals(tests, createBackend(config), config, onRunEvent);
+      : await executeInBrowserEvals(tests, config, onRunEvent);
 
     if (useConsole && spinner) {
       const finalBar = getProgressBar(1);
@@ -443,10 +480,8 @@ export async function runSmokeCommand(options: CommandOptions, command?: Command
   const evalsFile = opts.evals!;
 
   try {
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "smoke"), opts.filter);
     const finalResults = await executeSmokeEvals(tests, {
       url,
       timeoutMs: opts.timeout,
@@ -714,6 +749,8 @@ export function printSimulationSummary(results: SimulationResults, url: string):
     );
     console.log("");
   }
+
+  printSchemaProjectionDiagnostics(results);
 }
 
 export async function runSimulateCommand(
@@ -731,11 +768,14 @@ export async function runSimulateCommand(
     const rawSimulations = await loadSimulations(simulationsFile);
     const simulations = filterEvals(rawSimulations, opts.filter);
 
+    const needsUserModel = simulations.some((s) => s.userScenario !== undefined);
+    const needsJudgeModel = simulations.some((s) => s.rubrics.length > 0);
     // With --extension, --model is only the default for the simulated user's model.
-    const modelUnused =
-      Boolean(opts.userModel) || !simulations.some((s) => s.userScenario !== undefined);
+    const modelUnused = Boolean(opts.userModel) || !needsUserModel;
+    const openaiApiUnused = !needsUserModel && !needsJudgeModel && !opts.analyze;
     warnIgnoredExtensionFlags(extOptions, command, [
       ...(modelUnused ? [{ key: "model", flag: "--model" }] : []),
+      ...(openaiApiUnused ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
       { key: "today", flag: "--today" },
@@ -746,6 +786,7 @@ export async function runSimulateCommand(
       url,
       simulationsFile,
       model: opts.model,
+      ...(opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       ...(opts.judgeModel ? { judgeModel: opts.judgeModel } : {}),
       ...(opts.userModel ? { userModel: opts.userModel } : {}),
       runs: opts.runs,
@@ -815,13 +856,7 @@ export async function runSimulateCommand(
   }
 }
 
-function getFailureDetail(res: any): string {
-  if (res.outcome === "pass") return "-";
-  if (res.outcome === "error") {
-    const firstLine = typeof res.error === "string" ? res.error.split("\n")[0].trim() : "";
-    if (!firstLine) return "Execution error";
-    return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
-  }
+function getFailReasonDetail(res: any): string {
   if (typeof res.failureReason === "string" && res.failureReason.trim()) {
     return res.failureReason;
   }
@@ -853,6 +888,17 @@ function getFailureDetail(res: any): string {
   }
 
   return "Failed";
+}
+
+function getFailureDetail(res: any): string {
+  if (res.outcome === "pass") return "-";
+  if (res.outcome === "error") {
+    const firstLine = typeof res.error === "string" ? res.error.split("\n")[0].trim() : "";
+    if (!firstLine) return "Execution error";
+    return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
+  }
+  const detail = getFailReasonDetail(res);
+  return res.termination === "step-limit" ? `${detail} (step-limit)` : detail;
 }
 
 export function generateConsoleSummaryTable(finalResults: any): Table.Table {
@@ -889,8 +935,10 @@ export function generateConsoleSummaryTable(finalResults: any): Table.Table {
 
       for (const res of steps) {
         const passed = res.outcome === "pass";
+        const stepLabel =
+          res.turnIndex !== undefined ? `T${res.turnIndex} · ${res.stepIndex}` : res.stepIndex;
         table.push([
-          res.stepIndex,
+          stepLabel,
           passed ? chalk.green("PASS") : chalk.red(res.outcome.toUpperCase()),
           (res.test.expectedCall?.[0] as FunctionCall)?.functionName || "-",
           res.response?.functionName || "-",
@@ -950,6 +998,23 @@ export function formatCaseMetricsReport(
   return lines.join("\n");
 }
 
+function printSchemaProjectionDiagnostics(
+  finalResults: Parameters<typeof collectSchemaProjectionsFromResults>[0],
+): void {
+  const projectionLines = formatSchemaProjectionReport(
+    collectSchemaProjectionsFromResults(finalResults),
+  );
+  if (projectionLines.length > 0) {
+    console.log(
+      chalk.bold("Schema projection diagnostics") + " (oneOf/anyOf stripped for provider)",
+    );
+    for (const line of projectionLines) {
+      console.log(chalk.dim(`  ${line}`));
+    }
+    console.log("");
+  }
+}
+
 export function printConsoleSummary(finalResults: any): void {
   console.log("\n" + chalk.bold.underline("Evaluation summary") + "\n");
   const table = generateConsoleSummaryTable(finalResults);
@@ -977,6 +1042,8 @@ export function printConsoleSummary(finalResults: any): void {
     console.log(formatCaseMetricsReport(summary, caseRuns));
     console.log("");
   }
+
+  printSchemaProjectionDiagnostics(finalResults);
 }
 
 async function outputReports(
@@ -1048,8 +1115,8 @@ export async function runAnalyzeCommand(
   const config: Config = {
     toolSchemaFile: "",
     evalsFile: "",
-    backend: localOpts.backend || globalOpts.backend || "vercel",
     model: localOpts.model || globalOpts.analyzerModel || ANALYZER_MODEL_DEFAULT,
+    ...(globalOpts.openaiApi ? { openaiApi: globalOpts.openaiApi } : {}),
     runs: globalOpts.runs,
     outputDir: globalOpts.outputDir,
     reporter: globalOpts.reporter,

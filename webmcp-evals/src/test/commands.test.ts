@@ -14,6 +14,7 @@ import {
   printConsoleSummary,
   printSimulationSummary,
   resolveExtensionCliOptions,
+  warnDeprecatedBackendFlag,
   warnIgnoredExtensionFlags,
 } from "../commands/index.js";
 import { buildCaseRunMetrics, summarizeCaseMetrics } from "../evaluator/caseMetrics.js";
@@ -177,6 +178,27 @@ describe("generateConsoleSummaryTable", () => {
       .filter((row: any) => Array.isArray(row) && row.length > 1)
       .map((row: any) => cleanAnsi(row[4]));
     assert.deepStrictEqual(details, [`${"x".repeat(57)}...`, "Execution error"]);
+  });
+
+  it("annotates failed rows with (step-limit) when the agent loop hit maxSteps", () => {
+    const table = generateConsoleSummaryTable({
+      results: [
+        {
+          runIndex: 1,
+          stepIndex: 1,
+          test: { name: "Capped", expectedCall: [{ functionName: "func1" }] },
+          response: { missing: "Did not execute this step" },
+          outcome: "fail",
+          termination: "step-limit",
+        },
+      ],
+      passCount: 0,
+    });
+
+    const details = Array.from(table as any)
+      .filter((row: any) => Array.isArray(row) && row.length > 1)
+      .map((row: any) => cleanAnsi(row[4]));
+    assert.deepStrictEqual(details, ["No tool called (step-limit)"]);
   });
 
   it("says no tool was called when the agent only replied with text or never reached a step", () => {
@@ -526,6 +548,34 @@ describe("warnIgnoredExtensionFlags", () => {
     assert.deepStrictEqual(warningsFor({}, ["maxSteps"]), []);
     assert.deepStrictEqual(warningsFor({ extension: "WebMCP Agent" }, []), []);
     assert.deepStrictEqual(warningsFor({ extension: "WebMCP Agent" }, ["chromeChannel"]), []);
+  });
+});
+
+describe("warnDeprecatedBackendFlag", () => {
+  const warnFor = (value?: string): string[] => {
+    const warn = mock.method(console, "warn", () => undefined);
+    try {
+      warnDeprecatedBackendFlag(value);
+      return warn.mock.calls.map((call) => cleanAnsi(call.arguments[0]));
+    } finally {
+      warn.mock.restore();
+    }
+  };
+
+  it("stays quiet when --backend is not passed", () => {
+    assert.deepStrictEqual(warnFor(undefined), []);
+  });
+
+  it("prints provider-specific migration hints for gemini and ollama, and a generic warning otherwise", () => {
+    assert.deepStrictEqual(warnFor("gemini"), [
+      "⚠ Warning: --backend is deprecated and ignored. Gemini models run through the built-in AI SDK by default (e.g. --model google:gemini-3.5-flash).",
+    ]);
+    assert.deepStrictEqual(warnFor("  OLLAMA "), [
+      "⚠ Warning: --backend is deprecated and ignored. Select Ollama models with --model ollama:<model> instead (e.g. --model ollama:qwen2.5:14b).",
+    ]);
+    assert.deepStrictEqual(warnFor("vercel"), [
+      "⚠ Warning: --backend is deprecated and ignored. All models now run through the built-in AI SDK via --model.",
+    ]);
   });
 });
 
@@ -1127,5 +1177,88 @@ describe("generateSimulationSummaryTable", () => {
     assert.doesNotMatch(oneJudgedOfTwo, /Rubric pass rates across/);
     assert.match(oneJudgedOfTwo, /Run #2\/2:/);
     assert.match(oneJudgedOfTwo, /PASS \[cap-out\]/);
+  });
+
+  it("prints schema projection diagnostics in console and simulation summaries", () => {
+    const evalOutput = consoleOutputOf(() =>
+      printConsoleSummary({
+        results: [
+          {
+            test: {
+              name: "palette",
+              messages: [{ role: "user", type: "message", content: "Read" }],
+              expectedCall: null,
+            },
+            response: null,
+            outcome: "pass",
+            runIndex: 1,
+            stepIndex: 1,
+          },
+        ],
+        testCount: 1,
+        passCount: 1,
+        failCount: 0,
+        errorCount: 0,
+        schemaProjections: [
+          {
+            functionName: "read_palette",
+            strippedOneOfPaths: ["properties.ink"],
+            strippedAnyOfPaths: ["properties.label"],
+          },
+        ],
+      }),
+    );
+    assert.match(evalOutput, /Schema projection diagnostics/);
+    assert.match(
+      evalOutput,
+      /read_palette: stripped oneOf@properties\.ink; anyOf@properties\.label/,
+    );
+
+    const simOutput = consoleOutputOf(() =>
+      printSimulationSummary(
+        {
+          results: [
+            simulationResult({
+              conversation: {
+                turns: [
+                  {
+                    index: 1,
+                    userMessage: "Search",
+                    agentText: "Done",
+                    toolCalls: [],
+                    steps: [
+                      {
+                        availableTools: [
+                          {
+                            functionName: "search_flights",
+                            description: "Search",
+                            parameters: {},
+                            schemaProjection: {
+                              strippedOneOfPaths: ["properties.cabin"],
+                              strippedAnyOfPaths: [],
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+                turnsUsed: 1,
+                agentTurnsStarted: 1,
+                endedBy: "user",
+                durationMs: 100,
+              },
+            }),
+          ],
+          simulationCount: 1,
+          passCount: 1,
+          failCount: 0,
+          errorCount: 0,
+        },
+        "http://localhost:5173",
+      ),
+    );
+    assert.match(simOutput, /Schema projection diagnostics/);
+    assert.match(simOutput, /search_flights: stripped oneOf@properties\.cabin/);
   });
 });

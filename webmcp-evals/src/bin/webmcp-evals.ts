@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from "node:module";
-import { Command, InvalidArgumentError } from "commander";
+import { Command, InvalidArgumentError, Option } from "commander";
 import dotenv from "dotenv";
 import {
   runLocalCommand,
@@ -15,7 +15,8 @@ import {
   runSmokeCommand,
   runAnalyzeCommand,
 } from "../commands/index.js";
-import type { ConfirmPolicy } from "../types/config.js";
+import { parseOpenAIApi } from "../evaluator/models.js";
+import type { ConfirmPolicy, OpenAIApi } from "../types/config.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../../package.json");
@@ -47,6 +48,14 @@ function parseConfirmPolicy(value: string): ConfirmPolicy {
     );
   }
   return normalized;
+}
+
+function parseOpenAIApiOption(value: string): OpenAIApi {
+  try {
+    return parseOpenAIApi(value);
+  } catch {
+    throw new InvalidArgumentError('Expected one of: "chat-completions", "responses".');
+  }
 }
 
 function addExtensionOptions(command: Command): Command {
@@ -86,6 +95,11 @@ program
 // Global options shared across commands
 program
   .option("-m, --model <model>", "Model identifier", "gemini-3.5-flash")
+  .option(
+    "--openai-api <transport>",
+    "OpenAI API transport for openai: models: chat-completions (default) or responses (env: WEBMCP_EVALS_OPENAI_API)",
+    parseOpenAIApiOption,
+  )
   .option("-r, --runs <number>", "Number of runs per test case", (v) => parseInt(v, 10), 1)
   .option("--max-steps <number>", "Maximum agent step count", (v) => parseInt(v, 10))
   .option("--reporter <reporters...>", "Reporters to use (console, json, html)", [
@@ -105,11 +119,18 @@ program
     "chrome-canary",
   );
 
+function deprecatedBackendOption(): Option {
+  return new Option(
+    "-b, --backend <backend>",
+    "Deprecated no-op flag; all models now run through the built-in AI SDK via --model",
+  ).hideHelp();
+}
+
 // Command: run static file evals
 program
   .command("local")
   .description("Run evals against a static JSON tool schema definition file")
-  .option("-b, --backend <backend>", "Model backend (vercel, gemini, ollama)", "vercel")
+  .addOption(deprecatedBackendOption())
   .requiredOption("-t, --tools <path>", "Path to tool schema JSON file")
   .requiredOption("-e, --evals <path>", "Path to evals test suite JSON file")
   .option("--system-prompt <text>", "Custom system prompt text replacing the default prompt")
@@ -134,7 +155,7 @@ addExtensionOptions(
   program
     .command("browser")
     .description("Run evals live against WebMCP tools exposed on a web page via Puppeteer")
-    .option("-b, --backend <backend>", "Model backend (vercel, gemini, ollama)", "vercel")
+    .addOption(deprecatedBackendOption())
     .requiredOption("-u, --url <url>", "Target web page URL")
     .requiredOption("-e, --evals <path>", "Path to evals test suite JSON file")
     .option("--system-prompt <text>", "Custom system prompt text replacing the default prompt")

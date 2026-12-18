@@ -114,10 +114,15 @@ export class PageToolCallRecorder {
     for (let i = this.records.length - 1; i >= 0; i--) {
       const record = this.records[i];
       if (record.id === res.id && record.status === "pending") {
+        const outcome = interpretToolResponse(record.functionName, res);
         record.status = res.status === "Completed" ? "completed" : "error";
-        record.result = normalizeWebMcpResult(record.functionName, res);
+        record.result = !outcome.success
+          ? { error: outcome.error }
+          : outcome.result !== undefined
+            ? outcome.result
+            : "Success";
         record.attempt = {
-          ...attemptOutcomeOf(interpretToolResponse(record.functionName, res)),
+          ...attemptOutcomeOf(outcome),
           durationMs: Math.round(performance.now() - record.startedAt),
         };
         return;

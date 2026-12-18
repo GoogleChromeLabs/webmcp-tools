@@ -7,7 +7,7 @@ import { readFile } from "fs/promises";
 import { resolve, dirname, join, basename, extname, sep } from "path";
 import { fileURLToPath } from "url";
 import { generateText } from "ai";
-import { getModel } from "../evaluator/models.js";
+import { getModel, getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { Config } from "../types/config.js";
 
 export const ANALYZER_MODEL_DEFAULT = "gemini-3.5-flash";
@@ -273,8 +273,8 @@ CRITICAL BEHAVIOR RULES:
 
 Format your response in Markdown using the following structure:
 # WebMCP Evals Analysis — Eval report ${reportTitle}
-**Analysis Model / Backend:** ${analyzerConfig.model} (via ${analyzerConfig.backend} backend)
-**Evals Execution Context:** [Describe the Target App URL whose WebMCP tools were evaluated, and the Agent Extension (if config.extension is set) or Model/Backend used to drive them]
+**Analysis Model:** ${analyzerConfig.model}
+**Evals Execution Context:** [Describe the Target App URL whose WebMCP tools were evaluated, and the Agent Extension (if config.extension is set) or Model used to drive them]
 
 ## 1. Summary
 Provide a natural-language paragraph summarizing the evaluation run outcomes.
@@ -297,10 +297,12 @@ ${JSON.stringify(reportData, null, 2)}
 \`\`\`
 `;
 
+  const providerOptions = getOpenAIResponsesProviderOptions(modelInstance);
   const { text } = await generateText({
     model: modelInstance,
     system: systemPrompt,
     prompt: prompt,
+    ...(providerOptions ? { providerOptions } : {}),
   });
 
   return text;

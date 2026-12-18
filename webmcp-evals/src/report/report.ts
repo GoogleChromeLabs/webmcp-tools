@@ -8,6 +8,7 @@ import {
   BrowserConsoleError,
   CaseMetricsSummary,
   CaseRunMetrics,
+  EvalTermination,
   FunctionCall,
   Message,
   TestResult,
@@ -15,6 +16,12 @@ import {
   ToolCallOutcome,
 } from "../types/evals.js";
 import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/contract.js";
+import {
+  collectSchemaProjectionSummaries,
+  collectSchemaProjectionsFromResults,
+  formatSchemaProjectionDetails,
+  formatSchemaProjectionReport,
+} from "../evaluator/mappers.js";
 import { matchesArgument } from "../matcher.js";
 import { sortObjectKeys } from "../utils.js";
 import {
@@ -107,19 +114,20 @@ export function renderReport(config: Config, testResults: TestResults): string {
 </html>`;
 }
 
+function caseNameOf(result: TestResult, fallbackIndex?: number): string {
+  if (result.test.name) return result.test.name;
+  const firstTurnMsg = result.test.turns?.[0]?.message;
+  if (firstTurnMsg) return firstTurnMsg;
+  const firstMsg = result.test.messages[0];
+  if (firstMsg && firstMsg.type === "message") return firstMsg.content;
+  return fallbackIndex !== undefined ? `Test case #${fallbackIndex}` : "";
+}
+
 function renderEvalsSummary(testResults: TestResults): string {
   const totalEvals = testResults.passCount + testResults.failCount + testResults.errorCount;
   const passRate = (totalEvals > 0 ? (testResults.passCount / totalEvals) * 100 : 0).toFixed(1);
 
-  const caseNames = new Set(
-    testResults.results.map(
-      (r) =>
-        r.test.name ||
-        (r.test.messages[0] && r.test.messages[0].type === "message"
-          ? r.test.messages[0].content
-          : ""),
-    ),
-  );
+  const caseNames = new Set(testResults.results.map((r) => caseNameOf(r)));
   const totalCases = caseNames.size;
   const runs = testResults.results.reduce((max, r) => Math.max(max, r.runIndex || 1), 1);
 
@@ -151,7 +159,8 @@ function renderEvalsSummary(testResults: TestResults): string {
         </div>
         ${renderCaseMetricsSummary(testResults.caseMetricsSummary, {
           extensionAgent: Boolean(testResults.extension),
-        })}`;
+        })}
+        ${renderSchemaProjectionSection(testResults)}`;
 }
 
 function renderMetricsTable(table: MetricsTable): string {
@@ -207,12 +216,26 @@ export function renderCaseMetricsSummary(
         </div>`;
 }
 
+export function renderSchemaProjectionSection(
+  results: Parameters<typeof collectSchemaProjectionsFromResults>[0],
+): string {
+  const lines = formatSchemaProjectionReport(collectSchemaProjectionsFromResults(results));
+  if (lines.length === 0) return "";
+  return `
+        <div class="mt-6 border-t border-slate-100 pt-4">
+          <h3 class="text-sm font-semibold text-slate-700 mb-2">Schema projection diagnostics</h3>
+          <p class="text-xs text-slate-500 mb-2">oneOf/anyOf paths stripped for provider compatibility (not proof of live model acceptance).</p>
+          <ul class="text-xs font-mono text-slate-600 space-y-1 list-disc list-inside">
+            ${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}
+          </ul>
+        </div>`;
+}
+
 function renderConfiguration(config: Config): string {
   return `
 <ul class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm text-slate-600">
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Tool definitions</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.toolSchemaFile)}</code></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Evals</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.evalsFile)}</code></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Backend</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.backend)}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Model</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.model)}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Chrome channel</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.chromeChannel || "chrome-canary")}</span></li>
     ${config.today ? `<li class="flex flex-col"><strong class="text-slate-900 font-medium">Today</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.today)}</span></li>` : ""}
@@ -231,9 +254,12 @@ interface TestRun {
   steps: TestStep[];
   outcome: "pass" | "fail" | "error";
   messages: Message[];
+  turnMessages?: Map<number, Message[]>;
   trajectory?: any[];
+  turnTrajectories?: Map<number, any[]>;
   browserConsoleErrors?: BrowserConsoleError[];
   error?: string;
+  termination?: EvalTermination;
   setupCalls?: ToolCallOutcome[];
   /**
    * One entry per case/run. Runs are grouped by case name, which need not be
@@ -256,10 +282,7 @@ function renderDetails(testResults: Array<TestResult>): string {
   let originalIndex = 1;
 
   for (const result of testResults) {
-    const firstMsg = result.test.messages[0];
-    const fallbackName =
-      firstMsg && firstMsg.type === "message" ? firstMsg.content : `Test case #${originalIndex}`;
-    const caseName = result.test.name || fallbackName;
+    const caseName = caseNameOf(result, originalIndex);
 
     if (!groupsMap.has(caseName)) {
       groupsMap.set(caseName, {
@@ -283,17 +306,46 @@ function renderDetails(testResults: Array<TestResult>): string {
         outcome: "pass",
         messages: result.test.messages,
         trajectory: result.trajectory,
-        browserConsoleErrors: result.browserConsoleErrors,
         metrics: [],
       };
       group.runs.push(run);
     }
 
-    if (result.browserConsoleErrors?.length) {
-      run.browserConsoleErrors = result.browserConsoleErrors;
+    if (result.turnIndex !== undefined) {
+      run.turnMessages ??= new Map();
+      if (!run.turnMessages.has(result.turnIndex)) {
+        run.turnMessages.set(result.turnIndex, result.test.messages);
+      }
+      if (result.trajectory?.length) {
+        run.turnTrajectories ??= new Map();
+        if (!run.turnTrajectories.has(result.turnIndex)) {
+          run.turnTrajectories.set(result.turnIndex, result.trajectory);
+        }
+      }
     }
-    if (result.error) {
+
+    if (result.browserConsoleErrors?.length) {
+      const existing = (run.browserConsoleErrors ??= []);
+      for (const err of result.browserConsoleErrors) {
+        if (!existing.includes(err)) {
+          existing.push(err);
+        }
+      }
+    }
+    if (!run.trajectory?.length && result.trajectory?.length) {
+      run.trajectory = result.trajectory;
+    }
+    if (result.error && !run.error) {
       run.error = result.error;
+    }
+    if (result.termination) {
+      if (
+        result.termination === "error" ||
+        (result.termination === "step-limit" && run.termination !== "error") ||
+        !run.termination
+      ) {
+        run.termination = result.termination;
+      }
     }
     if (result.setupCalls?.length) {
       run.setupCalls = result.setupCalls;
@@ -423,6 +475,13 @@ function renderRunIteration(run: TestRun, totalRuns: number): string {
           </div>
           <div class="flex items-center gap-2">
             ${
+              run.termination === "step-limit"
+                ? `<span class="px-2.5 py-0.5 rounded text-xs font-semibold border bg-amber-100 text-amber-800 border-amber-200">
+                    step-limit
+                  </span>`
+                : ""
+            }
+            ${
               browserErrorCount > 0
                 ? `<span class="px-2.5 py-0.5 rounded text-xs font-semibold border bg-amber-100 text-amber-800 border-amber-200">
                     ${browserErrorCount} browser error${browserErrorCount === 1 ? "" : "s"}
@@ -444,7 +503,7 @@ function renderRunIteration(run: TestRun, totalRuns: number): string {
               </svg>
             </summary>
             <div class="p-3 border-t border-slate-150 bg-slate-50/20">
-              ${renderMessages(run.messages)}
+              ${run.turnMessages?.size ? renderTurnMessages(run.turnMessages) : renderMessages(run.messages)}
             </div>
           </details>
 
@@ -461,7 +520,7 @@ function renderRunIteration(run: TestRun, totalRuns: number): string {
 
           ${renderBrowserConsoleErrors(run.browserConsoleErrors)}
 
-          ${renderTrajectory(run.trajectory)}
+          ${run.turnTrajectories?.size ? renderTurnTrajectories(run.turnTrajectories) : renderTrajectory(run.trajectory)}
         </div>
       </details>
     </div>
@@ -593,11 +652,25 @@ export function renderBrowserConsoleErrors(errors?: BrowserConsoleError[]): stri
 
 function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
   const { stepIndex, result } = stepEval;
+  const isUnexecuted = result.turnStatus === "unexecuted";
   const expected = result.test.expectedCall?.[0] as FunctionCall | undefined;
-  const isUnexpectedCall = expected === undefined && result.response !== null;
+  const isUnexpectedCall =
+    !isUnexecuted && expected === undefined && Boolean(result.response?.functionName);
 
-  const functionNameOutcome =
-    expected?.functionName === result.response?.functionName ? "pass" : "fail";
+  type CellStatus = "pass" | "fail" | "unexecuted";
+  const statusTextClass = (status: CellStatus): string =>
+    status === "pass"
+      ? "text-emerald-600"
+      : status === "unexecuted"
+        ? "text-slate-500"
+        : "text-rose-600";
+
+  const functionNameOutcome: CellStatus = isUnexecuted
+    ? "unexecuted"
+    : result.outcome !== "error" &&
+        (expected?.functionName || null) === (result.response?.functionName || null)
+      ? "pass"
+      : "fail";
 
   const safeMatches = (pattern: unknown, actual: unknown): boolean => {
     try {
@@ -607,9 +680,10 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
     }
   };
 
-  const argsOutcome =
-    result.outcome !== "error" &&
-    (expected?.arguments == null || safeMatches(expected?.arguments, result.response?.args))
+  const argsOutcome: CellStatus = isUnexecuted
+    ? "unexecuted"
+    : result.outcome !== "error" &&
+        (expected?.arguments == null || safeMatches(expected?.arguments, result.response?.args))
       ? "pass"
       : "fail";
 
@@ -617,9 +691,10 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
   const hasActualResult = result.response?.result !== undefined;
   const hasResultRow = hasExpectedResult || hasActualResult;
 
-  const resultOutcome =
-    result.outcome !== "error" &&
-    (expected?.result === undefined || safeMatches(expected?.result, result.response?.result))
+  const resultOutcome: CellStatus = isUnexecuted
+    ? "unexecuted"
+    : result.outcome !== "error" &&
+        (expected?.result === undefined || safeMatches(expected?.result, result.response?.result))
       ? "pass"
       : "fail";
 
@@ -630,28 +705,51 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
         ? "text-rose-700 bg-rose-50 border-rose-200"
         : "text-amber-700 bg-amber-50 border-amber-200";
 
+  const stepLabel =
+    result.turnIndex !== undefined
+      ? `Turn ${result.turnIndex} · Step #${stepIndex}/${totalSteps}`
+      : `Step #${stepIndex}/${totalSteps}`;
+
   return `
     <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
       <div class="flex items-center justify-between bg-slate-50/80 p-3 border-b border-slate-200">
         <h5 class="text-xs font-semibold text-slate-700">
-          Step #${stepIndex}/${totalSteps}
+          ${stepLabel}
         </h5>
-        <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${statusColor}">
-          ${result.outcome.toUpperCase()}
-        </span>
+        <div class="flex items-center gap-2">
+          ${
+            isUnexecuted
+              ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold border text-slate-600 bg-slate-100 border-slate-200">
+                  UNEXECUTED
+                </span>`
+              : ""
+          }
+          <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${statusColor}">
+            ${result.outcome.toUpperCase()}
+          </span>
+        </div>
       </div>
       ${
-        result.failureReason
-          ? `<div class="border-b border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-              <strong class="font-semibold">Trajectory violation</strong>
-              <span class="ml-1">${escapeHtml(result.failureReason)}</span>
+        isUnexecuted && (result.failureReason || result.error)
+          ? `<div class="border-b ${
+              result.outcome === "error"
+                ? "border-amber-200 bg-amber-50 text-amber-800"
+                : "border-rose-200 bg-rose-50 text-rose-800"
+            } px-4 py-3 text-xs">
+              <strong class="font-semibold">Turn not executed</strong>
+              <span class="ml-1">${escapeHtml(result.failureReason || result.error)}</span>
             </div>`
-          : isUnexpectedCall
+          : result.failureReason
             ? `<div class="border-b border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-              <strong class="font-semibold">Unexpected tool call</strong>
-              <span class="ml-1">No tool call was expected, but <code class="font-mono font-semibold">${escapeHtml(result.response?.functionName)}</code> was executed.</span>
-            </div>`
-            : ""
+                <strong class="font-semibold">Trajectory violation</strong>
+                <span class="ml-1">${escapeHtml(result.failureReason)}</span>
+              </div>`
+            : isUnexpectedCall
+              ? `<div class="border-b border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                <strong class="font-semibold">Unexpected tool call</strong>
+                <span class="ml-1">No tool call was expected, but <code class="font-mono font-semibold">${escapeHtml(result.response?.functionName)}</code> was executed.</span>
+              </div>`
+              : ""
       }
       <div class="overflow-x-auto">
         <table class="w-full text-left text-xs text-slate-600">
@@ -673,7 +771,7 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
               }</td>
               <td class="px-4 py-3"><code class="px-1.5 py-0.5 bg-slate-100 text-slate-800 rounded font-mono text-xs">${escapeHtml(result.response?.functionName || null)}</code></td>
               <td class="px-4 py-3">
-                <span class="${functionNameOutcome === "pass" ? "text-emerald-600" : "text-rose-600"} font-bold text-xs">
+                <span class="${statusTextClass(functionNameOutcome)} font-bold text-xs">
                   ${functionNameOutcome.toUpperCase()}
                 </span>
               </td>
@@ -691,7 +789,7 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
                 </div>
               </td>
               <td class="px-4 py-3 align-top">
-                <span class="${argsOutcome === "pass" ? "text-emerald-600" : "text-rose-600"} font-bold text-xs mt-2 inline-block">
+                <span class="${statusTextClass(argsOutcome)} font-bold text-xs mt-2 inline-block">
                   ${argsOutcome.toUpperCase()}
                 </span>
               </td>
@@ -728,7 +826,7 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
                 }
               </td>
               <td class="px-4 py-3 align-top">
-                <span class="${resultOutcome === "pass" ? "text-emerald-600" : "text-rose-600"} font-bold text-xs mt-2 inline-block">
+                <span class="${statusTextClass(resultOutcome)} font-bold text-xs mt-2 inline-block">
                   ${resultOutcome.toUpperCase()}
                 </span>
               </td>
@@ -742,6 +840,88 @@ function renderStepDetails(stepEval: TestStep, totalSteps: number): string {
   `;
 }
 
+function renderTrajectorySteps(trajectory: any[]): string {
+  return trajectory
+    .map((step, index) => {
+      const finishBadge =
+        typeof step.finishReason === "string" && step.finishReason.length > 0
+          ? `<span class="ml-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-normal bg-slate-100 text-slate-600 border border-slate-200">${escapeHtml(step.finishReason)}</span>`
+          : "";
+      let html =
+        '<div class="relative pl-6 border-l-2 border-slate-200 space-y-3 pb-6 last:pb-0">' +
+        '<div class="absolute w-3 h-3 bg-slate-200 rounded-full -left-[7px] top-1"></div>' +
+        '<strong class="block text-sm text-slate-900 font-semibold mb-2">Step ' +
+        (index + 1) +
+        finishBadge +
+        "</strong>";
+
+      const thoughts = step.reasoningText || step.text;
+      if (thoughts) {
+        html +=
+          '<div><em class="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-1">Thoughts:</em>' +
+          '<pre class="whitespace-pre-wrap break-words bg-slate-50 p-3 rounded-md text-sm text-slate-700 border border-slate-200 font-sans">' +
+          escapeHtml(thoughts) +
+          "</pre></div>";
+      }
+      if (step.availableTools && step.availableTools.length > 0) {
+        html +=
+          '<div><em class="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-1">' +
+          "Available Tools (" +
+          step.availableTools.length +
+          "):" +
+          "</em>" +
+          '<div class="grid grid-cols-[180px_1fr] gap-x-4 gap-y-2.5 mt-2 bg-slate-50 p-3 rounded-md border border-slate-200 max-h-60 overflow-y-auto font-sans">' +
+          step.availableTools
+            .map((t: any) => {
+              const projSummaries = collectSchemaProjectionSummaries([t]);
+              const projDetails =
+                projSummaries.length > 0 ? formatSchemaProjectionDetails(projSummaries[0]!) : "";
+              const projNote = projDetails
+                ? `<div class="text-[10px] text-amber-700 mt-1">Projection: ${escapeHtml(projDetails)}</div>`
+                : "";
+              return (
+                '<div class="flex items-start">' +
+                '<span class="px-1.5 py-0.5 font-mono font-semibold bg-slate-200 text-slate-800 border border-slate-300 rounded text-[10px] truncate max-w-full" title="' +
+                escapeHtml(t.functionName) +
+                '">' +
+                escapeHtml(t.functionName) +
+                "</span>" +
+                "</div>" +
+                '<div class="text-xs text-slate-600 text-left align-top mt-0.5">' +
+                (t.description
+                  ? escapeHtml(t.description)
+                  : '<em class="text-slate-400">No description</em>') +
+                projNote +
+                "</div>"
+              );
+            })
+            .join("") +
+          "</div></div>";
+      }
+      if (step.toolCalls && step.toolCalls.length > 0) {
+        html +=
+          '<div><em class="text-xs font-semibold text-blue-500 uppercase tracking-wider block mb-1">Tool Calls:</em>' +
+          '<div class="bg-slate-800 rounded-md p-3 overflow-x-auto border border-slate-700">' +
+          '<pre class="text-xs text-blue-300 font-mono m-0">' +
+          escapeHtml(JSON.stringify(step.toolCalls, null, 2)) +
+          "</pre>" +
+          "</div></div>";
+      }
+      if (step.toolResults && step.toolResults.length > 0) {
+        html +=
+          '<div><em class="text-xs font-semibold text-emerald-500 uppercase tracking-wider block mb-1">Tool Results:</em>' +
+          '<div class="bg-slate-800 rounded-md p-3 overflow-x-auto border border-slate-700">' +
+          '<pre class="text-xs text-emerald-300 font-mono m-0">' +
+          escapeHtml(JSON.stringify(step.toolResults, null, 2)) +
+          "</pre>" +
+          "</div></div>";
+      }
+      html += "</div>";
+      return html;
+    })
+    .join("");
+}
+
 export function renderTrajectory(trajectory?: any[]): string {
   if (!trajectory || trajectory.length === 0) return "";
 
@@ -751,75 +931,50 @@ export function renderTrajectory(trajectory?: any[]): string {
         Trajectory
       </summary>
       <div class="p-4 space-y-6">
-        ${trajectory
-          .map((step, index) => {
-            let html =
-              '<div class="relative pl-6 border-l-2 border-slate-200 space-y-3 pb-6 last:pb-0">' +
-              '<div class="absolute w-3 h-3 bg-slate-200 rounded-full -left-[7px] top-1"></div>' +
-              '<strong class="block text-sm text-slate-900 font-semibold mb-2">Step ' +
-              (index + 1) +
-              "</strong>";
+        ${renderTrajectorySteps(trajectory)}
+      </div>
+    </details>
+  `;
+}
 
-            const thoughts = step.reasoningText || step.text;
-            if (thoughts) {
-              html +=
-                '<div><em class="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-1">Thoughts:</em>' +
-                '<pre class="whitespace-pre-wrap break-words bg-slate-50 p-3 rounded-md text-sm text-slate-700 border border-slate-200 font-sans">' +
-                escapeHtml(thoughts) +
-                "</pre></div>";
-            }
-            if (step.availableTools && step.availableTools.length > 0) {
-              html +=
-                '<div><em class="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-1">' +
-                "Available Tools (" +
-                step.availableTools.length +
-                "):" +
-                "</em>" +
-                '<div class="grid grid-cols-[180px_1fr] gap-x-4 gap-y-2.5 mt-2 bg-slate-50 p-3 rounded-md border border-slate-200 max-h-60 overflow-y-auto font-sans">' +
-                step.availableTools
-                  .map(
-                    (t: any) =>
-                      '<div class="flex items-start">' +
-                      '<span class="px-1.5 py-0.5 font-mono font-semibold bg-slate-200 text-slate-800 border border-slate-300 rounded text-[10px] truncate max-w-full" title="' +
-                      escapeHtml(t.functionName) +
-                      '">' +
-                      escapeHtml(t.functionName) +
-                      "</span>" +
-                      "</div>" +
-                      '<div class="text-xs text-slate-600 text-left align-top mt-0.5">' +
-                      (t.description
-                        ? escapeHtml(t.description)
-                        : '<em class="text-slate-400">No description</em>') +
-                      "</div>",
-                  )
-                  .join("") +
-                "</div></div>";
-            }
-            if (step.toolCalls && step.toolCalls.length > 0) {
-              html +=
-                '<div><em class="text-xs font-semibold text-blue-500 uppercase tracking-wider block mb-1">Tool Calls:</em>' +
-                '<div class="bg-slate-800 rounded-md p-3 overflow-x-auto border border-slate-700">' +
-                '<pre class="text-xs text-blue-300 font-mono m-0">' +
-                escapeHtml(JSON.stringify(step.toolCalls, null, 2)) +
-                "</pre>" +
-                "</div></div>";
-            }
-            if (step.toolResults && step.toolResults.length > 0) {
-              html +=
-                '<div><em class="text-xs font-semibold text-emerald-500 uppercase tracking-wider block mb-1">Tool Results:</em>' +
-                '<div class="bg-slate-800 rounded-md p-3 overflow-x-auto border border-slate-700">' +
-                '<pre class="text-xs text-emerald-300 font-mono m-0">' +
-                escapeHtml(JSON.stringify(step.toolResults, null, 2)) +
-                "</pre>" +
-                "</div></div>";
-            }
-            html += "</div>";
-            return html;
-          })
+function renderTurnTrajectories(turnTrajectories: Map<number, any[]>): string {
+  const entries = Array.from(turnTrajectories.entries()).sort(([a], [b]) => a - b);
+  if (entries.length === 0) return "";
+
+  return `
+    <details class="group/traj bg-white rounded border border-slate-200 mt-6">
+      <summary class="p-3 font-medium text-sm text-slate-700 cursor-pointer hover:bg-slate-50 border-b border-transparent group-open/traj:border-slate-200">
+        Trajectory
+      </summary>
+      <div class="p-4 space-y-6">
+        ${entries
+          .map(
+            ([turnIndex, steps]) => `
+          <div class="space-y-4">
+            <h5 class="text-xs font-semibold text-slate-600 uppercase tracking-wider">Turn ${turnIndex}</h5>
+            ${renderTrajectorySteps(steps)}
+          </div>`,
+          )
           .join("")}
       </div>
     </details>
   `;
+}
+
+function renderTurnMessages(turnMessages: Map<number, Message[]>): string {
+  const entries = Array.from(turnMessages.entries()).sort(([a], [b]) => a - b);
+  return `
+    <div class="space-y-4">
+      ${entries
+        .map(
+          ([turnIndex, messages]) => `
+        <div class="space-y-2">
+          <h5 class="text-xs font-semibold text-slate-600 uppercase tracking-wider">Turn ${turnIndex}</h5>
+          ${renderMessages(messages)}
+        </div>`,
+        )
+        .join("")}
+    </div>`;
 }
 
 function renderMessages(messages: Array<Message>): string {
@@ -932,7 +1087,6 @@ function renderWebmcpConfiguration(
 <ul class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm text-slate-600">
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">URL</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.url)}</code></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Evals</strong> <code class="mt-1 px-2 py-1 bg-slate-100 rounded text-xs text-slate-800 font-mono break-all">${escapeHtml(config.evalsFile)}</code></li>
-    <li class="flex flex-col"><strong class="text-slate-900 font-medium">Backend</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.backend)}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Model</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.model)}</span></li>
     <li class="flex flex-col"><strong class="text-slate-900 font-medium">Chrome channel</strong> <span class="mt-1 text-slate-800">${escapeHtml(config.chromeChannel || "chrome-canary")}</span></li>
 </ul>`;

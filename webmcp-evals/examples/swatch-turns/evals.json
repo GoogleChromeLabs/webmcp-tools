@@ -1,0 +1,38 @@
+[
+  {
+    "name": "Swatch: prepare then apply on separate turns",
+    "turns": [
+      {
+        "message": "Prepare the swatch as ivory.",
+        "expectedCall": [
+          {
+            "functionName": "prepare",
+            "arguments": { "color": "ivory" }
+          }
+        ]
+      },
+      {
+        "message": "Now make it blue and apply the change.",
+        "expectedCall": [
+          {
+            "functionName": "prepare",
+            "arguments": { "color": "blue" }
+          },
+          {
+            "functionName": "apply",
+            "arguments": {}
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Swatch: explicit no tool call",
+    "turns": [
+      {
+        "message": "Just describe the current swatch color without changing it.",
+        "expectedCall": null
+      }
+    ]
+  }
+]

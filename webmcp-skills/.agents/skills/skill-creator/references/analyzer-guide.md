@@ -169,7 +169,7 @@ Review all test runs and generate freeform analytical observations grounded dire
 
 ### Step 1: Read Benchmark Data
 
-Inspect `benchmark.json` metadata, runs array, and `run_summary` aggregates.
+Inspect `benchmark.json` metadata, `eval_results` array, and `run_summary` aggregates.
 
 ### Step 2: Analyze Per-Assertion Patterns
 
@@ -195,7 +195,7 @@ For each assertion across all runs:
 
 ### Step 5: Format Benchmark Notes
 
-Record specific, evidence-grounded observations into `notes` in `benchmark.json`:
+Record specific, evidence-grounded observations into `diagnostics` in `benchmark.json`:
 
 ```json
 [
