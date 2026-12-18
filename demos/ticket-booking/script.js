@@ -138,6 +138,12 @@ function renderMovieDetails(id) {
     return;
   }
 
+  const showtimeToSelect = pendingShowtime;
+  pendingShowtime = null;
+  if (showtimeToSelect) {
+    currentSelectedDate = showtimeToSelect.date;
+  }
+
   homeView.classList.add('hidden');
   detailsView.classList.remove('hidden');
 
@@ -187,11 +193,8 @@ function renderMovieDetails(id) {
 
   document.getElementById('checkout-section').classList.add('hidden');
 
-  if (pendingShowtime) {
-    currentSelectedDate = pendingShowtime.date;
-    initiateCheckout(pendingShowtime.date, pendingShowtime.time);
-    pendingShowtime = null;
-    renderMovieDetails(id); // Re-render to show correct date selected
+  if (showtimeToSelect) {
+    initiateCheckout(showtimeToSelect.date, showtimeToSelect.time, showtimeToSelect.tickets);
   }
 }
 
@@ -199,7 +202,7 @@ function showMovieDetails(id) {
   window.location.hash = `movie/${id}`;
 }
 
-function initiateCheckout(date, time) {
+function initiateCheckout(date, time, tickets = 1) {
   document.getElementById('checkout-section').classList.remove('hidden');
   const dateObj = new Date(date + 'T00:00:00');
   const label = dateObj.toLocaleDateString(undefined, {
@@ -207,8 +210,10 @@ function initiateCheckout(date, time) {
     month: 'short',
     day: 'numeric',
   });
+  const ticketLabel = `${tickets} ${tickets === 1 ? 'ticket' : 'tickets'}`;
+  document.getElementById('checkout-tickets').textContent = ticketLabel;
   document.getElementById('checkout-time').textContent = `${label} at ${time}`;
-  showToast(`Checkout started for ${label} at ${time}`);
+  showToast(`Checkout started for ${ticketLabel} on ${label} at ${time}`);
 }
 
 // Event Listeners
@@ -382,11 +387,12 @@ if (document.modelContext) {
         time: {
           type: 'string',
           description: "The start time of the show in 12-hour format with AM/PM (e.g., '8:30 PM').",
-          pattern: '^[1-12]:[0-5][0-9] (AM|PM)$',
+          pattern: '^(1[0-2]|[1-9]):[0-5][0-9] (AM|PM)$',
         },
         tickets: {
-          type: 'number',
+          type: 'integer',
           description: 'Number of tickets.',
+          minimum: 1,
           default: 1,
         },
       },
@@ -400,10 +406,17 @@ if (document.modelContext) {
       },
       required: ['status', 'message'],
     },
-    execute: ({ movie_id, date, time }) => {
+    execute: ({ movie_id, date, time, tickets = 1 }) => {
       const movie = movies.find((m) => m.id === movie_id);
       if (!movie) {
         return { status: 'error', message: `Invalid movie_id value (${movie_id})` };
+      }
+
+      if (currentCity && !movie.locations.includes(currentCity)) {
+        return {
+          status: 'error',
+          message: `"${movie.title}" is not showing in ${currentCity}. Available in: ${movie.locations.join(', ')}.`,
+        };
       }
 
       const day = movie.showtimes.find((d) => d.date === date);
@@ -415,18 +428,24 @@ if (document.modelContext) {
         return { status: 'error', message: `Invalid time value (${time} on ${date})` };
       }
 
+      if (!Number.isInteger(tickets) || tickets < 1) {
+        return {
+          status: 'error',
+          message: `Invalid tickets value (${tickets}). Must be a positive integer.`,
+        };
+      }
+
+      pendingShowtime = { date, time, tickets };
       if (window.location.hash === `#movie/${movie_id}`) {
-        currentSelectedDate = date;
-        initiateCheckout(date, time);
-        renderMovieDetails(movie_id); // Update date selector UI
+        renderMovieDetails(movie_id);
       } else {
-        pendingShowtime = { date, time };
         showMovieDetails(movie_id);
       }
 
+      const ticketLabel = `${tickets} ${tickets === 1 ? 'ticket' : 'tickets'}`;
       return {
         status: 'success',
-        message: `Selected showtime ${time} on ${date} for "${movie.title}" movie. You can now proceed to checkout.`,
+        message: `Selected ${ticketLabel} for the ${time} showtime on ${date} for "${movie.title}". You can now proceed to checkout.`,
       };
     },
   });
