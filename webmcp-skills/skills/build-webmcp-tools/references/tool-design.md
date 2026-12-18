@@ -147,4 +147,7 @@ Because the agent receives the actual JSON payload _after_ `execute()` runs, `ou
 
 ## 8. UI Synchronization
 
-- In asynchronous tools, always await DOM/state updates _before_ returning the result to the agent so the agent inspects a consistent page state.
+- **Refresh the UI**: After a mutation, update the shared store, invalidate the affected query, or call `router.refresh()` so visible consumers receive the change.
+- **Confirm this call's update**: Wait for the rendered result, such as a flight list with this search's request ID and row count or a cart badge showing the count from this add. Apply the same check to the destination view after navigation.
+- **Bound the wait**: Use a deadline independent of `requestAnimationFrame`, which can pause when `document.hidden` is true. If the UI is still unconfirmed at timeout, React `useWebMCP` throws an actionable `Error` and native `registerTool` resolves `{ error, code, retryable: true }`. If the mutation succeeded, tell the agent how to check it before repeating it.
+- **Test in a real browser**: Inspect the changed element in DevTools or a `chrome-devtools-mcp` snapshot. Exercise a stale view as well as a successful render. See [testing-and-debugging.md](./testing-and-debugging.md#1-multi-layer-testing-strategy).
