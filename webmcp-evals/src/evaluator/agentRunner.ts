@@ -10,6 +10,7 @@ import {
   type StopCondition,
   ToolLoopAgent,
 } from "ai";
+import { DEFAULT_TOOL_TIMEOUT_MS, TimeoutError, withTimeout } from "../simulate/toolSequence.js";
 import type { OpenAIApi } from "../types/config.js";
 import type {
   BrowserConsoleError,
@@ -293,6 +294,28 @@ export async function runLocalEval(
   };
 }
 
+/** Bound each built-in browser call independently. A timeout asks Chrome to
+ * cancel the invocation, while the model gets a result even if Chrome is slow. */
+export async function executeBrowserTool(
+  registry: ToolRegistry,
+  name: string,
+  args: Record<string, unknown>,
+  timeoutMs = DEFAULT_TOOL_TIMEOUT_MS,
+): Promise<unknown> {
+  const controller = new AbortController();
+  try {
+    return await withTimeout(
+      registry.executeTool(name, args, { signal: controller.signal }),
+      timeoutMs,
+      `Tool "${name}"`,
+    );
+  } catch (error) {
+    if (!(error instanceof TimeoutError)) throw error;
+    controller.abort();
+    return { error: error.message };
+  }
+}
+
 /**
  * Runs a single live-page (`browser`) evaluation case through the AI SDK
  * `ToolLoopAgent`, refreshing page-registered WebMCP tools between steps.
@@ -328,7 +351,7 @@ export async function runBrowserEval(
       }
       const { aiTools, toolsWithProjections } = mapJsonSchemaToAiToolsWithDiagnostics(
         toolsList,
-        (fnName, args) => registry.executeTool(fnName, args),
+        (fnName, args) => executeBrowserTool(registry, fnName, args, options.timeoutMs),
       );
       Object.assign(aiToolsWithExecution, aiTools);
       return toolsWithProjections;

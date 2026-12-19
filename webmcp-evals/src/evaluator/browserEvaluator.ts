@@ -50,13 +50,14 @@ import { getModel } from "./models.js";
 import { buildSystemPrompt } from "./prompts.js";
 import type { ToolRegistry } from "./toolRegistry.js";
 import { runAgentTurn, type AgentTurnResult } from "../simulate/agentTurn.js";
+import { DEFAULT_TOOL_TIMEOUT_MS } from "../simulate/toolSequence.js";
 import { logger } from "../utils/logger.js";
 
 /**
  * Default `--timeout` for `browser` and `simulate`: the limit for each page navigation,
- * extension panel readiness wait, and setup call (and for the judge in `simulate`).
+ * extension panel readiness wait, setup call, built-in browser tool call, and simulation judge request.
  */
-export const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_TIMEOUT_MS = DEFAULT_TOOL_TIMEOUT_MS;
 
 /** Cap on tool-calling steps within one turn; matches `local` and `simulate`. */
 export const DEFAULT_MAX_STEPS = 6;
@@ -370,6 +371,7 @@ async function runTurnsBrowserTest(
       model,
       systemPrompt,
       maxSteps,
+      toolTimeoutMs: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     });
 
     const allConsoleErrors = registry.getBrowserConsoleErrors();

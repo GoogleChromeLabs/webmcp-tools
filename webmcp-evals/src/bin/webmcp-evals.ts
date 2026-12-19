@@ -167,7 +167,7 @@ addExtensionOptions(
     )
     .option(
       "--timeout <milliseconds>",
-      "Timeout per page navigation, extension panel readiness, or setup step",
+      "Timeout per page navigation, extension panel readiness, setup step, or built-in browser tool call",
       positiveInteger,
       30000,
     )
