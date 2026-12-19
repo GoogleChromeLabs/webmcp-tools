@@ -137,6 +137,9 @@ export type LoadedSimulation =
  */
 export type SimulationEndReason = "user" | "singleTurn" | "maxTurns" | "timeout" | "error";
 
+/** Which kind of judge produced a verdict. */
+export type VerdictEvaluator = "llm" | "decision-model";
+
 /** The verdict for one rubric. */
 export type RubricVerdict = {
   id?: string;
@@ -145,9 +148,17 @@ export type RubricVerdict = {
   // The judge's prose rationale and the quoted tool-result evidence it relied
   // on. The LLM judge (`judgeSimulation`) always requires both to be non-empty;
   // they are optional on this shared type so non-generative / classifier judges
-  // can satisfy the same contract without inventing prose.
+  // can satisfy the same contract without inventing prose. A decision-model
+  // judge leaves them undefined and reports `probability` instead.
   reasoning?: string;
   evidence?: string[];
+  // Decision-model judges only: calibrated pass probability in [0, 1] and the
+  // threshold it was compared against.
+  probability?: number;
+  threshold?: number;
+  // Which judge produced this verdict. Set by both real judges, but optional on
+  // this shared type so hand-built verdicts need not name a judge they never ran.
+  evaluator?: VerdictEvaluator;
 };
 
 export type SimulationVerdict = {
