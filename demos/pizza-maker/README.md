@@ -10,22 +10,25 @@ To try this demo, check the [requirements](../README.md#requirements).
 
 ## 🛠️ How It Works
 
-Unlike declarative forms, this demo uses the `document.modelContext.registerTool` API in `script.js` to expose fine-grained control over the application state to an AI agent.
+Unlike declarative forms, this demo uses the `window.toolManager.registerTool` API in `script.js` to expose fine-grained control over the application state to an AI agent.
 
 ```javascript
-document.modelContext.registerTool({
+window.toolManager.registerTool({
   name: 'add_topping',
-  description: 'Add one or more toppings to the pizza',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      topping: {
-        type: 'string',
-        enum: ['🍕', '🍄', '🌿', '🍍', '🫑', '🥓', '🧅', '🫒', '🌽', '🌶️'],
+  naturalLanguageProperties: {
+    description: 'Add one or more toppings to the pizza',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        topping: {
+          type: 'string',
+          enum: ['🍕', '🍄', '🌿', '🍍', '🫑', '🥓', '🧅', '🫒', '🌽', '🌶️'],
+        },
+        count: { type: 'integer', minimum: 1 },
       },
-      count: { type: 'integer', minimum: 1 },
+      required: ['topping'],
     },
-    required: ['topping'],
+    outputSchema: { type: 'string' },
   },
   execute: ({ topping, count }) => {
     addTopping(topping, size, count);
