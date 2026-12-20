@@ -189,7 +189,7 @@ export class AgentDrawerComponent implements OnInit, AfterViewChecked {
       if (this.chatContainer) {
         this.chatContainer.nativeElement.scrollTop = this.chatContainer.nativeElement.scrollHeight;
       }
-    } catch (err) { }
+    } catch { }
   }
 
   toggleDrawer() {

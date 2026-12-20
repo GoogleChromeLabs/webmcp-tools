@@ -8,7 +8,7 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AVAILABLE_AMENITIES, Z_INDEX } from '../constants';
 import { hotels } from '../data/hotels';
 import { useWebMCP } from 'use-webmcp-tool';
-import { updateBookingInfo } from '../hooks/useBookingState';
+import { type BookingInfo, updateBookingInfo } from '../hooks/useBookingState';
 import { Button } from './ui/Button';
 
 export default function Layout() {
@@ -38,8 +38,15 @@ export default function Layout() {
       },
       required: ['success', 'message']
     },
-    execute: (input: any) => {
-      const bookingUpdates: any = { query: input.query };
+    execute: (input: {
+      query: string;
+      checkin_date?: string;
+      nights?: number;
+      adults?: number;
+      kids?: number;
+      pets?: number;
+    }) => {
+      const bookingUpdates: Partial<BookingInfo> = { query: input.query };
       if (input.checkin_date) bookingUpdates.checkin_date = input.checkin_date;
       if (input.nights) bookingUpdates.nights = input.nights;
       if (input.adults !== undefined) bookingUpdates.adults = input.adults;
@@ -71,7 +78,7 @@ export default function Layout() {
       },
       required: ['success', 'message']
     },
-    execute: (input: any) => {
+    execute: (input: { hotel_id: string; amenity: string }) => {
       const formattedAmenity = input.amenity ? input.amenity.replace(/_/g, ' ') : input.amenity;
       navigate(`/hotel/${input.hotel_id}?amenity=${encodeURIComponent(formattedAmenity)}`);
       return { success: true, message: `Navigated to hotel details to show ${formattedAmenity}` };
@@ -97,7 +104,7 @@ export default function Layout() {
       },
       required: ['success']
     },
-    execute: (input: any) => {
+    execute: (input: { hotel_name_or_id: string }) => {
       const query = input.hotel_name_or_id.toLowerCase();
       const hotel = hotels.find(h => h.id.toLowerCase() === query || h.name.toLowerCase().includes(query));
       if (hotel) {

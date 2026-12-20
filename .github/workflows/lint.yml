@@ -73,7 +73,7 @@ jobs:
 
       - name: Run Lint (pixel-art-studio)
         working-directory: ./demos/pixel-art-studio
-        run: npm run lint
+        run: npm run lint -- --deny-warnings
 
       - name: Run Format Check (pixel-art-studio)
         working-directory: ./demos/pixel-art-studio
@@ -85,8 +85,80 @@ jobs:
 
       - name: Run Lint (spreadsheet)
         working-directory: ./demos/spreadsheet
-        run: npm run lint
+        run: npm run lint -- --deny-warnings
 
       - name: Run Format Check (spreadsheet)
         working-directory: ./demos/spreadsheet
         run: npx oxfmt --check
+
+      - name: Install dependencies (analytics-dashboard)
+        working-directory: ./demos/analytics-dashboard
+        run: npm ci
+
+      - name: Run Lint (analytics-dashboard)
+        working-directory: ./demos/analytics-dashboard
+        run: npm run lint -- --max-warnings 0
+
+      - name: Install dependencies (hotel-chain)
+        working-directory: ./demos/hotel-chain
+        run: npm ci
+
+      - name: Run Lint (hotel-chain)
+        working-directory: ./demos/hotel-chain
+        run: npm run lint -- --max-warnings 0
+
+      - name: Install dependencies (react-flightsearch)
+        working-directory: ./demos/react-flightsearch
+        run: npm ci
+
+      - name: Run Lint (react-flightsearch)
+        working-directory: ./demos/react-flightsearch
+        run: npm run lint -- --max-warnings 0
+
+      - name: Install dependencies (smart-home)
+        working-directory: ./demos/smart-home
+        run: npm ci
+
+      - name: Run Lint (smart-home)
+        working-directory: ./demos/smart-home
+        run: npm run lint -- --max-warnings 0
+
+      - name: Install dependencies (leather-bag)
+        working-directory: ./demos/leather-bag
+        run: npm ci
+
+      - name: Run Lint (leather-bag)
+        working-directory: ./demos/leather-bag
+        run: npm run lint -- --deny-warnings
+
+      - name: Install dependencies (sport-shop-angular)
+        working-directory: ./demos/sport-shop-angular
+        run: npm ci
+
+      - name: Run Lint (sport-shop-angular)
+        working-directory: ./demos/sport-shop-angular
+        run: npm run lint -- --deny-warnings
+
+      - name: Install dependencies (proxx-lite)
+        working-directory: ./demos/proxx-lite
+        run: npm ci
+
+      - name: Run Lint (proxx-lite)
+        working-directory: ./demos/proxx-lite
+        run: npm run lint -- --deny-warnings
+
+      - name: Install dependencies (webmcp-maze)
+        working-directory: ./demos/webmcp-maze
+        run: npm ci
+
+      - name: Run Lint (webmcp-maze)
+        working-directory: ./demos/webmcp-maze
+        run: npm run lint -- --deny-warnings
+
+      - name: Install dependencies (static demos)
+        working-directory: ./demos
+        run: npm ci
+
+      - name: Run Lint (static demos)
+        working-directory: ./demos
+        run: npm run lint -- --max-warnings 0
