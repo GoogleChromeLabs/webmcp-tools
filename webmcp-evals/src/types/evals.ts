@@ -44,10 +44,34 @@ export type EvalContext = {
 
 export type EvalMatchMode = "exact" | "prefix";
 
+/**
+ * One live user message and the tool calls expected after it for browser
+ * multi-turn evals (`turns`). `expectedCall: null` means the turn must make
+ * no tool calls.
+ */
+export type EvalTurn = {
+  message: string;
+  expectedCall: ExpectedCallNode[] | null;
+};
+
 export type Eval = {
   name?: string;
+  /**
+   * Legacy single-shot conversation history. Required unless `turns` is set.
+   * When `turns` is present the loader leaves this as an empty array.
+   */
   messages: Message[];
+  /**
+   * Legacy expected trajectory for the whole case. Required unless `turns` is
+   * set. When `turns` is present the loader leaves this as `null`.
+   */
   expectedCall: ExpectedCallNode[] | null;
+  /**
+   * Browser-only multi-turn form: one live user message per entry, matched
+   * with the existing trajectory matcher after that turn alone. Mutually
+   * exclusive with authored `messages` / `expectedCall`.
+   */
+  turns?: EvalTurn[];
   /** Optional per-case context surfaced in the system prompt. */
   context?: EvalContext;
   /** Optional per-case system prompt override (takes precedence over CLI `--system-prompt`). */
@@ -64,6 +88,7 @@ export type Eval = {
   /**
    * Maximum total tool calls permitted for this case. When greater than the
    * required call count, extra non-forbidden calls up to `maxCalls` are allowed.
+   * For `turns` cases this limit applies per turn.
    */
   maxCalls?: number;
   /**
@@ -101,7 +126,19 @@ export interface TrajectoryStep {
   toolCalls?: any[];
   toolResults?: any[];
   availableTools?: Tool[];
+  /** Provider/SDK finish reason for this step (e.g. `"stop"`, `"tool-calls"`, `"length"`). */
+  finishReason?: string;
+  /** Token usage reported for this step; omitted when unavailable. */
+  usage?: LlmTokenUsage;
 }
+
+/**
+ * How an evaluation's agent loop ended:
+ * - `"completed"`: the model stopped normally.
+ * - `"step-limit"`: the loop hit its configured step cap while still requesting tool calls.
+ * - `"error"`: a provider or evaluator failure interrupted the run.
+ */
+export type EvalTermination = "completed" | "step-limit" | "error";
 
 export type BrowserConsoleError = {
   kind: "console" | "pageerror";
@@ -208,6 +245,25 @@ export type CaseRunMetrics = {
    * to observe (`local`, which still records `attempted`).
    */
   toolAttempts?: AttemptedToolCallMetric[];
+  /**
+   * Call efficiency of a trajectory-matched case (`local` and `browser`), from 0 to 1.
+   * For a no-call case (`expectedCall` is null, or `[]` in exact mode without `maxCalls`):
+   * 1 when 0 calls were made, else 0. Otherwise 0 when no calls were made, or
+   * `min(1, expectedCalls / effectiveCalls)` where `effectiveCalls` is
+   * `min(actualCalls, expectedCalls)` in `"prefix"` mode and `actualCalls` in `"exact"` mode.
+   * Omitted for errored runs, `simulate`, and open-ended cases with no active expected calls
+   * (`prefix`/`maxCalls`).
+   */
+  callEfficiency?: number;
+  /**
+   * Argument accuracy of a trajectory-matched case (`local` and `browser`), from 0 to 1.
+   * Field-weighted across active expected calls (excluding skipped or failing optional calls),
+   * pairing each actual call to at most one expected call of the same tool (1/1 for an
+   * expected call with no argument constraints when paired). For a no-call case: 1 when 0
+   * calls were made, else 0. Omitted for errored runs, `simulate`, and open-ended cases with
+   * no active expected calls (`prefix`/`maxCalls`).
+   */
+  argumentAccuracy?: number;
 } & Partial<ToolAttemptCounts>;
 
 export type TestResult = {
@@ -218,12 +274,25 @@ export type TestResult = {
   failureReason?: string;
   /** Why the case could not be evaluated, when `outcome` is `error`. */
   error?: string;
+  /**
+   * How the built-in agent loop ended (`"completed"`, `"step-limit"`, or `"error"`).
+   * Omitted for `--extension` runs.
+   */
+  termination?: EvalTermination;
   /** Earlier `functioncall` steps replayed on the live page (`--extension` only). */
   setupCalls?: ToolCallOutcome[];
   trajectory?: TrajectoryStep[];
   browserConsoleErrors?: BrowserConsoleError[];
   runIndex?: number;
   stepIndex?: number;
+  /** 1-based turn index for browser `turns` cases; omitted for legacy cases. */
+  turnIndex?: number;
+  /**
+   * When a later turn never ran because an earlier turn failed or errored.
+   * Distinguishes "not scored" from an ordinary trajectory mismatch.
+   */
+  turnStatus?: "executed" | "unexecuted";
+
   /**
    * Case/run metrics. Attached to every step row for the same run so JSON
    * consumers can read them without joining on stepIndex. In memory those
@@ -301,7 +370,25 @@ export type CaseMetricsSummary = {
   recoveredCases?: number;
   /** `recoveredCases / casesWithFailedAttempts`, from 0 to 1; null when no case qualified. */
   recoveryRate?: number | null;
+  /** Number of cases that reported `callEfficiency`; omitted when none did. */
+  casesWithCallEfficiency?: number;
+  /** Mean `callEfficiency` across `casesWithCallEfficiency`, from 0 to 1; omitted when none did. */
+  callEfficiency?: number;
+  /** Number of cases that reported `argumentAccuracy`; omitted when none did. */
+  casesWithArgumentAccuracy?: number;
+  /** Mean `argumentAccuracy` across `casesWithArgumentAccuracy`, from 0 to 1; omitted when none did. */
+  argumentAccuracy?: number;
 } & Partial<ToolAttemptCounts>;
+
+/**
+ * Input-schema projection finding (e.g. `oneOf`/`anyOf` paths stripped when
+ * mapping tool schemas for the AI SDK).
+ */
+export type SchemaProjectionFinding = {
+  functionName: string;
+  strippedOneOfPaths: string[];
+  strippedAnyOfPaths: string[];
+};
 
 export type TestResults = {
   results: Array<TestResult>;
@@ -313,4 +400,10 @@ export type TestResults = {
   extension?: { id: string; name: string };
   /** Case metrics rollup; omitted when no case metrics were recorded. */
   caseMetricsSummary?: CaseMetricsSummary;
+  /**
+   * Local/static projection findings recorded during AI SDK tool mapping.
+   * Optional so older reports remain readable. Aggregated with trajectory
+   * `availableTools` projections by reporters.
+   */
+  schemaProjections?: SchemaProjectionFinding[];
 };

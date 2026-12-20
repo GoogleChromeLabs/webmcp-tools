@@ -196,7 +196,7 @@ Execute this task:
 **Baseline run** (same prompt, but baseline configuration depends on context):
 
 - **Creating a new skill**: No skill at all. Same prompt, no skill path, save outputs to `without_skill/outputs/`.
-- **Improving an existing skill**: The old version. Before editing, snapshot the original skill (`cp -r <skill-path> evals-workspace/<skill-name>/skill-snapshot/`), then point the baseline subagent at the snapshot. Save outputs to `old_skill/outputs/`.
+- **Improving an existing skill**: The old version. Before editing, snapshot the original skill (`cp -r <skill-path> evals-workspace/<skill-name>/skill-snapshot/`), then point the baseline subagent at the snapshot. Save outputs to `without_skill/outputs/` (the eval viewer only loads `with_skill` and `without_skill`).
 
 Create an `eval_metadata.json` for each test case giving each eval a descriptive name:
 
@@ -242,11 +242,11 @@ When each execution completes, capture latency and token consumption immediately
 Once all runs are complete:
 
 1. **Grade each run**: Run the grader to evaluate assertions against outputs. Results save to `grading.json` with the exact fields: `text`, `passed`, and `evidence`. For programmatic checks, use automated scripts rather than manual eyeballing.
-2. **Aggregate into benchmark**: Run benchmark aggregation:
+2. **Run and aggregate a multi-run benchmark**: Execute a 3-run comparison evaluation (both `with_skill` and `without_skill`) and aggregate the results into a new `iteration-<N>/benchmark.json`:
    ```bash
    npm run eval:full -- --skill <skill-name>
    ```
-   This generates `benchmark.json` and `benchmark.md` with pass rates, time, and tokens for each configuration, with `mean ± stddev` and the delta.
+   This generates `benchmark.json` (and prints a console summary) with pass rates, time, and tokens for each configuration, with `mean ± stddev` and the delta.
 3. **Perform an analyst pass**: Surface patterns that aggregate stats hide. Look for:
    - **Non-discriminating assertions**: Assertions that pass 100% in both configurations (they don't measure skill value).
    - **High-variance evals**: Flaky test cases with wide standard deviation.
@@ -259,15 +259,15 @@ Once all runs are complete:
 
    Tell the user:
 
-   > _"I've opened the evaluation dashboard at http://localhost:3333. There are two views — 'Outputs' lets you inspect the test cases side-by-side and record feedback, and 'Benchmark' shows the quantitative comparison. Let me know when you've finished reviewing."_
+   > _"I've opened the evaluation dashboard at http://localhost:3333. The summary metrics appear at the top, followed by side-by-side eval cards with outputs, assertion grades, and a Save Feedback button per test case. Let me know when you've finished reviewing."_
 
    _Headless / remote environments_: If a local browser cannot open, generate static review artifacts and instruct the user to download `feedback.json`.
 
 ### What the User Sees in the Viewer
 
-- **Outputs View**: Shows one test case at a time with prompt, output files rendered side-by-side, previous iteration output (collapsible), assertion grades with evidence badges, and a feedback textbox that auto-saves.
-- **Benchmark View**: Summary table with pass rates, latency, token consumption, baseline deltas, and analyst observations.
-- **Submission**: Clicking "Submit All Reviews" saves feedback into `feedback.json`.
+- **Benchmark Summary**: Top banner with iteration selector, runs per configuration, pass rate, latency, token consumption, files read, and skill delta.
+- **Eval Cards**: All test cases rendered on one page with side-by-side `with_skill` and `without_skill` outputs, timing/token counts, files read, and assertion grades with evidence.
+- **Saving Feedback**: Each eval card has a feedback textbox and a "Save Feedback" button that writes to `feedback.json`.
 
 ### Step 5: Read Human Feedback
 
@@ -275,15 +275,8 @@ When the user finishes reviewing, read `evals-workspace/<skill-name>/iteration-<
 
 ```json
 {
-  "reviews": [
-    {
-      "run_id": "eval-0-with_skill",
-      "feedback": "Missing error boundary fallback",
-      "timestamp": "..."
-    },
-    { "run_id": "eval-1-with_skill", "feedback": "", "timestamp": "..." }
-  ],
-  "status": "complete"
+  "eval-0": "Missing error boundary fallback",
+  "eval-1": ""
 }
 ```
 
@@ -348,7 +341,7 @@ Present the queries to the user for validation and adjustment before running opt
 
 ### Step 3: Run the Automated Optimization Loop
 
-Run the optimization loop with a 60/40 train/test holdout split:
+Run the optimization loop with a 70/30 train/test holdout split (default `holdout: 0.3`):
 
 ```bash
 npm run eval -- --optimize-desc trigger-queries.json --skill <skill-name>
@@ -370,7 +363,10 @@ Validate specification compliance and produce distributable archives:
 # Validate skill against open specification
 npm run skill:validate
 
-# Package skill into distributable archive (.skill zip excluding evals)
+# Package a specific skill into a distributable archive (.skill zip excluding evals)
+npm run eval -- --package skills/<skill-name>
+
+# Or package the repository's built-in skills (build-webmcp-tools and evaluate-webmcp-tools-with-extension)
 npm run skill:package
 ```
 

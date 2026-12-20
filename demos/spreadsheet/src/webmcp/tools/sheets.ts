@@ -5,9 +5,20 @@
 
 /** Tools for sheets: add, rename, reorder, freeze rows and columns, and delete. */
 import { SpreadsheetError, type Sheet } from "../../model/workbook.ts";
-import { RETURNS_CONTENT } from "../refs.ts";
+import { outputWithError, RETURNS_CONTENT, SHEET_ERROR_DETAILS } from "../refs.ts";
 import { defineTool, type ToolHost, type ToolSpec } from "../runtime.ts";
 import { int, object, str } from "../schema.ts";
+
+const SHEET_INFO_SCHEMA = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    position: { type: "integer" },
+    frozen_rows: { type: "integer" },
+    frozen_columns: { type: "integer" },
+  },
+  required: ["name", "position", "frozen_rows", "frozen_columns"],
+} as const;
 
 export function sheetTools(host: ToolHost): ToolSpec[] {
   const { wb } = host;
@@ -28,6 +39,7 @@ export function sheetTools(host: ToolHost): ToolSpec[] {
           minimum: 1,
         }),
       }),
+      outputSchema: outputWithError(SHEET_INFO_SCHEMA),
       execute: ({ name, position }) => {
         const sheet = wb.addSheet(name, position === undefined ? undefined : position - 1);
         return {
@@ -54,6 +66,7 @@ export function sheetTools(host: ToolHost): ToolSpec[] {
         },
         ["sheet"],
       ),
+      outputSchema: outputWithError(SHEET_INFO_SCHEMA, SHEET_ERROR_DETAILS),
       execute: ({ sheet: current, name, position, frozen_rows, frozen_columns }) => {
         if ([name, position, frozen_rows, frozen_columns].every((value) => value === undefined))
           throw new SpreadsheetError(
@@ -85,6 +98,17 @@ export function sheetTools(host: ToolHost): ToolSpec[] {
       inputSchema: object({ sheet: str("Name of the sheet to delete.", { minLength: 1 }) }, [
         "sheet",
       ]),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            deleted: { type: "string" },
+            sheets: { type: "array", items: { type: "string" } },
+          },
+          required: ["deleted", "sheets"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: ({ sheet: name }) => {
         const sheet = wb.sheet(name);
         wb.deleteSheet(sheet);

@@ -440,7 +440,6 @@ describe("executeCodeModeBrowserEvals", () => {
       {
         url: "https://demo.example/",
         evalsFile: "evals.json",
-        backend: "vercel",
         model: "google:gemini-3.5-flash",
         codemode: true,
         runs: 1,
@@ -471,6 +470,38 @@ describe("executeCodeModeBrowserEvals", () => {
       totalTokens: 30,
     });
   });
+
+  it("rejects multi-turn browser cases before launching a browser", async () => {
+    let launched = false;
+    await assert.rejects(
+      () =>
+        executeCodeModeBrowserEvals(
+          [
+            {
+              name: "Multi-turn",
+              messages: [],
+              expectedCall: null,
+              turns: [{ message: "Hi", expectedCall: null }],
+            },
+          ],
+          {
+            url: "https://demo.example/",
+            evalsFile: "evals.json",
+            model: "google:gemini-3.5-flash",
+            codemode: true,
+          },
+          undefined,
+          {
+            launchBrowser: async () => {
+              launched = true;
+              throw new Error("should not launch");
+            },
+          },
+        ),
+      /not supported with --codemode yet/,
+    );
+    assert.strictEqual(launched, false);
+  });
 });
 
 describe("executeSimulations with codemode", () => {
@@ -481,6 +512,7 @@ describe("executeSimulations with codemode", () => {
       setup: [{ functionName: "seed_cart", arguments: { item: "hat" } }],
       userMessage: "Add a jacket to my cart.",
       maxTurns: 1,
+      rubrics: [],
       assertions: [{ type: "dom", selector: ".cart-count", expect: { text: "2" } }],
     };
 
@@ -643,6 +675,7 @@ describe("executeSimulations with codemode", () => {
       name: "Recover after reported failure in code mode",
       userMessage: "Book the last available room.",
       maxTurns: 1,
+      rubrics: [],
       assertions: [{ type: "dom", selector: ".booking-status", expect: { text: "confirmed" } }],
     };
 

@@ -13,7 +13,7 @@
 
 import chalk from "chalk";
 import type { LanguageModel } from "ai";
-import type { RunEvent } from "../backends/index.js";
+import type { RunEvent } from "./agentRunner.js";
 import {
   buildCodeModeSystemPrompt,
   type CodeModeCreateOptions,
@@ -30,7 +30,9 @@ import type {
   Eval,
   TestResult,
   TestResults,
+  TrajectoryStep,
 } from "../types/evals.js";
+import { evaluateExecutionTrajectory } from "../utils.js";
 import { logger } from "../utils/logger.js";
 import {
   type Browser,
@@ -40,7 +42,13 @@ import {
   PUPPETEER_FLAGS,
 } from "./browser.js";
 import { buildTestResults, DEFAULT_TIMEOUT_MS } from "./browserEvaluator.js";
-import { buildCaseRunMetrics, type CaseLlmMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
+import {
+  buildCaseRunMetrics,
+  type CaseLlmMetrics,
+  scoreTrajectoryMetrics,
+  summarizeCaseMetrics,
+} from "./caseMetrics.js";
+import { isTurnsEval } from "./evalsLoader.js";
 import { mapMessages } from "./mappers.js";
 import { getModel } from "./models.js";
 import type { ToolRegistry } from "./toolRegistry.js";
@@ -66,6 +74,13 @@ export async function executeCodeModeBrowserEvals(
   onEvent?: (event: RunEvent) => void,
   dependencies: CodeModeBrowserEvalDependencies = {},
 ): Promise<TestResults> {
+  if (tests.some(isTurnsEval)) {
+    throw new Error(
+      'Browser "turns" cases are not supported with --codemode yet. ' +
+        "Run without --codemode, or convert the case to legacy messages/expectedCall.",
+    );
+  }
+
   const runs = config.runs || 1;
   const model = dependencies.model ?? getModel(config);
   const createRegistry =
@@ -141,6 +156,7 @@ async function runSingleCodeModeBrowserTest(
   let toolAttempts: AttemptedToolCallMetric[] = [];
   let browserConsoleErrors: BrowserConsoleError[] = [];
   let llmMetrics: CaseLlmMetrics | undefined;
+  let partialTrajectory: TrajectoryStep[] | undefined;
   const caseStartedAt = performance.now();
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -199,15 +215,27 @@ async function runSingleCodeModeBrowserTest(
     toolAttempts = turnResult.toolAttempts;
     browserConsoleErrors = turnResult.browserConsoleErrors ?? [];
     llmMetrics = turnResult;
+    partialTrajectory = turnResult.steps;
 
     if (turnResult.error) {
       throw turnResult.error;
     }
 
+    const trajectories = evaluateExecutionTrajectory(test.expectedCall, turnResult.toolCalls, {
+      forbiddenTools: test.forbiddenTools,
+      matchMode: test.matchMode,
+      maxCalls: test.maxCalls,
+    });
+    const trajectoryMetrics = scoreTrajectoryMetrics(test.expectedCall, turnResult.toolCalls, {
+      matchMode: test.matchMode,
+      maxCalls: test.maxCalls,
+      trajectories,
+    });
     const metrics = buildCaseRunMetrics({
       durationMs: Math.round(performance.now() - caseStartedAt),
       llm: llmMetrics,
       toolAttempts,
+      ...trajectoryMetrics,
     });
     return buildTestResults(
       test,
@@ -217,6 +245,8 @@ async function runSingleCodeModeBrowserTest(
       runIndex,
       browserConsoleErrors,
       metrics,
+      trajectories,
+      turnResult.termination,
     );
   } catch (e: unknown) {
     logger.warn("Error running code-mode browser test:", e);
@@ -232,6 +262,8 @@ async function runSingleCodeModeBrowserTest(
         response: null as any,
         outcome: "error",
         error: message,
+        termination: "error",
+        ...(partialTrajectory?.length ? { trajectory: partialTrajectory } : {}),
         runIndex,
         stepIndex: 1,
         metrics,

@@ -29,12 +29,52 @@ export function createMoveTool(game: Game) {
     required: ["direction"],
   } as const;
 
+  const outputSchema = {
+    type: "object",
+    properties: {
+      success: {
+        type: "boolean",
+        description: "Whether the player moved successfully.",
+      },
+      position: {
+        type: "object",
+        properties: {
+          row: { type: "integer", description: "New row index." },
+          col: { type: "integer", description: "New column index." },
+        },
+        required: ["row", "col"],
+        additionalProperties: false,
+        description: "Player's new coordinates when the move succeeds.",
+      },
+      atExit: {
+        type: "boolean",
+        description: "Whether the player reached the exit cell.",
+      },
+      moveCount: {
+        type: "integer",
+        description: "Total number of moves taken so far.",
+      },
+      reason: {
+        type: "string",
+        description: "Explanation when the move fails.",
+      },
+      blocker: {
+        type: "string",
+        enum: ["door_red", "door_blue", "door_green", "rock"],
+        description: "Type of blocker obstructing the passage, if applicable.",
+      },
+    },
+    required: ["success"],
+    additionalProperties: false,
+  } as const;
+
   return {
     name: "move",
     description:
       "Move the player one cell in a cardinal direction (north, south, east, west). " +
       "Returns success or failure with a reason.",
     inputSchema,
+    outputSchema,
     async execute(input) {
       const dir = input.direction;
 

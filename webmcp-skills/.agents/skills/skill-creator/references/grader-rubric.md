@@ -130,7 +130,7 @@ The evaluation viewer and aggregator require this exact JSON structure:
 
 ```json
 {
-  "expectations": [
+  "assertion_results": [
     {
       "text": "The output uses useWebMCP from use-webmcp-tool",
       "passed": true,

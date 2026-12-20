@@ -12,9 +12,18 @@ export interface SettleToolsOptions {
   timeoutMs?: number;
 }
 
+export interface ExecuteToolOptions {
+  /** Requests cancellation of an in-flight tool invocation. */
+  signal?: AbortSignal;
+}
+
 export interface ToolRegistry {
   getCurrentTools(): Tool[];
-  executeTool(name: string, args?: Record<string, unknown>): Promise<any>;
+  executeTool(
+    name: string,
+    args?: Record<string, unknown>,
+    options?: ExecuteToolOptions,
+  ): Promise<any>;
   waitForToolsToSettle?(options?: SettleToolsOptions): Promise<void>;
 }
 

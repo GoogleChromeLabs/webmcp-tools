@@ -19,7 +19,6 @@ import {
   jsonSchema,
   LanguageModel,
   ModelMessage,
-  stepCountIs,
   tool as defineTool,
   ToolLoopAgent,
   type Tool as VercelTool,
@@ -46,7 +45,9 @@ import {
   interpretToolOutput,
   PENDING_FORM_RESULT,
 } from "../evaluator/browser.js";
+import { createStepLimitCondition } from "../evaluator/agentRunner.js";
 import { sanitizeSchema } from "../evaluator/mappers.js";
+import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { buildSystemPrompt, type BuildSystemPromptOptions } from "../evaluator/prompts.js";
 import type { ToolRegistry } from "../evaluator/toolRegistry.js";
 import type { AgentTurnProgress, AgentTurnResult } from "../simulate/agentTurn.js";
@@ -56,6 +57,7 @@ import type {
   TrajectoryStep,
 } from "../types/evals.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
+import { toTrajectoryStep } from "../utils/trajectory.js";
 import type { Tool, ToolCall } from "../types/tools.js";
 
 /** Re-exported from `@swissspidy/webmcp-codemode`. */
@@ -142,7 +144,7 @@ export function buildCodeModeSystemPrompt(options?: BuildSystemPromptOptions): s
 
 /**
  * Default upper bound on LLM turns inside one code-mode request. Mirrors
- * `VercelBackend` and `simulationEvaluator` so classic and code-mode runs share
+ * `agentRunner` and `simulationEvaluator` so classic and code-mode runs share
  * the same step budget unless `--max-steps` overrides it.
  */
 export const DEFAULT_CODEMODE_MAX_STEPS = 6;
@@ -627,13 +629,12 @@ export async function runCodeModeTurn(
   const stepUsages: RawTokenUsage[] = [];
 
   const asTrajectory = (steps: any[]): TrajectoryStep[] =>
-    steps.map((step, index) => ({
-      text: step.text,
-      reasoningText: step.reasoningText,
-      toolCalls: step.toolCalls,
-      toolResults: step.toolResults,
-      availableTools: availableToolsPerStep[index] || [],
-    }));
+    steps.map((step, index) =>
+      toTrajectoryStep(step, {
+        availableTools: availableToolsPerStep[index] || [],
+        fallback: stepsHistory[index],
+      }),
+    );
 
   const readAvailableTools = (): Tool[] => {
     try {
@@ -701,21 +702,20 @@ export async function runCodeModeTurn(
   try {
     rebuildCodeModeTools();
 
+    const providerOptions = getOpenAIResponsesProviderOptions(model);
+    const stepLimit = createStepLimitCondition(maxSteps);
+
     const agent = new ToolLoopAgent({
       model,
       tools: executableTools,
       instructions: request.systemPrompt ?? CODEMODE_SYSTEM_PROMPT,
-      stopWhen: stepCountIs(maxSteps),
+      ...(providerOptions ? { providerOptions } : {}),
+      stopWhen: stepLimit.stopWhen,
       onStepFinish: (event: any) => {
         if (event.usage) {
           stepUsages.push(event.usage);
         }
-        stepsHistory.push({
-          text: event.text,
-          reasoningText: event.reasoningText,
-          toolCalls: event.toolCalls,
-          toolResults: event.toolResults,
-        });
+        stepsHistory.push(toTrajectoryStep(event));
         const progressTokenUsage = extractTokenUsage(undefined, stepUsages);
         onProgress?.({
           text: stepsHistory
@@ -756,9 +756,12 @@ export async function runCodeModeTurn(
       steps: asTrajectory(rawSteps),
       toolCalls: [...recordedToolCalls],
       toolAttempts: [...recordedAttempts],
-      responseMessages: generated.response?.messages ?? [],
+      // Use the SDK's accumulated responseMessages (all steps) so earlier tool
+      // calls and results remain in history on multi-turn runs.
+      responseMessages: generated.responseMessages ?? [],
       llmSteps: rawSteps.length,
       ...(tokenUsage ? { tokenUsage } : {}),
+      termination: stepLimit.wasHit() ? "step-limit" : "completed",
       ...(consoleErrors.length > 0 ? { browserConsoleErrors: [...consoleErrors] } : {}),
     };
   } catch (error) {
@@ -774,6 +777,7 @@ export async function runCodeModeTurn(
       responseMessages: [],
       llmSteps: stepsHistory.length,
       ...(tokenUsage ? { tokenUsage } : {}),
+      termination: "error",
       ...(consoleErrors.length > 0 ? { browserConsoleErrors: [...consoleErrors] } : {}),
       error,
     };

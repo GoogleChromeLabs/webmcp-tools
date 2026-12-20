@@ -91,6 +91,99 @@ export const LEGEND: JsonSchema = {
 };
 export const STEPS = int("How many steps.", 1, 50, 1);
 
+export const ERROR_RESULT: JsonSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean", const: false },
+    error: { type: "string", description: "Error message explaining why the tool call failed." },
+  },
+  required: ["ok", "error"],
+  additionalProperties: false,
+};
+
+/** Wrap a tool's success output schema with the runtime's `{ ok: false, error }` failure shape. */
+export const withError = (success: JsonSchema): JsonSchema => ({
+  oneOf: [success, ERROR_RESULT],
+});
+
+/** Schema for a standard `{ ok: true, ... }` tool response, including runtime error fallback. */
+export const okResult = (
+  properties: Record<string, JsonSchema> = {},
+  required: string[] = [],
+): JsonSchema =>
+  withError({
+    type: "object",
+    properties: {
+      ok: { type: "boolean", const: true },
+      ...properties,
+    },
+    required: ["ok", ...required],
+    additionalProperties: false,
+  });
+
+export const CHANGED_RESULT = okResult(
+  { changed: { type: "integer", minimum: 0, description: "Number of pixels modified." } },
+  ["changed"],
+);
+
+export const PALETTE_LIST: JsonSchema = {
+  type: "array",
+  description: "Palette entries in order; index maps to paint char.",
+  items: {
+    type: "object",
+    properties: {
+      index: { type: "integer", minimum: 0 },
+      char: { type: "string" },
+      hex: { type: "string" },
+    },
+    required: ["index", "char", "hex"],
+    additionalProperties: false,
+  },
+};
+
+export const LAYERS_LIST: JsonSchema = {
+  type: "array",
+  description: "Layers from bottom (index 0) to top.",
+  items: {
+    type: "object",
+    properties: {
+      index: { type: "integer", minimum: 0 },
+      id: { type: "string" },
+      name: { type: "string" },
+      visible: { type: "boolean" },
+      opacity: { type: "number", minimum: 0, maximum: 1 },
+      active: { type: "boolean" },
+      filled_pixels: { type: "integer", minimum: 0 },
+    },
+    required: ["index", "id", "name", "visible", "opacity", "active", "filled_pixels"],
+    additionalProperties: false,
+  },
+};
+
+export const SELECTION_INFO: JsonSchema = {
+  type: ["object", "null"],
+  description: "Active rectangular or lasso selection, or null when nothing is selected.",
+  properties: {
+    kind: { type: "string", enum: ["rect", "lasso"] },
+    x: { type: "integer" },
+    y: { type: "integer" },
+    width: { type: "integer", minimum: 0 },
+    height: { type: "integer", minimum: 0 },
+    pixel_count: { type: "integer", minimum: 0 },
+    mask_rows: {
+      type: "array",
+      items: { type: "string" },
+      description: 'Present for lasso selections: "#" = inside selection, "." = outside.',
+    },
+    mask_legend: {
+      type: "string",
+      description: "Legend for mask_rows (present for lasso selections).",
+    },
+  },
+  required: ["kind", "x", "y", "width", "height", "pixel_count"],
+  additionalProperties: false,
+};
+
 /** Throws a descriptive, agent-actionable error when integer params are missing. */
 export function requireInts(input: ToolInput, keys: string[]): void {
   const bad = keys.filter(

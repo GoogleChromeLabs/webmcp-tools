@@ -17,10 +17,11 @@ import {
   type ConfirmPolicy,
   Config,
   type ExtensionConfigOptions,
+  type OpenAIApi,
   SimulationConfig,
   WebmcpConfig,
 } from "../types/config.js";
-import { type CaseMetricsSummary, Eval, FunctionCall, type TestResult } from "../types/evals.js";
+import { type CaseMetricsSummary, FunctionCall, type TestResult } from "../types/evals.js";
 import { Tool, ToolsSchema } from "../types/tools.js";
 import {
   executeCodeModeBrowserEvals,
@@ -30,7 +31,10 @@ import {
   executeSimulations,
   executeSmokeEvals,
 } from "../evaluator/index.js";
+import { isTurnsEval, validateEvals } from "../evaluator/evalsLoader.js";
 import type { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
+import type { SimulationVerdict } from "../types/simulations.js";
+import { rubricLabel } from "../simulate/judge.js";
 import { loadSimulations } from "../simulate/loadSimulations.js";
 import { renderReport, renderWebmcpReport } from "../report/report.js";
 import { renderSimulationReport } from "../report/simulationReport.js";
@@ -44,14 +48,19 @@ import {
   toolFailureExamples,
   toolMetricsTable,
 } from "../report/caseMetricsFormat.js";
-import { createBackend, type RunEvent } from "../backends/index.js";
-import { formatToolDescription } from "../evaluator/prompts.js";
+import type { RunEvent } from "../evaluator/agentRunner.js";
 import { matchesArgument } from "../matcher.js";
 import { analyzeEvalReport, ANALYZER_MODEL_DEFAULT, formatShortTitle } from "../analyzer/index.js";
 import { DEFAULT_CONFIRM_POLICY } from "../extension/index.js";
+import {
+  collectSchemaProjectionsFromResults,
+  formatSchemaProjectionReport,
+  mapToolSchemaEntriesToTools,
+} from "../evaluator/mappers.js";
 
 export interface CommandOptions {
   model: string;
+  openaiApi?: OpenAIApi;
   runs: number;
   reporter: string[];
   outputDir: string;
@@ -86,19 +95,11 @@ export interface CommandOptions {
   concurrency?: number;
 }
 
-export function resolveCodeModeOption(
-  opts: Partial<CommandOptions>,
-  { allowBackendCheck = false }: { allowBackendCheck?: boolean } = {},
-): boolean {
+export function resolveCodeModeOption(opts: Partial<CommandOptions>): boolean {
   if (!opts.codemode) return false;
   if (opts.extension !== undefined) {
     throw new Error(
       "Cannot combine --codemode with --extension. Use --codemode with the built-in agent or --extension to evaluate a Chrome extension.",
-    );
-  }
-  if (allowBackendCheck && opts.backend && opts.backend !== "vercel") {
-    throw new Error(
-      `--codemode requires --backend vercel (got "${opts.backend}"). Use --model with a provider prefix (e.g. google:..., openai:..., anthropic:...) instead.`,
     );
   }
   return true;
@@ -198,8 +199,39 @@ export function resolveExtensionCliOptions(opts: Partial<CommandOptions>): Exten
   };
 }
 
+/**
+ * Warns when the deprecated `-b` / `--backend` flag is passed. The flag is
+ * kept as a hidden no-op on `local` and `browser` so existing scripts do not
+ * break; all models now run through the built-in AI SDK via `--model`.
+ */
+export function warnDeprecatedBackendFlag(backend?: string): void {
+  if (backend === undefined) return;
+  const normalized = backend.trim().toLowerCase();
+  if (normalized === "gemini") {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. Gemini models run through the built-in AI SDK by default (e.g. --model google:gemini-3.5-flash).",
+      ),
+    );
+  } else if (normalized === "ollama") {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. Select Ollama models with --model ollama:<model> instead (e.g. --model ollama:qwen2.5:14b).",
+      ),
+    );
+  } else {
+    console.warn(
+      chalk.yellow(
+        "⚠ Warning: --backend is deprecated and ignored. All models now run through the built-in AI SDK via --model.",
+      ),
+    );
+  }
+}
+
 export async function runLocalCommand(options: CommandOptions, command?: Command): Promise<void> {
   const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
+
+  warnDeprecatedBackendFlag(opts.backend);
 
   const toolsFile = opts.tools!;
   const evalsFile = opts.evals!;
@@ -211,8 +243,8 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
     const config: Config = {
       toolSchemaFile: toolsFile,
       evalsFile,
-      backend: opts.backend || "vercel",
       model: opts.model,
+      ...(opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
@@ -225,17 +257,10 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
     const toolsSchema: ToolsSchema = JSON.parse(
       await readFile(resolve(process.cwd(), toolsFile), "utf-8"),
     );
-    const tools: Array<Tool> = toolsSchema.tools.map((t) => ({
-      description: formatToolDescription(t.description, t.annotations),
-      functionName: t.name,
-      parameters: t.inputSchema || {},
-      ...(t.annotations ? { annotations: t.annotations } : {}),
-    }));
+    const tools: Array<Tool> = mapToolSchemaEntriesToTools(toolsSchema.tools);
 
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "local"), opts.filter);
 
     const reporters = opts.reporter || ["console", "html"];
     const useConsole = reporters.includes("console");
@@ -252,8 +277,7 @@ export async function runLocalCommand(options: CommandOptions, command?: Command
       });
     }
 
-    const backend = createBackend(config);
-    const finalResults = await executeLocalEvals(tests, backend, tools, config, (event) => {
+    const finalResults = await executeLocalEvals(tests, tools, config, (event) => {
       if (useConsole && progressBar) {
         if (event.type === "start") {
           console.log(event.message);
@@ -337,6 +361,8 @@ export function warnIgnoredExtensionFlags(
 export async function runWebCommand(options: CommandOptions, command?: Command): Promise<void> {
   const opts: CommandOptions = command?.optsWithGlobals ? command.optsWithGlobals() : options;
 
+  warnDeprecatedBackendFlag(opts.backend);
+
   const url = opts.url!;
   const evalsFile = opts.evals!;
 
@@ -347,10 +373,10 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
 
   try {
     const extOptions = resolveExtensionCliOptions(opts);
-    const codemode = resolveCodeModeOption(opts, { allowBackendCheck: true });
+    const codemode = resolveCodeModeOption(opts);
     warnIgnoredExtensionFlags(extOptions, command, [
       { key: "model", flag: "--model" },
-      { key: "backend", flag: "--backend" },
+      ...(!opts.analyze ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
       { key: "today", flag: "--today" },
@@ -361,8 +387,8 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
     const config: WebmcpConfig = {
       url,
       evalsFile,
-      backend: extOptions.extension ? "extension" : opts.backend || "vercel",
       model: extOptions.extension ? `extension:${extOptions.extension}` : opts.model,
+      ...(!extOptions.extension && opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
       ...(codemode ? { codemode: true } : {}),
@@ -377,10 +403,21 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
       ...extOptions,
     };
 
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "browser"), opts.filter);
+
+    if (config.extension && tests.some(isTurnsEval)) {
+      throw new Error(
+        'Browser "turns" cases are not supported with --extension yet. ' +
+          "Run without --extension, or convert the case to legacy messages/expectedCall.",
+      );
+    }
+    if (config.codemode && tests.some(isTurnsEval)) {
+      throw new Error(
+        'Browser "turns" cases are not supported with --codemode yet. ' +
+          "Run without --codemode, or convert the case to legacy messages/expectedCall.",
+      );
+    }
 
     const reporters = opts.reporter || ["console", "html"];
     const useConsole = reporters.includes("console");
@@ -425,7 +462,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
       ? await executeExtensionBrowserEvals(tests, config, onRunEvent)
       : config.codemode
         ? await executeCodeModeBrowserEvals(tests, config, onRunEvent)
-        : await executeInBrowserEvals(tests, createBackend(config), config, onRunEvent);
+        : await executeInBrowserEvals(tests, config, onRunEvent);
 
     if (useConsole && spinner) {
       const finalBar = getProgressBar(1);
@@ -465,10 +502,8 @@ export async function runSmokeCommand(options: CommandOptions, command?: Command
   const evalsFile = opts.evals!;
 
   try {
-    const rawTests: Array<Eval> = JSON.parse(
-      await readFile(resolve(process.cwd(), evalsFile), "utf-8"),
-    );
-    const tests = filterEvals(rawTests, opts.filter);
+    const rawTests = JSON.parse(await readFile(resolve(process.cwd(), evalsFile), "utf-8"));
+    const tests = filterEvals(validateEvals(rawTests, "smoke"), opts.filter);
     const finalResults = await executeSmokeEvals(tests, {
       url,
       timeoutMs: opts.timeout,
@@ -531,11 +566,33 @@ function summarizeResult(result: SimulationResult): string {
     : result.assertionResults?.length
       ? `${result.assertionResults.length} DOM assertion${result.assertionResults.length === 1 ? "" : "s"} passed`
       : "-";
-  const text = result.verdict?.reasoning || result.error || assertionSummary;
+  const text = verdictReason(result.verdict) || result.error || assertionSummary;
   const firstLine = text.split("\n")[0].trim();
   return firstLine.length > REASONING_PREVIEW_LENGTH
     ? `${firstLine.slice(0, REASONING_PREVIEW_LENGTH - 1)}…`
     : firstLine;
+}
+
+/**
+ * The line a reader needs to understand a verdict: the first failed rubric's
+ * reasoning, or the first rubric's when everything passed. For multi-rubric
+ * cases, prefixes the pass count (and failing rubric label) so console rows
+ * show which rubric failed without opening the HTML report.
+ */
+function verdictReason(verdict: SimulationVerdict | undefined): string {
+  if (!verdict || verdict.rubricResults.length === 0) return "";
+  const failedIndex = verdict.rubricResults.findIndex((rubric) => !rubric.passed);
+  const index = failedIndex === -1 ? 0 : failedIndex;
+  const featured = verdict.rubricResults[index];
+  const reason = featured.reasoning?.trim() || featured.criterion;
+  if (verdict.rubricResults.length === 1) return reason;
+
+  const passedCount = verdict.rubricResults.filter((rubric) => rubric.passed).length;
+  const totalCount = verdict.rubricResults.length;
+  if (failedIndex === -1) {
+    return `${passedCount}/${totalCount} rubrics passed: ${reason}`;
+  }
+  return `${passedCount}/${totalCount} rubrics (${rubricLabel(featured, index)}): ${reason}`;
 }
 
 const VERDICT_COLOURS = {
@@ -586,6 +643,104 @@ export function generateSimulationSummaryTable(results: SimulationResults): Tabl
   return table;
 }
 
+function indentMultiline(text: string, prefix: string, continuationIndent: string): string {
+  const lines = text.split("\n");
+  return lines
+    .map((line, index) => (index === 0 ? `${prefix}${line}` : `${continuationIndent}${line}`))
+    .join("\n");
+}
+
+function findMatchingRubricResult(
+  rubricResults: SimulationVerdict["rubricResults"],
+  label: string,
+  index: number,
+): SimulationVerdict["rubricResults"][number] | undefined {
+  const atIndex = rubricResults[index];
+  if (atIndex && rubricLabel(atIndex, index) === label) return atIndex;
+  return rubricResults.find(
+    (candidate, candidateIndex) => rubricLabel(candidate, candidateIndex) === label,
+  );
+}
+
+/**
+ * Formats per-rubric verdicts (status, criterion, full reasoning, and cited
+ * evidence) for console output, plus cross-run per-rubric pass rates when a
+ * simulation was judged across multiple runs. Returns an empty string when no
+ * runs have rubric verdicts.
+ */
+export function formatSimulationRubricReport(results: SimulationResults): string {
+  const grouped = new Map<string, SimulationResult[]>();
+  for (const result of results.results) {
+    const name = result.simulation.name;
+    if (!grouped.has(name)) grouped.set(name, []);
+    grouped.get(name)!.push(result);
+  }
+
+  const sections: string[] = [];
+  for (const [name, runs] of grouped.entries()) {
+    const judgedRuns = runs.filter((run) => run.verdict && run.verdict.rubricResults.length > 0);
+    if (judgedRuns.length === 0) continue;
+
+    const lines: string[] = [chalk.bold.blue(`Simulation: ${name}`)];
+
+    if (judgedRuns.length > 1) {
+      const rubrics =
+        runs[0].simulation.rubrics.length > 0
+          ? runs[0].simulation.rubrics
+          : judgedRuns[0].verdict!.rubricResults;
+      lines.push(chalk.dim(`  Rubric pass rates across ${judgedRuns.length} judged runs:`));
+      rubrics.forEach((rubric, index) => {
+        const label = rubricLabel(rubric, index);
+        let passed = 0;
+        let evaluated = 0;
+        for (const run of judgedRuns) {
+          const match = findMatchingRubricResult(run.verdict!.rubricResults, label, index);
+          if (!match) continue;
+          evaluated++;
+          if (match.passed) passed++;
+        }
+        if (evaluated === 0) return;
+        const rateText = `${passed}/${evaluated} passed`;
+        const colouredRate = passed === evaluated ? chalk.green(rateText) : chalk.red(rateText);
+        lines.push(`    [${label}] ${colouredRate} — ${rubric.criterion}`);
+      });
+    }
+
+    for (const run of judgedRuns) {
+      if (runs.length > 1) {
+        lines.push(chalk.dim(`  Run #${run.runIndex}/${runs.length}:`));
+      }
+      const baseIndent = runs.length > 1 ? "    " : "  ";
+      const detailIndent = `${baseIndent}  `;
+      run.verdict!.rubricResults.forEach((rubric, index) => {
+        const badge = rubric.passed ? chalk.green("PASS") : chalk.red("FAIL");
+        const label = rubricLabel(rubric, index);
+        lines.push(`${baseIndent}${badge} [${label}] ${rubric.criterion}`);
+        const reasoning = rubric.reasoning?.trim();
+        if (reasoning) {
+          lines.push(
+            indentMultiline(reasoning, `${detailIndent}Reasoning: `, `${detailIndent}           `),
+          );
+        }
+        const evidence = rubric.evidence
+          ?.map((item) => item.trim())
+          .filter((item) => item.length > 0);
+        if (evidence?.length) {
+          lines.push(`${detailIndent}Evidence:`);
+          for (const item of evidence) {
+            lines.push(indentMultiline(item, `${detailIndent}  - `, `${detailIndent}    `));
+          }
+        }
+      });
+    }
+
+    sections.push(lines.join("\n"));
+  }
+
+  if (sections.length === 0) return "";
+  return `${chalk.bold("Rubric details")}\n${sections.join("\n\n")}`;
+}
+
 export function printSimulationSummary(results: SimulationResults, url: string): void {
   console.log("\n" + chalk.bold.underline("Simulation summary") + ` for ${url}` + "\n");
   console.log(generateSimulationSummaryTable(results).toString());
@@ -601,6 +756,12 @@ export function printSimulationSummary(results: SimulationResults, url: string):
       "\n",
   );
 
+  const rubricDetails = formatSimulationRubricReport(results);
+  if (rubricDetails) {
+    console.log(rubricDetails);
+    console.log("");
+  }
+
   if (results.caseMetricsSummary) {
     console.log(
       formatCaseMetricsReport(
@@ -610,6 +771,8 @@ export function printSimulationSummary(results: SimulationResults, url: string):
     );
     console.log("");
   }
+
+  printSchemaProjectionDiagnostics(results);
 }
 
 export async function runSimulateCommand(
@@ -628,11 +791,14 @@ export async function runSimulateCommand(
     const rawSimulations = await loadSimulations(simulationsFile);
     const simulations = filterEvals(rawSimulations, opts.filter);
 
+    const needsUserModel = simulations.some((s) => s.userScenario !== undefined);
+    const needsJudgeModel = simulations.some((s) => s.rubrics.length > 0);
     // With --extension, --model is only the default for the simulated user's model.
-    const modelUnused =
-      Boolean(opts.userModel) || !simulations.some((s) => s.userScenario !== undefined);
+    const modelUnused = Boolean(opts.userModel) || !needsUserModel;
+    const openaiApiUnused = !needsUserModel && !needsJudgeModel && !opts.analyze;
     warnIgnoredExtensionFlags(extOptions, command, [
       ...(modelUnused ? [{ key: "model", flag: "--model" }] : []),
+      ...(openaiApiUnused ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
       { key: "systemPrompt", flag: "--system-prompt" },
       { key: "systemPromptFile", flag: "--system-prompt-file" },
       { key: "today", flag: "--today" },
@@ -643,6 +809,7 @@ export async function runSimulateCommand(
       url,
       simulationsFile,
       model: opts.model,
+      ...(opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       ...(opts.judgeModel ? { judgeModel: opts.judgeModel } : {}),
       ...(opts.userModel ? { userModel: opts.userModel } : {}),
       runs: opts.runs,
@@ -661,6 +828,12 @@ export async function runSimulateCommand(
 
     const reporters = opts.reporter || ["console", "html"];
     const useConsole = reporters.includes("console");
+    const finalReporters =
+      opts.analyze && !reporters.includes("json") ? [...reporters, "json"] : reporters;
+
+    if (opts.analyze && !reporters.includes("json")) {
+      console.log(chalk.blue("ℹ Info: JSON reporter enabled automatically for report analysis."));
+    }
 
     let spinner: ReturnType<typeof ora> | undefined;
     if (useConsole) spinner = ora({ discardStdin: false });
@@ -684,7 +857,18 @@ export async function runSimulateCommand(
       printSimulationSummary(results, url);
     }
 
-    await outputReports(config, results, reporters, opts.outputDir, opts.open, "simulation");
+    const { jsonPath } = await outputReports(
+      config,
+      results,
+      finalReporters,
+      opts.outputDir,
+      opts.open,
+      "simulation",
+    );
+
+    if (opts.analyze && jsonPath) {
+      await runAnalyzeCommand(jsonPath, opts, command);
+    }
 
     // A case that never reached a verdict is not a pass, so it counts against
     // the exit code just as a failure does.
@@ -696,13 +880,7 @@ export async function runSimulateCommand(
   }
 }
 
-function getFailureDetail(res: any): string {
-  if (res.outcome === "pass") return "-";
-  if (res.outcome === "error") {
-    const firstLine = typeof res.error === "string" ? res.error.split("\n")[0].trim() : "";
-    if (!firstLine) return "Execution error";
-    return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
-  }
+function getFailReasonDetail(res: any): string {
   if (typeof res.failureReason === "string" && res.failureReason.trim()) {
     return res.failureReason;
   }
@@ -734,6 +912,17 @@ function getFailureDetail(res: any): string {
   }
 
   return "Failed";
+}
+
+function getFailureDetail(res: any): string {
+  if (res.outcome === "pass") return "-";
+  if (res.outcome === "error") {
+    const firstLine = typeof res.error === "string" ? res.error.split("\n")[0].trim() : "";
+    if (!firstLine) return "Execution error";
+    return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
+  }
+  const detail = getFailReasonDetail(res);
+  return res.termination === "step-limit" ? `${detail} (step-limit)` : detail;
 }
 
 export function generateConsoleSummaryTable(finalResults: any): Table.Table {
@@ -770,8 +959,10 @@ export function generateConsoleSummaryTable(finalResults: any): Table.Table {
 
       for (const res of steps) {
         const passed = res.outcome === "pass";
+        const stepLabel =
+          res.turnIndex !== undefined ? `T${res.turnIndex} · ${res.stepIndex}` : res.stepIndex;
         table.push([
-          res.stepIndex,
+          stepLabel,
           passed ? chalk.green("PASS") : chalk.red(res.outcome.toUpperCase()),
           (res.test.expectedCall?.[0] as FunctionCall)?.functionName || "-",
           res.response?.functionName || "-",
@@ -831,6 +1022,23 @@ export function formatCaseMetricsReport(
   return lines.join("\n");
 }
 
+function printSchemaProjectionDiagnostics(
+  finalResults: Parameters<typeof collectSchemaProjectionsFromResults>[0],
+): void {
+  const projectionLines = formatSchemaProjectionReport(
+    collectSchemaProjectionsFromResults(finalResults),
+  );
+  if (projectionLines.length > 0) {
+    console.log(
+      chalk.bold("Schema projection diagnostics") + " (oneOf/anyOf stripped for provider)",
+    );
+    for (const line of projectionLines) {
+      console.log(chalk.dim(`  ${line}`));
+    }
+    console.log("");
+  }
+}
+
 export function printConsoleSummary(finalResults: any): void {
   console.log("\n" + chalk.bold.underline("Evaluation summary") + "\n");
   const table = generateConsoleSummaryTable(finalResults);
@@ -858,6 +1066,8 @@ export function printConsoleSummary(finalResults: any): void {
     console.log(formatCaseMetricsReport(summary, caseRuns));
     console.log("");
   }
+
+  printSchemaProjectionDiagnostics(finalResults);
 }
 
 async function outputReports(
@@ -929,8 +1139,8 @@ export async function runAnalyzeCommand(
   const config: Config = {
     toolSchemaFile: "",
     evalsFile: "",
-    backend: localOpts.backend || globalOpts.backend || "vercel",
     model: localOpts.model || globalOpts.analyzerModel || ANALYZER_MODEL_DEFAULT,
+    ...(globalOpts.openaiApi ? { openaiApi: globalOpts.openaiApi } : {}),
     runs: globalOpts.runs,
     outputDir: globalOpts.outputDir,
     reporter: globalOpts.reporter,

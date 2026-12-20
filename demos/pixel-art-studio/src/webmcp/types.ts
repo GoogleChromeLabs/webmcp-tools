@@ -61,6 +61,8 @@ export interface ToolSpec {
   description: string;
   /** Omitted by tools that take no input. */
   inputSchema?: JsonSchema;
+  /** JSON Schema describing the tool's return value (including runtime `{ ok: false, error }` failures). */
+  outputSchema?: JsonSchema;
   /**
    * Called with the agent's `input` and `{ signal }`, like WebMCP's `execute`. `signal`
    * aborts when the agent cancels the call: check it after every await, before painting.

@@ -7,11 +7,46 @@
 import { cellName, rangeName } from "../../engine/address.ts";
 import { CHART_LIMITS, chartData, detectLayout } from "../../model/charts.ts";
 import { CHART_TYPES, SpreadsheetError, type Chart, type Sheet } from "../../model/workbook.ts";
-import { chartInfo, readRange, RETURNS_CONTENT, where } from "../refs.ts";
+import {
+  CHART_INFO_PROPERTIES,
+  CHART_INFO_REQUIRED,
+  chartInfo,
+  outputWithError,
+  readRange,
+  RETURNS_CONTENT,
+  SHEET_ERROR_DETAILS,
+  where,
+} from "../refs.ts";
 import { defineTool, type ToolHost, type ToolSpec } from "../runtime.ts";
 import { bool, int, object, oneOf, str } from "../schema.ts";
 
 const { minWidth, maxWidth, minHeight, maxHeight } = CHART_LIMITS;
+
+const CHART_RESULT_SCHEMA = {
+  type: "object",
+  properties: {
+    ...CHART_INFO_PROPERTIES,
+    sheet: { type: "string" },
+    series: { type: "array", items: { type: "string" } },
+    categories: { type: "integer" },
+  },
+  required: [...CHART_INFO_REQUIRED, "sheet", "series", "categories"],
+} as const;
+
+const CHART_ERROR_DETAILS = {
+  charts: {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        sheet: { type: "string" },
+        id: { type: "string" },
+        title: { type: "string" },
+      },
+      required: ["sheet", "id", "title"],
+    },
+  },
+} as const;
 
 export function chartTools(host: ToolHost): ToolSpec[] {
   const { wb } = host;
@@ -74,6 +109,7 @@ export function chartTools(host: ToolHost): ToolSpec[] {
         },
         ["range"],
       ),
+      outputSchema: outputWithError(CHART_RESULT_SCHEMA, SHEET_ERROR_DETAILS),
       execute: (input) => {
         const data = readRange(wb, input.range);
         const { sheet, range } = data;
@@ -118,6 +154,10 @@ export function chartTools(host: ToolHost): ToolSpec[] {
         },
         ["id"],
       ),
+      outputSchema: outputWithError(CHART_RESULT_SCHEMA, {
+        ...SHEET_ERROR_DETAILS,
+        ...CHART_ERROR_DETAILS,
+      }),
       execute: ({ id, ...changes }) => {
         const { sheet, chart } = find(id);
         if (Object.values(changes).every((value) => value === undefined))
@@ -152,6 +192,17 @@ export function chartTools(host: ToolHost): ToolSpec[] {
           id: str("Chart id, like chart1, from add_chart or get_workbook_info.", { minLength: 1 }),
         },
         ["id"],
+      ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            deleted: { type: "string" },
+            sheet: { type: "string" },
+          },
+          required: ["deleted", "sheet"],
+        },
+        CHART_ERROR_DETAILS,
       ),
       execute: ({ id }) => {
         const { sheet } = find(id);

@@ -293,6 +293,14 @@ if (document.modelContext) {
       },
       required: ['city'],
     },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['success', 'error'] },
+        message: { type: 'string' },
+      },
+      required: ['status', 'message'],
+    },
     execute: ({ city }) => {
       if (![...cityInput.options].find((o) => o.value === city)) {
         return { status: 'error', message: `Invalid city value (${city})` };
@@ -314,6 +322,36 @@ if (document.modelContext) {
         },
       },
       required: ['genre'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['success'] },
+        results: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              locations: { type: 'array', items: { type: 'string' } },
+              showtimes: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    date: { type: 'string' },
+                    times: { type: 'array', items: { type: 'string' } },
+                  },
+                  required: ['date', 'times'],
+                },
+              },
+            },
+            required: ['id', 'title', 'locations', 'showtimes'],
+          },
+        },
+      },
+      required: ['status', 'results'],
     },
     execute: (params) => {
       setGenre(params.genre.toLowerCase());
@@ -353,6 +391,14 @@ if (document.modelContext) {
         },
       },
       required: ['movie_id', 'date', 'time'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['success', 'error'] },
+        message: { type: 'string' },
+      },
+      required: ['status', 'message'],
     },
     execute: ({ movie_id, date, time }) => {
       const movie = movies.find((m) => m.id === movie_id);

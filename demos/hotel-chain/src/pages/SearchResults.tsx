@@ -42,6 +42,14 @@ export default function SearchResults() {
         amenities: { type: 'array', items: { type: 'string', enum: AVAILABLE_AMENITIES }, description: 'Required amenities' }
       }
     },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        message: { type: 'string' }
+      },
+      required: ['success', 'message']
+    },
     execute: (input: any) => {
       if (input.max_price !== undefined) setMaxPrice(input.max_price);
       if (input.amenities) setRequiredAmenities(input.amenities);
@@ -52,6 +60,14 @@ export default function SearchResults() {
   useWebMCP({
     name: 'reset_filters',
     description: 'Remove all applied search filters and show all results for the current location.',
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        message: { type: 'string' }
+      },
+      required: ['success', 'message']
+    },
     execute: () => {
       setMaxPrice(null);
       setRequiredAmenities([]);
@@ -62,6 +78,30 @@ export default function SearchResults() {
   useWebMCP({
     name: 'get_hotel_search_results',
     description: 'Retrieve the list of hotels matching the current search query and applied filters.',
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        count: { type: 'integer' },
+        hotels: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              name: { type: 'string' },
+              rating: { type: 'number' },
+              price: { type: 'number' },
+              featured: { type: 'boolean' },
+              amenities: { type: 'array', items: { type: 'string' } },
+              description: { type: 'string' }
+            },
+            required: ['id', 'name', 'rating', 'price', 'featured', 'amenities']
+          }
+        }
+      },
+      required: ['success', 'count', 'hotels']
+    },
     execute: () => {
       const allResults = [...featuredHotels, ...standardHotels];
       return {
