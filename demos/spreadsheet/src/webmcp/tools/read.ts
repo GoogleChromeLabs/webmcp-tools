@@ -15,15 +15,23 @@ import type { Scalar } from "../../engine/values.ts";
 import { rangeStats } from "../../model/stats.ts";
 import { SpreadsheetError, type Sheet, type Workbook } from "../../model/workbook.ts";
 import {
+  CHART_INFO_SCHEMA,
   chartInfo,
+  FORMAT_INFO_SCHEMA,
   jsonLength,
   OUTPUT_BUDGET,
+  outputWithError,
   plainValue,
   plural,
   readPage,
   readRange,
   RETURNS_CONTENT,
+  RULE_INFO_SCHEMA,
   ruleInfo,
+  SCALAR_SCHEMA,
+  SHEET_ERROR_DETAILS,
+  STRING_MAP_SCHEMA,
+  VALUES_SCHEMA,
   where,
 } from "../refs.ts";
 import { defineTool, type ToolHost, type ToolSpec } from "../runtime.ts";
@@ -49,6 +57,42 @@ export function readTools(host: ToolHost): ToolSpec[] {
       name: "get_workbook_info",
       description:
         "Lists every sheet with its used range, size, frozen rows and columns, charts and conditional formats. Also returns the sheet on screen, what the person has selected, and the changes undo and redo would revert.",
+      outputSchema: outputWithError({
+        type: "object",
+        properties: {
+          active_sheet: { type: "string" },
+          selection: { type: "string" },
+          sheets: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                used_range: { type: ["string", "null"] },
+                rows: { type: "integer" },
+                columns: { type: "integer" },
+                frozen_rows: { type: "integer" },
+                frozen_columns: { type: "integer" },
+                charts: { type: "array", items: CHART_INFO_SCHEMA },
+                conditional_formats: { type: "array", items: RULE_INFO_SCHEMA },
+              },
+              required: [
+                "name",
+                "used_range",
+                "rows",
+                "columns",
+                "frozen_rows",
+                "frozen_columns",
+                "charts",
+                "conditional_formats",
+              ],
+            },
+          },
+          next_undo: { type: ["string", "null"] },
+          next_redo: { type: ["string", "null"] },
+        },
+        required: ["active_sheet", "selection", "sheets", "next_undo", "next_redo"],
+      }),
       execute: () => {
         const selection = host.selection();
         return {
@@ -80,6 +124,23 @@ export function readTools(host: ToolHost): ToolSpec[] {
       name: "get_spreadsheet_selection",
       description:
         'Returns the cells the person has selected, with their values, formulas and the count, sum and average of the numbers. Use it when the person refers to "these cells" or "the selection".',
+      outputSchema: outputWithError({
+        type: "object",
+        properties: {
+          selection: { type: "string" },
+          active_cell: { type: "string" },
+          range: { type: "string" },
+          values: VALUES_SCHEMA,
+          formulas: STRING_MAP_SCHEMA,
+          formula_errors: STRING_MAP_SCHEMA,
+          truncated: { type: "boolean" },
+          next_range: { type: "string" },
+          count: { type: "integer" },
+          sum: { type: "number" },
+          average: { type: "number" },
+        },
+        required: ["selection", "active_cell", "count"],
+      }),
       execute: () => {
         const { sheet, range, active } = host.selection();
         const stats = rangeStats(wb, sheet, range);
@@ -117,6 +178,22 @@ export function readTools(host: ToolHost): ToolSpec[] {
         ),
         include_formats: bool("Also return each cell's formatting.", { default: false }),
       }),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            range: { type: "string" },
+            values: VALUES_SCHEMA,
+            formulas: STRING_MAP_SCHEMA,
+            formula_errors: STRING_MAP_SCHEMA,
+            formats: { type: "object", additionalProperties: FORMAT_INFO_SCHEMA },
+            truncated: { type: "boolean" },
+            next_range: { type: "string" },
+          },
+          required: ["range", "values"],
+        },
+        SHEET_ERROR_DETAILS,
+      ),
       execute: ({ range: text, include_formats }) => {
         const named = text === undefined ? wb.active : wb.sheetByName(text);
         const target = named
@@ -161,6 +238,30 @@ export function readTools(host: ToolHost): ToolSpec[] {
           ),
         },
         ["query"],
+      ),
+      outputSchema: outputWithError(
+        {
+          type: "object",
+          properties: {
+            count: { type: "integer" },
+            matches: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  cell: { type: "string" },
+                  value: SCALAR_SCHEMA,
+                  formula: { type: "string" },
+                },
+                required: ["cell", "value"],
+              },
+            },
+            truncated: { type: "boolean" },
+            next_start: { type: "integer" },
+          },
+          required: ["count", "matches"],
+        },
+        SHEET_ERROR_DETAILS,
       ),
       execute: ({ query, sheet, match_case, entire_cell, search_formulas, start }) => {
         const options = {

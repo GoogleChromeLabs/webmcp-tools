@@ -6,7 +6,7 @@
 /** Palette and active-color tools. */
 import { CHARSET, MAX_PALETTE, u32ToHex } from "../../model";
 import { PALETTES } from "../../palettes";
-import { COLOR, COLOR_LIST, oneOf, str } from "../schema";
+import { COLOR, COLOR_LIST, okResult, oneOf, PALETTE_LIST, str } from "../schema";
 import type { Helpers } from "../helpers";
 import type { ToolContext, ToolSpec } from "../types";
 
@@ -29,6 +29,7 @@ export function paletteTools({ studio }: ToolContext, helpers: Helpers): ToolSpe
           name: str("Display name for a custom palette.", "Custom"),
         },
       },
+      outputSchema: okResult({ palette: PALETTE_LIST }, ["palette"]),
       execute: (input) => {
         if (input.preset) {
           const preset = PALETTES.find((palette) => palette.id === input.preset);
@@ -54,6 +55,14 @@ export function paletteTools({ studio }: ToolContext, helpers: Helpers): ToolSpe
       description:
         "Append one color to the palette (if not already present) and return its index and paint char.",
       inputSchema: { type: "object", properties: { color: COLOR }, required: ["color"] },
+      outputSchema: okResult(
+        {
+          index: { type: "integer", minimum: 0 },
+          char: { type: "string" },
+          hex: { type: "string" },
+        },
+        ["index", "char", "hex"],
+      ),
       execute: (input) => {
         const hex = u32ToHex(studio.color(input.color));
         let index = studio.palette.indexOf(hex);
@@ -73,6 +82,10 @@ export function paletteTools({ studio }: ToolContext, helpers: Helpers): ToolSpe
       description:
         "Set the primary and/or secondary drawing color shown in the UI (the primary is also the default color for draw tools). Pass at least one of them.",
       inputSchema: { type: "object", properties: { primary: COLOR, secondary: COLOR } },
+      outputSchema: okResult({ primary: { type: "string" }, secondary: { type: "string" } }, [
+        "primary",
+        "secondary",
+      ]),
       execute: (input) => {
         if (input.primary === undefined && input.secondary === undefined)
           throw new Error("Pass primary, secondary, or both.");

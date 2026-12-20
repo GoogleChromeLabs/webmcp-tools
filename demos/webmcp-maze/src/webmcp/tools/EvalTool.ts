@@ -211,6 +211,27 @@ export function createEvalTool() {
     required: ["code"],
   } as const;
 
+  const outputSchema = {
+    type: "object",
+    properties: {
+      success: {
+        type: "boolean",
+        description: "Whether the submitted code completed without error.",
+      },
+      result: {
+        description:
+          "JSON-serializable value returned by the submitted code, or null if nothing was returned.",
+      },
+      error: {
+        type: "string",
+        description:
+          "Error message if execution failed, timed out, or was aborted.",
+      },
+    },
+    required: ["success"],
+    additionalProperties: false,
+  } as const;
+
   return {
     name: "eval_code",
     description:
@@ -221,6 +242,7 @@ export function createEvalTool() {
       "items: key_red|key_blue|key_green|dynamite (call use before move to clear blockers).\n" +
       "Always end with an explicit `return` (or `return await ...`).",
     inputSchema,
+    outputSchema,
     execute(input, options): Promise<object> {
       const code = input.code;
       const signal = options?.signal;

@@ -6,8 +6,7 @@
 import * as assert from "node:assert";
 import { describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Backend, LocalEvalResult } from "../backends/index.js";
-import { createBackend } from "../backends/factory.js";
+import type { LocalEvalResult } from "../evaluator/agentRunner.js";
 import {
   filterEvals,
   generateConsoleSummaryTable,
@@ -268,19 +267,13 @@ describe("executeLocalEvals concurrency and case options", () => {
   it("runs cases concurrently while preserving deterministic result ordering", async () => {
     const started: string[] = [];
     const delays: Record<string, number> = { slow: 60, fast: 5 };
-    const backend: Backend = {
-      describe: () => "fake backend",
-      executeLocalEvals: async (test): Promise<LocalEvalResult> => {
-        started.push(test.name!);
-        await sleep(delays[test.name!] ?? 0);
-        return {
-          toolCalls: [{ functionName: "search", args: { q: test.name } }],
-          llmSteps: 1,
-        };
-      },
-      executeInBrowserEval: async () => {
-        throw new Error("not used");
-      },
+    const runLocalCase = async (test: Eval): Promise<LocalEvalResult> => {
+      started.push(test.name!);
+      await sleep(delays[test.name!] ?? 0);
+      return {
+        toolCalls: [{ functionName: "search", args: { q: test.name } }],
+        llmSteps: 1,
+      };
     };
 
     const tests: Eval[] = [
@@ -298,12 +291,11 @@ describe("executeLocalEvals concurrency and case options", () => {
     const config: Config = {
       toolSchemaFile: "schema.json",
       evalsFile: "evals.json",
-      backend: "vercel",
       model: "test",
       concurrency: 2,
     };
 
-    const results = await executeLocalEvals(tests, backend, [], config);
+    const results = await executeLocalEvals(tests, [], config, undefined, { runLocalCase });
     assert.strictEqual(results.passCount, 2);
     // Both started concurrently and results stay in authored order (slow, then fast).
     assert.deepStrictEqual(started, ["slow", "fast"]);
@@ -314,16 +306,10 @@ describe("executeLocalEvals concurrency and case options", () => {
   });
 
   it("propagates failureReason to TestResult and console summary details", async () => {
-    const backend: Backend = {
-      describe: () => "fake backend",
-      executeLocalEvals: async (): Promise<LocalEvalResult> => ({
-        toolCalls: [{ functionName: "delete_all", args: {} }],
-        llmSteps: 1,
-      }),
-      executeInBrowserEval: async () => {
-        throw new Error("not used");
-      },
-    };
+    const runLocalCase = async (): Promise<LocalEvalResult> => ({
+      toolCalls: [{ functionName: "delete_all", args: {} }],
+      llmSteps: 1,
+    });
 
     const tests: Eval[] = [
       {
@@ -333,12 +319,17 @@ describe("executeLocalEvals concurrency and case options", () => {
         forbiddenTools: ["delete_all"],
       },
     ];
-    const results = await executeLocalEvals(tests, backend, [], {
-      toolSchemaFile: "schema.json",
-      evalsFile: "evals.json",
-      backend: "vercel",
-      model: "test",
-    });
+    const results = await executeLocalEvals(
+      tests,
+      [],
+      {
+        toolSchemaFile: "schema.json",
+        evalsFile: "evals.json",
+        model: "test",
+      },
+      undefined,
+      { runLocalCase },
+    );
 
     assert.strictEqual(results.failCount, 1);
     assert.match(results.results[0]!.failureReason ?? "", /Called forbidden tool "delete_all"/);
@@ -456,41 +447,6 @@ describe("CLI helpers (filterEvals, resolveSystemPromptOption, smoke concrete re
     assert.strictEqual(parsed[0]!.systemPrompt, "Be concise.");
   });
 
-  it("createBackend strips provider prefixes and injects Today's date exactly once on gemini/ollama", async () => {
-    const prevKey = process.env.GEMINI_API_KEY;
-    process.env.GEMINI_API_KEY = "test-key";
-    try {
-      const gemini = createBackend({
-        toolSchemaFile: "s.json",
-        evalsFile: "e.json",
-        backend: "gemini",
-        model: "google:gemini-2.5-flash",
-        today: "2026-09-30",
-      }) as any;
-      assert.strictEqual(gemini.describe(), "Gemini Backend using model: gemini-2.5-flash");
-      let capturedSystem = "";
-      gemini.execute = async (_msgs: any, _tools: any, sys: string) => {
-        capturedSystem = sys;
-        return { toolCalls: [], llmSteps: 1 };
-      };
-      await gemini.executeLocalEvals(
-        {
-          name: "date-case",
-          messages: [{ role: "user", type: "message", content: "hi" }],
-          expectedCall: null,
-          context: { today: "2026-10-01" },
-        },
-        { getCurrentTools: () => [], executeTool: async () => ({}) },
-      );
-      const dateMatches = capturedSystem.match(/Today's date is:/g) ?? [];
-      assert.strictEqual(dateMatches.length, 1);
-      assert.match(capturedSystem, /Today's date is: 2026-10-01\./);
-    } finally {
-      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
-      else process.env.GEMINI_API_KEY = prevKey;
-    }
-  });
-
   it("unordered matching never lets an optional node starve a required node under maxCalls", () => {
     const res = evaluateExecutionTrajectory(
       [{ unordered: [{ functionName: "a", optional: true }, { functionName: "a" }] }],
@@ -525,7 +481,6 @@ describe("CLI helpers (filterEvals, resolveSystemPromptOption, smoke concrete re
       {
         toolSchemaFile: "schema.json",
         evalsFile: "evals.json",
-        backend: "vercel",
         model: "google:gemini-3.5-flash-lite",
       },
       {

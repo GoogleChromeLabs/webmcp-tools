@@ -8,8 +8,9 @@ import type { ChromeReleaseChannel } from "puppeteer-core";
 import { Eval, ExpectedCallNode } from "../types/evals.js";
 import { Tool } from "../types/tools.js";
 import { isFunctionCall, isOrderedGroup, isUnorderedGroup } from "../utils.js";
-import { explicitToolFailure } from "../simulate/toolSequence.js";
+import { explicitToolFailure, TimeoutError, withTimeout } from "../simulate/toolSequence.js";
 import { BrowserToolRegistry, launchBrowser, type Browser, type BrowserPage } from "./browser.js";
+import type { ExecuteToolOptions } from "./toolRegistry.js";
 
 export const DEFAULT_SMOKE_TIMEOUT_MS = 30_000;
 
@@ -52,6 +53,7 @@ export interface SmokeToolRegistry {
   executeToolChecked(
     name: string,
     args?: Record<string, unknown>,
+    options?: ExecuteToolOptions,
   ): Promise<{ success: true; result: unknown } | { success: false; error: string }>;
 }
 
@@ -215,24 +217,6 @@ export function compileSmokeTests(tests: Eval[]): CompiledSmokeTest[] {
   });
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  promise.catch(() => {}); // Prevent unhandled rejections if timeout occurs first
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`${label} timed out after ${timeoutMs} ms.`)),
-          timeoutMs,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 function stepError(
   step: CompiledSmokeStep,
   test: CompiledSmokeTest,
@@ -284,11 +268,24 @@ export async function runSmokeTest(
         break;
       }
 
-      const outcome = await withTimeout(
-        registry.executeToolChecked(step.functionName, step.arguments),
-        timeoutMs,
-        `tool "${step.functionName}"`,
-      );
+      // Cancel an in-flight tool invocation in the page if it times out,
+      // rather than leaving it running until the page is closed.
+      const abortController = new AbortController();
+      let outcome: Awaited<ReturnType<SmokeToolRegistry["executeToolChecked"]>>;
+      try {
+        outcome = await withTimeout(
+          registry.executeToolChecked(step.functionName, step.arguments, {
+            signal: abortController.signal,
+          }),
+          timeoutMs,
+          `tool "${step.functionName}"`,
+        );
+      } catch (error) {
+        if (error instanceof TimeoutError) {
+          abortController.abort();
+        }
+        throw error;
+      }
       if (!outcome.success) {
         results.push(stepError(step, test, outcome.error));
         break;

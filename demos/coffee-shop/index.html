@@ -290,6 +290,14 @@
         properties: { query: { type: "string", description: "Product name or keyword to search for in the boutique catalog." } },
         required: ["query"]
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          status: { type: "string", enum: ["success", "error"] },
+          message: { type: "string" }
+        },
+        required: ["status", "message"]
+      },
       execute: (params) => {
         const q = params.query.toLowerCase();
         let targetPage = "";
@@ -308,6 +316,22 @@
     document.modelContext.registerTool({
       name: "get_order_history",
       description: "Retrieves past orders to identify a user's 'usual' beans for reordering.",
+      outputSchema: {
+        type: "object",
+        properties: {
+          last_order: {
+            type: "object",
+            properties: {
+              item: { type: "string" },
+              item_id: { type: "string" },
+              date: { type: "string" },
+              price: { type: "string" }
+            },
+            required: ["item", "item_id", "date", "price"]
+          }
+        },
+        required: ["last_order"]
+      },
       execute: () => {
         return {
           last_order: {
@@ -328,6 +352,14 @@
         properties: { item_id: { type: "string", description: "Catalog identifier of the product to reorder (e.g. 'DR-001')." } },
         required: ["item_id"]
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          status: { type: "string", enum: ["success"] },
+          cart_total: { type: "integer" }
+        },
+        required: ["status", "cart_total"]
+      },
       execute: (params) => {
         const cartBtn = document.getElementById('cart-btn');
         localStorage.setItem('tmr-cart-count', '1');
@@ -345,6 +377,16 @@
     document.modelContext.registerTool({
       name: "get_machine_specifications",
       description: "Provides technical dimensions, height, and water tank capacity for the Alchemist machine.",
+      outputSchema: {
+        type: "object",
+        properties: {
+          product: { type: "string" },
+          height: { type: "string" },
+          water_tank_capacity: { type: "string" },
+          cabinet_fit: { type: "string" }
+        },
+        required: ["product", "height", "water_tank_capacity", "cabinet_fit"]
+      },
       execute: () => {
         setTimeout(() => { window.location.href = "the_alchemist.html"; }, 100);
         

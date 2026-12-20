@@ -7,7 +7,7 @@ import { readFile } from "fs/promises";
 import { resolve, dirname, join, basename, extname, sep } from "path";
 import { fileURLToPath } from "url";
 import { generateText } from "ai";
-import { getModel } from "../evaluator/models.js";
+import { getModel, getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { Config } from "../types/config.js";
 
 export const ANALYZER_MODEL_DEFAULT = "gemini-3.5-flash";
@@ -167,6 +167,43 @@ export function formatShortTitle(title: string): string {
   return title;
 }
 
+function stripThoughtSignatures(entries: unknown): void {
+  if (!Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const providerMetadata = (entry as { providerMetadata?: Record<string, unknown> })
+      .providerMetadata;
+    if (!providerMetadata || typeof providerMetadata !== "object") continue;
+    const google = providerMetadata.google as Record<string, unknown> | undefined;
+    if (google && typeof google === "object" && "thoughtSignature" in google) {
+      delete google.thoughtSignature;
+      if (Object.keys(google).length === 0) {
+        delete providerMetadata.google;
+      }
+      if (Object.keys(providerMetadata).length === 0) {
+        delete (entry as { providerMetadata?: unknown }).providerMetadata;
+      }
+    }
+  }
+}
+
+function collectAndStripStepMetadata(steps: unknown, uniqueTools: Map<string, any>): void {
+  if (!Array.isArray(steps)) return;
+  for (const step of steps) {
+    if (!step || typeof step !== "object") continue;
+    if (Array.isArray(step.availableTools)) {
+      for (const tool of step.availableTools) {
+        if (tool && tool.functionName) {
+          uniqueTools.set(tool.functionName, tool);
+        }
+      }
+    }
+    delete step.availableTools;
+    stripThoughtSignatures(step.toolCalls);
+    stripThoughtSignatures(step.toolResults);
+  }
+}
+
 /**
  * Main function to execute the report analysis using the configured LLM.
  */
@@ -179,26 +216,21 @@ export async function analyzeEvalReport(
     _testModel?: any;
   },
 ): Promise<string> {
-  // Load from the JSON report evals config, assertions (passed/failed), and trajectories.
+  // Load from the JSON report evals config, assertions/rubrics (passed/failed), and trajectories.
   // - reportData.config: evaluation configuration context
-  // - reportData.results.results[].outcome: passed and failed assertions
-  // - reportData.results.results[].trajectory: step-by-step state (available tools), agent action (tool calls inputs), and response (tool outputs)
+  // - reportData.results.results[].outcome: passed and failed assertions/verdicts
+  // - reportData.results.results[].trajectory (local/browser) or .conversation.turns[].steps (simulate)
   const reportData = await readEvalReportJson(reportPath);
 
-  // Deduplicate `availableTools` across all trajectory steps to optimize prompt tokens
+  // Deduplicate `availableTools` and strip opaque provider thought signatures
+  // across both trajectory (`local`/`browser`) and simulation (`simulate`) steps.
   const uniqueTools = new Map<string, any>();
   if (reportData.results && Array.isArray(reportData.results.results)) {
     reportData.results.results.forEach((res: any) => {
-      if (Array.isArray(res.trajectory)) {
-        res.trajectory.forEach((step: any) => {
-          if (Array.isArray(step.availableTools)) {
-            step.availableTools.forEach((tool: any) => {
-              if (tool && tool.functionName) {
-                uniqueTools.set(tool.functionName, tool);
-              }
-            });
-          }
-          delete step.availableTools;
+      collectAndStripStepMetadata(res.trajectory, uniqueTools);
+      if (Array.isArray(res.conversation?.turns)) {
+        res.conversation.turns.forEach((turn: any) => {
+          collectAndStripStepMetadata(turn?.steps, uniqueTools);
         });
       }
     });
@@ -220,27 +252,29 @@ export async function analyzeEvalReport(
   const modelInstance = options?._testModel || getModel(analyzerConfig);
 
   const systemPrompt = `You are a WebMCP Evals Analyzer, a specialized developer tool built to analyze agentic browser evaluation reports.
-Your role is to inspect the evaluation outcomes, identify failed steps, and deduce high-quality hypotheses explaining why the model deviated or failed.
+Your role is to inspect the evaluation outcomes, identify failed steps, DOM assertions, or atomic rubrics, and deduce high-quality hypotheses explaining why the model deviated or failed.
 
 Here is the WebMCP Specification and best practices reference for your context:
 =========================================
 ${webMcpDomainKnowledge}
 =========================================
 
-Analyze the provided evaluation report JSON. For any failures, assess the trajectory using these three hypotheses:
+Analyze the provided evaluation report JSON. A report may come from step-based evals (\`local\`/\`browser\`, with \`trajectory\`) or goal-oriented simulations (\`simulate\`, with \`conversation.turns\`, DOM \`assertionResults\`, and per-rubric judge outcomes in \`verdict.rubricResults\`). For simulation reports, group recurring failures by rubric \`id\` (or criterion) across runs when multiple runs are present.
+
+For any failures, assess the trajectory using these three hypotheses:
 1. Model Logic Failure: Did the LLM fail to follow instructions or send invalid parameters?
 2. App/Tool API Failure: Is the application's tool description confusing, or did the tool return broken results?
-3. Test/Assertion Over-Rigidity: Did the model behave correctly/smartly (e.g., self-correcting), but the test assertion was too strict?
+3. Test/Assertion/Rubric Over-Rigidity: Did the model behave correctly/smartly (e.g., self-correcting), but the test assertion or rubric criterion was too strict or misaligned with real tool output?
 
 CRITICAL BEHAVIOR RULES:
 - **Tone & Terminology**: You MUST maintain a strictly neutral, objective, and professional engineering tone. Avoid conversational adjectives, colloquialisms, or hyperbole. Describe actions and logic using precise technical observations.
 - **Minimal Output on Clean Success**: If the evaluation run was 100% successful (0 failures, 0 errors) and you do NOT suspect any false positives, you MUST keep the report extremely minimal. Briefly state that the run was successful, and do NOT write any detailed trajectory deep-dives or root cause analysis.
-- **Selective Deep Dives**: Only include deep-dives, trajectories, hypotheses, or recommendations if there are actual failures, OR if you believe a passing run is a FALSE POSITIVE (e.g., tests passed because assertions were too lenient/lax).
+- **Selective Deep Dives**: Only include deep-dives, trajectories, hypotheses, or recommendations if there are actual failures, OR if you believe a passing run is a FALSE POSITIVE (e.g., tests passed because assertions or rubrics were too lenient/lax).
 
 Format your response in Markdown using the following structure:
 # WebMCP Evals Analysis — Eval report ${reportTitle}
-**Analysis Model / Backend:** ${analyzerConfig.model} (via ${analyzerConfig.backend} backend)
-**Evals Execution Context:** [Describe the Target App URL whose WebMCP tools were evaluated, and the Agent Extension (if config.extension is set) or Model/Backend used to drive them]
+**Analysis Model:** ${analyzerConfig.model}
+**Evals Execution Context:** [Describe the Target App URL whose WebMCP tools were evaluated, and the Agent Extension (if config.extension is set) or Model used to drive them]
 
 ## 1. Summary
 Provide a natural-language paragraph summarizing the evaluation run outcomes.
@@ -263,10 +297,12 @@ ${JSON.stringify(reportData, null, 2)}
 \`\`\`
 `;
 
+  const providerOptions = getOpenAIResponsesProviderOptions(modelInstance);
   const { text } = await generateText({
     model: modelInstance,
     system: systemPrompt,
     prompt: prompt,
+    ...(providerOptions ? { providerOptions } : {}),
   });
 
   return text;

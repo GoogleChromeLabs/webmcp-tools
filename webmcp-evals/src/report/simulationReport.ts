@@ -9,8 +9,8 @@
  */
 
 import { SimulationConfig } from "../types/config.js";
-import { SimulationVerdict } from "../types/simulations.js";
 import { ConversationTurn } from "../simulate/conversation.js";
+import { rubricLabel } from "../simulate/judge.js";
 import { SimulationResult, SimulationResults } from "../evaluator/simulationEvaluator.js";
 import { ANALYZER_MODEL_DEFAULT } from "../analyzer/index.js";
 import { DEFAULT_CONFIRM_POLICY, describeExtensionBrowser } from "../extension/contract.js";
@@ -21,6 +21,7 @@ import {
   renderBrowserConsoleErrors,
   renderCaseMetricsSummary,
   renderRunMetrics,
+  renderSchemaProjectionSection,
   renderSetupCalls,
   renderTrajectory,
 } from "./report.js";
@@ -84,7 +85,8 @@ function renderSummary(results: SimulationResults): string {
         </div>
         ${renderCaseMetricsSummary(results.caseMetricsSummary, {
           extensionAgent: Boolean(results.extension),
-        })}`;
+        })}
+        ${renderSchemaProjectionSection(results)}`;
 }
 
 function renderConfiguration(
@@ -191,32 +193,95 @@ function renderDomAssertions(result: SimulationResult): string {
 }
 
 /**
- * The reasoning and the cited evidence sit in the open, not behind a further
- * collapse. The criteria are prose, so the harness cannot cross-check the
- * verdict; this is the whole audit trail it carries (ADR D10).
+ * The per-rubric checklist, in the open rather than behind a further collapse.
+ * Each rubric is graded on its own, so its badge, criterion, reasoning, and
+ * cited evidence sit together; the run only passes when every rubric does. When
+ * the run ended before judging, the authored rubrics still appear as
+ * NOT EVALUATED so the reader can see what the case was checking (ADR D10).
  */
-function renderVerdict(verdict: SimulationVerdict, criteria: string): string {
+function renderRubrics(result: SimulationResult): string {
+  const authored = result.simulation.rubrics;
+  if (authored.length === 0) return "";
+
+  if (!result.verdict) {
+    return `
+    <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+      <div class="p-3 bg-slate-50/60 border-b border-slate-200">
+        <h5 class="text-xs font-semibold text-slate-700 uppercase tracking-wider">Judge rubrics</h5>
+        <p class="text-xs text-slate-500 mt-1">Not evaluated because the run ended before judging.</p>
+      </div>
+      <ol class="divide-y divide-slate-100">
+        ${authored
+          .map(
+            (rubric, index) => `
+          <li class="p-3">
+            <div class="flex flex-wrap items-start gap-2">
+              <span class="px-2 py-0.5 rounded text-[10px] font-semibold border bg-slate-100 text-slate-700 border-slate-200">NOT EVALUATED</span>
+              <span class="text-xs text-slate-500 font-mono mt-0.5">${escapeHtml(rubricLabel(rubric, index))}</span>
+              <span class="text-sm text-slate-800 flex-1 min-w-[12rem] whitespace-pre-wrap break-words">${escapeHtml(rubric.criterion)}</span>
+            </div>
+          </li>`,
+          )
+          .join("")}
+      </ol>
+    </div>`;
+  }
+
+  const passedCount = result.verdict.rubricResults.filter((rubric) => rubric.passed).length;
+  const totalCount = result.verdict.rubricResults.length;
   return `
-    <div class="space-y-3">
-      <div class="bg-white rounded-lg border border-slate-200 p-3">
-        <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Success criteria, as authored</h5>
-        <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(criteria)}</p>
+    <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+      <div class="p-3 bg-slate-50/60 border-b border-slate-200">
+        <div class="flex items-center justify-between gap-2">
+          <h5 class="text-xs font-semibold text-slate-700 uppercase tracking-wider">Judge rubrics</h5>
+          <span class="text-xs font-medium text-slate-600">${passedCount}/${totalCount} passed</span>
+        </div>
+        <p class="text-xs text-slate-500 mt-1">Each rubric is graded on its own; the run passes only when every rubric passes.</p>
       </div>
-      <div class="bg-white rounded-lg border border-slate-200 p-3">
-        <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Judge's reasoning</h5>
-        <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(verdict.reasoning)}</p>
-      </div>
-      <div class="bg-white rounded-lg border border-slate-200 p-3">
-        <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Evidence the judge cited</h5>
-        <ul class="space-y-2">
-          ${verdict.evidence
-            .map(
-              (item) =>
-                `<li class="border-l-2 border-blue-300 pl-3 text-xs text-slate-700 font-mono whitespace-pre-wrap break-words">${escapeHtml(item)}</li>`,
-            )
-            .join("")}
-        </ul>
-      </div>
+      <ol class="divide-y divide-slate-100">
+        ${result.verdict.rubricResults
+          .map((rubric, index) => {
+            const status = rubric.passed ? "PASS" : "FAIL";
+            const badge = rubric.passed ? OUTCOME_BADGES.pass : OUTCOME_BADGES.fail;
+            const label = rubricLabel(rubric, index);
+            const reasoning = rubric.reasoning?.trim();
+            const evidence = rubric.evidence
+              ?.map((item) => item.trim())
+              .filter((item) => item.length > 0);
+            return `
+          <li class="p-3 space-y-3">
+            <div class="flex flex-wrap items-start gap-2">
+              <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${badge}">${status}</span>
+              <span class="text-xs text-slate-500 font-mono mt-0.5">${escapeHtml(label)}</span>
+              <span class="text-sm text-slate-800 flex-1 min-w-[12rem] whitespace-pre-wrap break-words">${escapeHtml(rubric.criterion)}</span>
+            </div>
+            ${
+              reasoning
+                ? `<div>
+                     <span class="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">Reasoning</span>
+                     <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(reasoning)}</p>
+                   </div>`
+                : ""
+            }
+            ${
+              evidence?.length
+                ? `<div>
+                     <span class="block text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">Evidence</span>
+                     <ul class="space-y-2">
+                       ${evidence
+                         .map(
+                           (item) =>
+                             `<li class="border-l-2 border-blue-300 pl-3 text-xs text-slate-700 font-mono whitespace-pre-wrap break-words">${escapeHtml(item)}</li>`,
+                         )
+                         .join("")}
+                     </ul>
+                   </div>`
+                : ""
+            }
+          </li>`;
+          })
+          .join("")}
+      </ol>
     </div>`;
 }
 
@@ -296,16 +361,7 @@ function renderRun(result: SimulationResult, totalRuns: number): string {
                  </div>`
               : ""
           }
-          ${
-            result.verdict && result.simulation.successCriteria
-              ? renderVerdict(result.verdict, result.simulation.successCriteria)
-              : result.simulation.successCriteria
-                ? `<div class="bg-white rounded-lg border border-slate-200 p-3">
-                   <h5 class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Success criteria, as authored</h5>
-                   <p class="text-sm text-slate-700 whitespace-pre-wrap break-words">${escapeHtml(result.simulation.successCriteria)}</p>
-                 </div>`
-                : ""
-          }
+          ${renderRubrics(result)}
           ${renderDomAssertions(result)}
           ${renderSetupCalls(result.setupCalls)}
           ${renderRunMetrics(result.metrics)}
@@ -336,6 +392,63 @@ function renderRun(result: SimulationResult, totalRuns: number): string {
           ${renderBrowserConsoleErrors(result.browserConsoleErrors)}
         </div>
       </details>
+    </div>`;
+}
+
+function renderRubricPassRates(group: SimulationGroup): string {
+  if (group.runs.length <= 1) return "";
+  const judgedRuns = group.runs.filter(
+    (run) => run.verdict && run.verdict.rubricResults.length > 0,
+  );
+  if (judgedRuns.length <= 1) return "";
+
+  const rubrics =
+    group.runs[0].simulation.rubrics.length > 0
+      ? group.runs[0].simulation.rubrics
+      : judgedRuns[0].verdict!.rubricResults;
+  if (rubrics.length === 0) return "";
+
+  const rows = rubrics
+    .map((rubric, index) => {
+      const label = rubricLabel(rubric, index);
+      let passed = 0;
+      let evaluated = 0;
+      for (const run of judgedRuns) {
+        const results = run.verdict!.rubricResults;
+        const atIndex = results[index];
+        const match =
+          atIndex && rubricLabel(atIndex, index) === label
+            ? atIndex
+            : results.find(
+                (candidate, candidateIndex) => rubricLabel(candidate, candidateIndex) === label,
+              );
+        if (!match) continue;
+        evaluated++;
+        if (match.passed) passed++;
+      }
+      if (evaluated === 0) return "";
+      const badge = passed === evaluated ? OUTCOME_BADGES.pass : OUTCOME_BADGES.fail;
+      return `
+          <li class="p-3">
+            <div class="flex flex-wrap items-start gap-2">
+              <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${badge}">${passed}/${evaluated} passed</span>
+              <span class="text-xs text-slate-500 font-mono mt-0.5">${escapeHtml(label)}</span>
+              <span class="text-sm text-slate-800 flex-1 min-w-[12rem] whitespace-pre-wrap break-words">${escapeHtml(rubric.criterion)}</span>
+            </div>
+          </li>`;
+    })
+    .filter(Boolean)
+    .join("");
+
+  if (!rows) return "";
+
+  return `
+    <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+      <div class="p-3 bg-slate-50/60 border-b border-slate-200">
+        <h4 class="text-xs font-semibold text-slate-700 uppercase tracking-wider">Rubric pass rates across ${judgedRuns.length} judged run${judgedRuns.length === 1 ? "" : "s"}</h4>
+      </div>
+      <ol class="divide-y divide-slate-100">${rows}
+      </ol>
     </div>`;
 }
 
@@ -402,6 +515,7 @@ function renderSimulationCard(group: SimulationGroup, index: number, total: numb
         </summary>
 
         <div class="p-5 border-t border-slate-100 bg-slate-50/50 space-y-5">
+          ${renderRubricPassRates(group)}
           ${group.runs.map((run) => renderRun(run, group.runs.length)).join("")}
         </div>
       </details>
@@ -413,7 +527,7 @@ export function renderSimulationReport(
   results: SimulationResults,
 ): string {
   const groups = groupBySimulation(results.results);
-  const usesJudge = results.results.some((result) => Boolean(result.simulation.successCriteria));
+  const usesJudge = results.results.some((result) => result.simulation.rubrics.length > 0);
   const usesSimulatedUser = results.results.some(
     (result) => result.simulation.userScenario !== undefined,
   );

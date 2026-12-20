@@ -14,7 +14,7 @@
   "dependencies": {
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "use-webmcp-tool": "^0.3.0"
+    "use-webmcp-tool": "^0.5.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

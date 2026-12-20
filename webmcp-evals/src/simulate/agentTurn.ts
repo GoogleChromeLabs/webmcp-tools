@@ -4,29 +4,31 @@
  */
 
 /**
- * Runs the agent for one turn of a simulated conversation: the simulated user
- * has just said something, and the agent answers — over as many tool-calling
- * steps as it needs — until it produces text.
+ * Runs the agent for one turn: the user has just said something, and the agent
+ * answers — over as many tool-calling steps as it needs — until it produces text.
  *
- * TODO(simulate): this mirrors `backends/vercel.ts#executeInBrowserEval` — the
- * same ToolLoopAgent wiring, the same per-step tool refresh, the same
- * reconciliation of tool calls against their results. It is separate because a
- * simulation needs a conversation that survives across turns, and that method
- * cannot express one: it takes an `Eval` with fixed `messages` and returns
- * nothing that can be fed back in for a second turn. Unifying them means
- * changing the `Backend` interface and every implementation of it, which is
- * not worth doing while the simulation type is still a proposal. Fold this
- * into the backend once it is accepted.
+ * Used by `simulate` conversations and by browser `turns` evals (issue #197).
+ * Kept separate from `evaluator/agentRunner.ts#runBrowserEval` because callers
+ * maintain `responseMessages` across turns, support cooperative `abortSignal`
+ * cancellation, and stream `onProgress` snapshots.
  */
 
-import { LanguageModel, ModelMessage, stepCountIs, ToolLoopAgent } from "ai";
-import { BrowserConsoleError, LlmTokenUsage, TrajectoryStep } from "../types/evals.js";
+import { LanguageModel, ModelMessage, ToolLoopAgent } from "ai";
+import {
+  BrowserConsoleError,
+  EvalTermination,
+  LlmTokenUsage,
+  TrajectoryStep,
+} from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
+import { createStepLimitCondition } from "../evaluator/agentRunner.js";
 import { BrowserToolRegistry } from "../evaluator/browser.js";
-import { mapJsonSchemaToVercelTools } from "../evaluator/mappers.js";
+import { mapJsonSchemaToAiToolsWithDiagnostics } from "../evaluator/mappers.js";
+import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
 import { SYSTEM_PROMPT } from "../evaluator/prompts.js";
 import { ToolRegistry } from "../evaluator/toolRegistry.js";
 import { extractTokenUsage, type RawTokenUsage } from "../utils/tokenUsage.js";
+import { toTrajectoryStep } from "../utils/trajectory.js";
 
 export type AgentTurnProgress = {
   text: string;
@@ -69,6 +71,8 @@ export type AgentTurnResult = {
   /** Aggregated LLM token usage across steps in this turn; omitted when unavailable. */
   tokenUsage?: LlmTokenUsage;
   browserConsoleErrors?: BrowserConsoleError[];
+  /** How the turn's tool-calling loop ended (`"completed"`, `"step-limit"`, or `"error"`). */
+  termination?: EvalTermination;
   /**
    * Set when the turn did not finish. `steps` still holds whatever the agent
    * managed beforehand: a half-finished turn is exactly what the judge has to
@@ -110,46 +114,45 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
     registry instanceof BrowserToolRegistry ? registry.getBrowserConsoleErrors() : undefined;
 
   const asTrajectory = (steps: any[]): TrajectoryStep[] =>
-    steps.map((step, index) => ({
-      text: step.text,
-      reasoningText: step.reasoningText,
-      toolCalls: step.toolCalls,
-      toolResults: step.toolResults,
-      availableTools: availableToolsPerStep[index] || [],
-    }));
+    steps.map((step, index) =>
+      toTrajectoryStep(step, {
+        availableTools: availableToolsPerStep[index] || [],
+        fallback: stepsHistory[index],
+      }),
+    );
 
   try {
     const executableTools: Record<string, any> = {};
-    const rebuildTools = (tools: Tool[]) => {
+    const rebuildTools = (tools: Tool[]): Tool[] => {
       for (const key of Object.keys(executableTools)) delete executableTools[key];
-      Object.assign(
-        executableTools,
-        // Deliberately no abort signal here: ToolRegistry.executeTool has no
-        // cancellation contract. Aborting the model prevents further agent work,
-        // but cannot promise to stop a page tool that has already started.
-        mapJsonSchemaToVercelTools(tools, (fnName, args) => registry.executeTool(fnName, args)),
+      const { aiTools, toolsWithProjections } = mapJsonSchemaToAiToolsWithDiagnostics(
+        tools,
+        // Deliberately no abort signal here: aborting the model prevents
+        // further agent work while letting any in-flight attempt stay `pending`
+        // in case metrics instead of settling as a protocol `error`.
+        (fnName, args) => registry.executeTool(fnName, args),
       );
+      Object.assign(executableTools, aiTools);
+      return toolsWithProjections;
     };
     rebuildTools(registry.getCurrentTools());
+
+    const providerOptions = getOpenAIResponsesProviderOptions(model);
+    const stepLimit = createStepLimitCondition(maxSteps);
 
     const agent = new ToolLoopAgent({
       model,
       tools: executableTools,
       instructions: request.systemPrompt ?? SYSTEM_PROMPT,
-      // The browser eval path leaves this to the SDK's default. A simulation
-      // runs one of these per turn and several turns per case, so an agent
-      // that will not stop costs real money as well as time.
-      stopWhen: stepCountIs(maxSteps),
+      ...(providerOptions ? { providerOptions } : {}),
+      // A simulation runs one of these per turn and several turns per case, so
+      // cap each turn explicitly rather than falling back to the 20-step default.
+      stopWhen: stepLimit.stopWhen,
       onStepFinish: (event: any) => {
         if (event.usage) {
           stepUsages.push(event.usage);
         }
-        stepsHistory.push({
-          text: event.text,
-          reasoningText: event.reasoningText,
-          toolCalls: event.toolCalls,
-          toolResults: event.toolResults,
-        });
+        stepsHistory.push(toTrajectoryStep(event));
         const progressTokenUsage = extractTokenUsage(undefined, stepUsages);
         onProgress?.({
           text: stepsHistory
@@ -171,8 +174,8 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
           abortSignal?.throwIfAborted();
         }
         const tools = registry.getCurrentTools();
-        rebuildTools(tools);
-        availableToolsPerStep.push([...tools]);
+        const snapshotTools = rebuildTools(tools);
+        availableToolsPerStep.push(snapshotTools);
         return undefined;
       },
     });
@@ -193,9 +196,13 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       text: generated.text || "",
       steps: asTrajectory(rawSteps),
       toolCalls: collectToolCalls(rawSteps),
-      responseMessages: generated.response?.messages ?? [],
+      // Use the SDK's accumulated responseMessages (all steps). `response.messages`
+      // is only the final step; using it drops earlier tool calls/results from the
+      // next turn's history after a turn that ends in assistant text.
+      responseMessages: generated.responseMessages ?? [],
       llmSteps: rawSteps.length,
       ...(tokenUsage ? { tokenUsage } : {}),
+      termination: stepLimit.wasHit() ? "step-limit" : "completed",
       ...(browserConsoleErrors?.length ? { browserConsoleErrors } : {}),
     };
   } catch (error) {
@@ -212,6 +219,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       responseMessages: [],
       llmSteps: stepsHistory.length,
       ...(tokenUsage ? { tokenUsage } : {}),
+      termination: "error",
       ...(browserConsoleErrors?.length ? { browserConsoleErrors } : {}),
       error,
     };

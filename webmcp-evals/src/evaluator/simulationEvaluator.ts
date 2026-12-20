@@ -24,6 +24,7 @@ import {
   BrowserConsoleError,
   CaseMetricsSummary,
   CaseRunMetrics,
+  SchemaProjectionFinding,
   TrajectoryStep,
 } from "../types/evals.js";
 import type { ToolCall } from "../types/tools.js";
@@ -69,6 +70,7 @@ import {
   runRecordedExtensionTurn,
 } from "../extension/index.js";
 import { buildSystemPrompt } from "./prompts.js";
+import { collectSchemaProjectionsFromResults } from "./mappers.js";
 import { getModel } from "./models.js";
 import { logger } from "../utils/logger.js";
 
@@ -77,8 +79,8 @@ export const DEFAULT_MAX_DURATION_MS = 300_000;
 
 /**
  * Cap on the agent's tool-calling steps within one turn. Matches
- * `VercelBackend`'s default: a turn of a simulated conversation is the same
- * unit of work as a whole browser eval.
+ * `DEFAULT_LOCAL_MAX_STEPS`: a turn of a simulated conversation is bounded so
+ * a stuck agent stops before burning tokens or the case's time budget.
  */
 export const DEFAULT_MAX_STEPS = 6;
 
@@ -124,6 +126,8 @@ export type SimulationResults = {
   extension?: { id: string; name: string };
   /** Case metrics rollup; omitted when none were recorded. */
   caseMetricsSummary?: CaseMetricsSummary;
+  /** Stripped input-schema projection findings across simulation turns; omitted when none. */
+  schemaProjections?: SchemaProjectionFinding[];
 };
 
 /**
@@ -190,6 +194,7 @@ function resolveOne(config: SimulationConfig, modelId: string): LanguageModel {
   return getModel({
     model: modelId,
     ...(carriesProvider ? {} : { provider: config.provider }),
+    ...(config.openaiApi ? { openaiApi: config.openaiApi } : {}),
   });
 }
 
@@ -658,7 +663,7 @@ async function runSimulationCase(
         };
       }
 
-      if (!simulation.successCriteria) {
+      if (simulation.rubrics.length === 0) {
         return {
           simulation,
           runIndex,
@@ -671,14 +676,14 @@ async function runSimulationCase(
       }
     }
 
-    if (!simulation.successCriteria) {
+    if (simulation.rubrics.length === 0) {
       return {
         simulation,
         runIndex,
         outcome: "error",
         ...(setupCalls ? { setupCalls } : {}),
         conversation,
-        error: "the simulation has neither DOM assertions nor LLM success criteria",
+        error: "the simulation has neither DOM assertions nor rubrics",
         ...consoleErrors(),
       };
     }
@@ -691,7 +696,7 @@ async function runSimulationCase(
         ...(setupCalls ? { setupCalls } : {}),
         conversation,
         ...(assertionResults ? { assertionResults } : {}),
-        error: "the simulation defines LLM success criteria, but no judge model is available",
+        error: "the simulation defines rubrics, but no judge is configured",
         ...consoleErrors(),
       };
     }
@@ -702,7 +707,7 @@ async function runSimulationCase(
       verdict = await withTimeout(
         judgeOf(
           {
-            successCriteria: simulation.successCriteria,
+            rubrics: simulation.rubrics,
             conversation,
             ...(setupCalls ? { setupCalls } : {}),
           },
@@ -756,7 +761,7 @@ export async function executeSimulations(
   }
 
   const runs = config.runs || 1;
-  const needsJudge = simulations.some((simulation) => Boolean(simulation.successCriteria));
+  const needsJudge = simulations.some((simulation) => simulation.rubrics.length > 0);
   const needsUser = simulations.some((simulation) => simulation.userScenario !== undefined);
   const models =
     dependencies.models ||
@@ -814,6 +819,7 @@ export async function executeSimulations(
 
   // A simulation passes when its goal is reached, so recovery from failed tool calls means something.
   const caseMetricsSummary = summarizeCaseMetrics(results, { recovery: true });
+  const schemaProjections = collectSchemaProjectionsFromResults({ results });
   return {
     results,
     simulationCount: simulations.length,
@@ -826,5 +832,6 @@ export async function executeSimulations(
         }
       : {}),
     ...(caseMetricsSummary ? { caseMetricsSummary } : {}),
+    ...(schemaProjections.length > 0 ? { schemaProjections } : {}),
   };
 }

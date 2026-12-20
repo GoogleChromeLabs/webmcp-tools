@@ -12,13 +12,24 @@ import {
   AttemptedToolCallMetric,
   CaseMetricsSummary,
   CaseRunMetrics,
+  EvalMatchMode,
+  ExpectedCallNode,
+  FunctionCall,
   LlmTokenUsage,
   ToolAttemptCounts,
   ToolMetricsSummary,
 } from "../types/evals.js";
+import type { ToolCall } from "../types/tools.js";
+import { countExpectedArgumentFields, scoreArgumentMatch } from "../matcher.js";
+import {
+  isFunctionCall,
+  isOrderedGroup,
+  isUnorderedGroup,
+  type TrajectoryResult,
+} from "../utils.js";
 import { normalizeTokenUsage, sumTokenUsages } from "../utils/tokenUsage.js";
 
-/** What a backend, an agent turn or a whole case reports about the agent's model. */
+/** What an eval run, an agent turn, or a whole case reports about the agent's model. */
 export type CaseLlmMetrics = {
   llmSteps?: number;
   tokenUsage?: LlmTokenUsage;
@@ -36,6 +47,10 @@ export type CaseMeasurements = {
    * absent, instead of reading as zero.
    */
   toolAttempts?: readonly AttemptedToolCallMetric[];
+  /** Call efficiency of a trajectory-matched case, from 0 to 1. */
+  callEfficiency?: number;
+  /** Argument accuracy of a trajectory-matched case, from 0 to 1. */
+  argumentAccuracy?: number;
 };
 
 /**
@@ -49,6 +64,159 @@ export type CaseMetricsRow = {
 
 function knownCount(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function knownRate(value: number | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : undefined;
+}
+
+function flattenExpectedCalls(
+  nodes: ExpectedCallNode[] | null,
+  matchedOptionals?: ReadonlySet<FunctionCall>,
+): FunctionCall[] {
+  if (!nodes) return [];
+  const flattened: FunctionCall[] = [];
+  const visit = (list: ExpectedCallNode[]) => {
+    for (const node of list) {
+      if (isUnorderedGroup(node)) {
+        visit(node.unordered);
+      } else if (isOrderedGroup(node)) {
+        visit(node.ordered);
+      } else if (isFunctionCall(node)) {
+        if (!node.optional || matchedOptionals?.has(node)) {
+          flattened.push(node);
+        }
+      }
+    }
+  };
+  visit(nodes);
+  return flattened;
+}
+
+/**
+ * Scores call efficiency and argument accuracy for a trajectory-matched case.
+ *
+ * - Skipped or failing `optional` expected calls are excluded when `trajectories` is
+ *   supplied so an agent is neither penalized for omitting an optional call nor credited
+ *   for one that violated `maxCalls` or `forbiddenTools`.
+ * - For open-ended `expectedCall: []` with `matchMode: "prefix"` or `maxCalls`, there are
+ *   no expected calls to score against, so both metrics are omitted (`{}`).
+ * - Actual calls are paired 1-to-1 with active expected calls of the same tool (preferring
+ *   passing pairs from `trajectories`, then highest remaining matched-field score).
+ */
+export function scoreTrajectoryMetrics(
+  expectedCalls: ExpectedCallNode[] | null,
+  executedCalls: readonly ToolCall[],
+  options: {
+    matchMode?: EvalMatchMode;
+    maxCalls?: number;
+    trajectories?: readonly TrajectoryResult[];
+  } = {},
+): { callEfficiency?: number; argumentAccuracy?: number } {
+  const matchedOptionals = new Set<FunctionCall>();
+  if (options.trajectories) {
+    for (const row of options.trajectories) {
+      if (row.expected?.optional && row.actual !== null && row.outcome === "pass") {
+        matchedOptionals.add(row.expected);
+      }
+    }
+  }
+  const activeExpected = flattenExpectedCalls(expectedCalls, matchedOptionals);
+  const actualCount = executedCalls.length;
+
+  if (activeExpected.length === 0) {
+    // Open-ended cases with no active expected calls (e.g. `expectedCall: []`, empty
+    // groups, or all-optional expectations that were skipped under `prefix` or `maxCalls`)
+    // only enforce `forbiddenTools`/`maxCalls` and have no expected call targets to score.
+    if (
+      expectedCalls !== null &&
+      (options.matchMode === "prefix" || options.maxCalls !== undefined)
+    ) {
+      return {};
+    }
+    const score = actualCount === 0 ? 1 : 0;
+    return { callEfficiency: score, argumentAccuracy: score };
+  }
+
+  const effectiveCalls =
+    options.matchMode === "prefix" ? Math.min(actualCount, activeExpected.length) : actualCount;
+  const callEfficiency =
+    effectiveCalls > 0 ? Math.min(1, activeExpected.length / effectiveCalls) : 0;
+
+  // In prefix mode, only calls within the expected prefix window are scored.
+  const candidateCalls =
+    options.matchMode === "prefix" ? executedCalls.slice(0, activeExpected.length) : executedCalls;
+
+  const expectedFieldCounts = activeExpected.map((expected) =>
+    countExpectedArgumentFields(expected.arguments),
+  );
+  const weights = expectedFieldCounts.map((count) => Math.max(1, count));
+  const totalFields = weights.reduce((sum, weight) => sum + weight, 0);
+
+  const usedExpected = new Set<number>();
+  const usedActual = new Set<number>();
+  let matchedFields = 0;
+
+  // Lock in passing 1-to-1 pairs from the evaluated trajectory first so passing calls
+  // always keep full credit without being stolen by an earlier failing expectation.
+  if (options.trajectories) {
+    const expectedIndicesByRef = new Map<FunctionCall, number[]>();
+    activeExpected.forEach((expected, index) => {
+      const list = expectedIndicesByRef.get(expected) ?? [];
+      list.push(index);
+      expectedIndicesByRef.set(expected, list);
+    });
+    const actualIndicesByRef = new Map<ToolCall, number[]>();
+    candidateCalls.forEach((call, index) => {
+      const list = actualIndicesByRef.get(call) ?? [];
+      list.push(index);
+      actualIndicesByRef.set(call, list);
+    });
+    for (const row of options.trajectories) {
+      if (row.outcome !== "pass" || !row.expected || !row.actual) continue;
+      const expIdx = expectedIndicesByRef
+        .get(row.expected)
+        ?.find((index) => !usedExpected.has(index));
+      const actIdx = actualIndicesByRef.get(row.actual)?.find((index) => !usedActual.has(index));
+      if (expIdx === undefined || actIdx === undefined) continue;
+      usedExpected.add(expIdx);
+      usedActual.add(actIdx);
+      matchedFields += weights[expIdx];
+    }
+  }
+
+  // Pair remaining unmatched expected calls 1-to-1 with remaining unused actual calls of
+  // the same tool, prioritizing the highest matched-field score.
+  const pairs: Array<{ expIdx: number; actIdx: number; matched: number; ratio: number }> = [];
+  for (let expIdx = 0; expIdx < activeExpected.length; expIdx++) {
+    if (usedExpected.has(expIdx)) continue;
+    const expected = activeExpected[expIdx];
+    const fieldCount = expectedFieldCounts[expIdx];
+    const weight = weights[expIdx];
+    for (let actIdx = 0; actIdx < candidateCalls.length; actIdx++) {
+      if (usedActual.has(actIdx)) continue;
+      const candidate = candidateCalls[actIdx];
+      if (candidate.functionName !== expected.functionName) continue;
+      const matched =
+        fieldCount === 0 ? 1 : scoreArgumentMatch(expected.arguments, candidate.args).matched;
+      pairs.push({ expIdx, actIdx, matched, ratio: matched / weight });
+    }
+  }
+  pairs.sort(
+    (a, b) =>
+      b.matched - a.matched || b.ratio - a.ratio || a.expIdx - b.expIdx || a.actIdx - b.actIdx,
+  );
+  for (const pair of pairs) {
+    if (usedExpected.has(pair.expIdx) || usedActual.has(pair.actIdx)) continue;
+    usedExpected.add(pair.expIdx);
+    usedActual.add(pair.actIdx);
+    matchedFields += pair.matched;
+  }
+
+  const argumentAccuracy = matchedFields / totalFields;
+  return { callEfficiency, argumentAccuracy };
 }
 
 function emptyToolAttemptCounts(): ToolAttemptCounts {
@@ -114,10 +282,14 @@ export function buildCaseRunMetrics(measured: CaseMeasurements): CaseRunMetrics 
   const llmSteps = knownCount(measured.llm?.llmSteps);
   const tokenUsage = normalizeTokenUsage(measured.llm?.tokenUsage);
   const toolCalls = knownCount(measured.toolCalls);
+  const callEfficiency = knownRate(measured.callEfficiency);
+  const argumentAccuracy = knownRate(measured.argumentAccuracy);
   const metrics: CaseRunMetrics = {
     ...(measured.durationMs !== undefined ? { durationMs: measured.durationMs } : {}),
     ...(llmSteps !== undefined ? { llmSteps } : {}),
     ...(tokenUsage ? { tokenUsage } : {}),
+    ...(callEfficiency !== undefined ? { callEfficiency } : {}),
+    ...(argumentAccuracy !== undefined ? { argumentAccuracy } : {}),
   };
   if (!measured.toolAttempts) {
     return toolCalls !== undefined ? { ...metrics, attempted: toolCalls } : metrics;
@@ -173,6 +345,10 @@ export function summarizeCaseMetrics(
   const counts = emptyToolAttemptCounts();
   let casesWithFailedAttempts = 0;
   let recoveredCases = 0;
+  let casesWithCallEfficiency = 0;
+  let totalCallEfficiency = 0;
+  let casesWithArgumentAccuracy = 0;
+  let totalArgumentAccuracy = 0;
   const byTool = new Map<string, ToolMetricsSummary>();
 
   for (const [metrics, outcome] of caseOutcomes) {
@@ -183,6 +359,18 @@ export function summarizeCaseMetrics(
     if (typeof metrics.llmSteps === "number") {
       casesWithLlmSteps += 1;
       totalLlmSteps += metrics.llmSteps;
+    }
+    if (outcome !== "error") {
+      const callEfficiency = knownRate(metrics.callEfficiency);
+      if (callEfficiency !== undefined) {
+        casesWithCallEfficiency += 1;
+        totalCallEfficiency += callEfficiency;
+      }
+      const argumentAccuracy = knownRate(metrics.argumentAccuracy);
+      if (argumentAccuracy !== undefined) {
+        casesWithArgumentAccuracy += 1;
+        totalArgumentAccuracy += argumentAccuracy;
+      }
     }
     const tokenUsage = normalizeTokenUsage(metrics.tokenUsage);
     if (tokenUsage) tokenUsages.push(tokenUsage);
@@ -243,6 +431,18 @@ export function summarizeCaseMetrics(
     totalDurationMs: casesWithDuration > 0 ? totalDurationMs : null,
     ...(casesWithLlmSteps > 0 ? { casesWithLlmSteps, totalLlmSteps } : {}),
     ...(tokenUsage ? { casesWithTokenUsage: tokenUsages.length, tokenUsage } : {}),
+    ...(casesWithCallEfficiency > 0
+      ? {
+          casesWithCallEfficiency,
+          callEfficiency: totalCallEfficiency / casesWithCallEfficiency,
+        }
+      : {}),
+    ...(casesWithArgumentAccuracy > 0
+      ? {
+          casesWithArgumentAccuracy,
+          argumentAccuracy: totalArgumentAccuracy / casesWithArgumentAccuracy,
+        }
+      : {}),
     ...(casesWithToolOutcomes > 0 && casesWithToolOutcomes === casesWithToolAttempts
       ? {
           casesWithToolAttempts,

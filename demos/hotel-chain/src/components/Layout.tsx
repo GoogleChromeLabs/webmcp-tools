@@ -30,6 +30,14 @@ export default function Layout() {
       },
       required: ['query']
     },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        message: { type: 'string' }
+      },
+      required: ['success', 'message']
+    },
     execute: (input: {
       query: string;
       checkin_date?: string;
@@ -62,6 +70,14 @@ export default function Layout() {
       },
       required: ['hotel_id', 'amenity']
     },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        message: { type: 'string' }
+      },
+      required: ['success', 'message']
+    },
     execute: (input: { hotel_id: string; amenity: string }) => {
       const formattedAmenity = input.amenity ? input.amenity.replace(/_/g, ' ') : input.amenity;
       navigate(`/hotel/${input.hotel_id}?amenity=${encodeURIComponent(formattedAmenity)}`);
@@ -78,6 +94,15 @@ export default function Layout() {
         hotel_name_or_id: { type: 'string', description: 'The exact name or ID of the hotel to view' }
       },
       required: ['hotel_name_or_id']
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        message: { type: 'string' },
+        error: { type: 'string' }
+      },
+      required: ['success']
     },
     execute: (input: { hotel_name_or_id: string }) => {
       const query = input.hotel_name_or_id.toLowerCase();

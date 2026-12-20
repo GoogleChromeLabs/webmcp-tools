@@ -65,6 +65,23 @@ export default function useWebMCPQueryTool(executeQueryRef) {
       },
       required: ["groupBy", "measure", "chartType"],
     },
+    outputSchema: {
+      type: "object",
+      properties: {
+        content: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["text"] },
+              text: { type: "string" },
+            },
+            required: ["type", "text"],
+          },
+        },
+      },
+      required: ["content"],
+    },
     execute: (params) => executeQueryRef.current(params),
   });
 }

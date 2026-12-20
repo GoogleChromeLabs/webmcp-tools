@@ -38,7 +38,7 @@ This skill needs a `webmcp-evals` version with `--extension` (check `npx webmcp-
 - **The extension is ready before the run**: it is installed, set up (model, API key, or endpoint), and past its first-run consent screen in the Chrome profile used for the run. `webmcp-evals` never configures an extension. It accepts a consent screen only for an unpacked `GoogleChromeLabs/webmcp-extension` that it installed itself.
 - **Dedicated profile**: Chrome 136+ blocks remote debugging on the default profile, so always use a separate `--user-data-dir` (for example `~/.chrome-webmcp-evals`).
 - **Choose an option by need**: Option A starts each case with clean site data for the target origin. Option B keeps the developer's Chrome open and keeps logins, but state can carry over between cases. Option C is for CI with an unpacked extension.
-- **No agent API key with `--extension`**: the extension runs its own model. In `simulate`, a key is needed only for cases with `userScenario` or `successCriteria`.
+- **No agent API key with `--extension`**: the extension runs its own model. In `simulate`, a key is needed only for cases with `userScenario` or `rubrics`.
 - **Custom extensions use the bridge**: they expose `window.__AGENT_AUTOMATION__` on their side-panel page. Do not suggest CSS selectors or `data-*` attributes for custom extensions.
 
 ## Before You Run

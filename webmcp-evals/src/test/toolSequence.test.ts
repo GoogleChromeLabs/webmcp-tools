@@ -131,16 +131,55 @@ describe("runToolCallSequence", () => {
     assert.match(outcomes[0].error || "", /tool reported failure.*out of stock/i);
   });
 
-  it("times out a call that never settles", async () => {
+  it("times out a call that never settles and aborts its signal", async () => {
+    let seenSignal: AbortSignal | undefined;
     const registry: ToolSequenceRegistry = {
       getCurrentTools: async () => [tool("first")],
-      executeToolChecked: async () => await new Promise(() => {}),
+      executeToolChecked: async (_name, _args, options) => {
+        seenSignal = options?.signal;
+        return await new Promise(() => {});
+      },
     };
 
     const outcomes = await runToolCallSequence([sequence[0]], registry, { timeoutMs: 5 });
 
     assert.strictEqual(outcomes[0].outcome, "error");
     assert.match(outcomes[0].error || "", /tool "first" timed out after 5 ms\./);
+    assert.strictEqual(seenSignal?.aborted, true);
+  });
+
+  it("does not abort the signal on non-timeout rejections or post-call callback errors", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const rejectRegistry: ToolSequenceRegistry = {
+      getCurrentTools: async () => [tool("first")],
+      executeToolChecked: async (_name, _args, options) => {
+        signals.push(options?.signal);
+        throw new Error("transport failed");
+      },
+    };
+
+    const rejected = await runToolCallSequence([sequence[0]], rejectRegistry, { timeoutMs: 100 });
+    assert.strictEqual(rejected[0].outcome, "error");
+    assert.strictEqual(rejected[0].error, "transport failed");
+    assert.strictEqual(signals[0]?.aborted, false);
+
+    const passRegistry: ToolSequenceRegistry = {
+      getCurrentTools: async () => [tool("first")],
+      executeToolChecked: async (_name, _args, options) => {
+        signals.push(options?.signal);
+        return { success: true, result: "pending form submission" };
+      },
+    };
+
+    const callbackFailed = await runToolCallSequence([sequence[0]], passRegistry, {
+      timeoutMs: 100,
+      onCallPass: () => {
+        throw new Error("logger failed");
+      },
+    });
+    assert.strictEqual(callbackFailed[0].outcome, "error");
+    assert.strictEqual(callbackFailed[0].error, "logger failed");
+    assert.strictEqual(signals[1]?.aborted, false);
   });
 
   it("announces each call before attempting it and each result after", async () => {

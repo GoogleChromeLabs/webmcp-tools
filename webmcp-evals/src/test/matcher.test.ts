@@ -5,7 +5,7 @@
 
 import { describe, it } from "node:test";
 import * as assert from "node:assert";
-import { matchesArgument } from "../matcher.js";
+import { countExpectedArgumentFields, matchesArgument, scoreArgumentMatch } from "../matcher.js";
 
 describe("matcher", () => {
   describe("exact matching", () => {
@@ -359,6 +359,65 @@ describe("matcher", () => {
         assert.strictEqual(matchesArgument(schema, { list: [10, "foo"] }), false);
         assert.strictEqual(matchesArgument(schema, { list: [11, 123] }), false);
       });
+    });
+  });
+
+  describe("scoreArgumentMatch", () => {
+    it("returns 0/0 when expected is null, undefined, or empty", () => {
+      assert.deepStrictEqual(scoreArgumentMatch(null, { a: 1 }), { matched: 0, total: 0 });
+      assert.deepStrictEqual(scoreArgumentMatch(undefined, { a: 1 }), { matched: 0, total: 0 });
+      assert.deepStrictEqual(scoreArgumentMatch({}, { a: 1 }), { matched: 0, total: 0 });
+    });
+
+    it("counts matched top-level fields including constraints and absent-matching operators", () => {
+      const expected = {
+        query: { $contains: "shoe" },
+        maxPrice: { $lte: 120 },
+        promo: { $exists: false },
+        timeframe: { $oneOf: ["upcoming", { $exists: false }] },
+      };
+      assert.deepStrictEqual(
+        scoreArgumentMatch(expected, { query: "running shoes", maxPrice: 99 }),
+        {
+          matched: 4,
+          total: 4,
+        },
+      );
+      assert.deepStrictEqual(
+        scoreArgumentMatch(expected, { query: "running shoes", maxPrice: 150, promo: "SAVE" }),
+        { matched: 2, total: 4 },
+      );
+      assert.deepStrictEqual(scoreArgumentMatch(expected, null), { matched: 0, total: 4 });
+    });
+
+    it("treats a top-level constraint object or array as a single constraint", () => {
+      assert.deepStrictEqual(scoreArgumentMatch({ $eq: { a: 1 } }, { a: 1 }), {
+        matched: 1,
+        total: 1,
+      });
+      assert.deepStrictEqual(scoreArgumentMatch({ $eq: { a: 1 } }, { a: 1, b: 2 }), {
+        matched: 0,
+        total: 1,
+      });
+      assert.deepStrictEqual(scoreArgumentMatch([1, 2], [1, 2]), { matched: 1, total: 1 });
+      assert.deepStrictEqual(scoreArgumentMatch([1, 2], [1, 3]), { matched: 0, total: 1 });
+    });
+
+    it("counts expected fields without evaluating constraints and does not throw on malformed later constraints", () => {
+      assert.strictEqual(countExpectedArgumentFields(null), 0);
+      assert.strictEqual(countExpectedArgumentFields(undefined), 0);
+      assert.strictEqual(countExpectedArgumentFields({}), 0);
+      assert.strictEqual(countExpectedArgumentFields([1, 2]), 1);
+      assert.strictEqual(countExpectedArgumentFields({ $unknown: 1 }), 1);
+      assert.strictEqual(countExpectedArgumentFields({ a: 1, b: { $pattern: "[unclosed" } }), 2);
+
+      assert.deepStrictEqual(
+        scoreArgumentMatch(
+          { q: "shoes", tag: { $pattern: "[unclosed" } },
+          { q: "shoes", tag: "abc" },
+        ),
+        { matched: 1, total: 2 },
+      );
     });
   });
 });

@@ -7,6 +7,7 @@
 import { u32ToHex } from "../../model";
 import {
   bool,
+  CHANGED_RESULT,
   COLOR,
   COLOR_LIST,
   DIRECTION,
@@ -15,6 +16,7 @@ import {
   int,
   LAYER,
   LEGEND,
+  okResult,
   oneOf,
   RECT,
   REGION,
@@ -62,6 +64,32 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         },
         required: ["svg"],
       },
+      outputSchema: okResult(
+        {
+          changed: { type: "integer", minimum: 0 },
+          bounds: {
+            type: ["object", "null"],
+            description:
+              "Bounding box of drawn pixels on the canvas, or null if nothing was drawn.",
+            properties: {
+              x: { type: "integer" },
+              y: { type: "integer" },
+              width: { type: "integer", minimum: 1 },
+              height: { type: "integer", minimum: 1 },
+            },
+            required: ["x", "y", "width", "height"],
+            additionalProperties: false,
+          },
+          colors: {
+            type: "array",
+            items: { type: "string" },
+            maxItems: 16,
+            description: "Up to 16 distinct hex colors drawn.",
+          },
+          warning: { type: "string" },
+        },
+        ["changed", "bounds", "colors"],
+      ),
       execute: async (input, { signal }) => {
         if (input.region !== undefined)
           requireInts(input.region ?? {}, ["x", "y", "width", "height"]);
@@ -142,6 +170,7 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         },
         required: ["pixels"],
       },
+      outputSchema: CHANGED_RESULT,
       execute: (input) => {
         if (!Array.isArray(input.pixels))
           throw new Error("pixels must be an array of {x, y, color?}");
@@ -178,6 +207,7 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         },
         required: ["x0", "y0", "x1", "y1"],
       },
+      outputSchema: CHANGED_RESULT,
       execute: (input) => {
         requireInts(input, ["x0", "y0", "x1", "y1"]);
         const thickness = Math.max(1, Math.min(8, input.thickness ?? 1)),
@@ -205,6 +235,7 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         properties: { ...RECT, color: COLOR, filled: FILLED, layer: LAYER },
         required: ["x", "y", "width", "height"],
       },
+      outputSchema: CHANGED_RESULT,
       execute: (input) => {
         requireInts(input, ["x", "y", "width", "height"]);
         const changes = helpers.paint(
@@ -237,6 +268,7 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         properties: { ...RECT, color: COLOR, filled: FILLED, layer: LAYER },
         required: ["x", "y", "width", "height"],
       },
+      outputSchema: CHANGED_RESULT,
       execute: (input) => {
         requireInts(input, ["x", "y", "width", "height"]);
         const changes = helpers.paint(
@@ -275,6 +307,7 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         },
         required: ["x", "y"],
       },
+      outputSchema: CHANGED_RESULT,
       execute: (input) => {
         requireInts(input, ["x", "y"]);
         if (input.x < 0 || input.y < 0 || input.x >= studio.w || input.y >= studio.h)
@@ -320,6 +353,7 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         },
         required: ["colors"],
       },
+      outputSchema: CHANGED_RESULT,
       execute: (input) => {
         const colorStops = (Array.isArray(input.colors) ? input.colors : []).map((color: unknown) =>
           studio.color(color),
@@ -366,6 +400,7 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         },
         required: ["shape", "x", "y", "size"],
       },
+      outputSchema: CHANGED_RESULT,
       execute: (input) => {
         if (!isShape(input.shape))
           throw new Error(`Unknown shape "${input.shape}". Use one of: ${SHAPES.join(", ")}`);
@@ -410,6 +445,14 @@ export function drawTools({ studio }: ToolContext, helpers: Helpers): ToolSpec[]
         },
         required: ["rows"],
       },
+      outputSchema: okResult(
+        {
+          changed: { type: "integer", minimum: 0 },
+          rows: { type: "integer", minimum: 0 },
+          warning: { type: "string" },
+        },
+        ["changed", "rows"],
+      ),
       execute: (input) => {
         if (!Array.isArray(input.rows)) throw new Error("rows must be an array of strings");
         const { points, unknown } = helpers.rowsToPoints(

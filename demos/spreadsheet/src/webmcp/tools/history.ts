@@ -5,6 +5,7 @@
 
 /** Undo and redo. People and agents share one history, and each tool call is one step in it. */
 import { SpreadsheetError } from "../../model/workbook.ts";
+import { outputWithError } from "../refs.ts";
 import { defineTool, type ToolHost, type ToolSpec } from "../runtime.ts";
 import { int, object } from "../schema.ts";
 
@@ -26,6 +27,14 @@ export function historyTools(host: ToolHost): ToolSpec[] {
       name: "undo_spreadsheet_action",
       description: "Undoes the latest changes, whether a person or an agent made them.",
       inputSchema: object({ steps: steps("undo") }),
+      outputSchema: outputWithError({
+        type: "object",
+        properties: {
+          undone: { type: "array", items: { type: "string" } },
+          next_undo: { type: ["string", "null"] },
+        },
+        required: ["undone", "next_undo"],
+      }),
       execute: ({ steps: count }) => {
         const undone = repeat(count, () => wb.undo());
         if (!undone.length) throw new SpreadsheetError("There is nothing to undo.");
@@ -39,6 +48,14 @@ export function historyTools(host: ToolHost): ToolSpec[] {
       name: "redo_spreadsheet_action",
       description: "Redoes changes that were just undone.",
       inputSchema: object({ steps: steps("redo") }),
+      outputSchema: outputWithError({
+        type: "object",
+        properties: {
+          redone: { type: "array", items: { type: "string" } },
+          next_redo: { type: ["string", "null"] },
+        },
+        required: ["redone", "next_redo"],
+      }),
       execute: ({ steps: count }) => {
         const redone = repeat(count, () => wb.redo());
         if (!redone.length) throw new SpreadsheetError("There is nothing to redo.");

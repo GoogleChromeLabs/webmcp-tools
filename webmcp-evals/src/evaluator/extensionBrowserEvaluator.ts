@@ -10,7 +10,7 @@
  */
 
 import chalk from "chalk";
-import type { RunEvent } from "../backends/index.js";
+import type { RunEvent } from "./agentRunner.js";
 import {
   type AgentExtensionController,
   connectExtensionController,
@@ -37,9 +37,15 @@ import type {
   TrajectoryStep,
 } from "../types/evals.js";
 import { logger } from "../utils/logger.js";
+import { evaluateExecutionTrajectory } from "../utils.js";
 import { type BrowserPage, BrowserToolRegistry, DEFAULT_SETTLE_TIMEOUT_MS } from "./browser.js";
 import { buildTestResults, DEFAULT_TIMEOUT_MS } from "./browserEvaluator.js";
-import { buildCaseRunMetrics, summarizeCaseMetrics } from "./caseMetrics.js";
+import { isTurnsEval } from "./evalsLoader.js";
+import {
+  buildCaseRunMetrics,
+  scoreTrajectoryMetrics,
+  summarizeCaseMetrics,
+} from "./caseMetrics.js";
 import type { SettleToolsOptions } from "./toolRegistry.js";
 
 type ExtensionBrowserRegistry = ToolSequenceRegistry & {
@@ -150,6 +156,12 @@ export async function executeExtensionBrowserEvals(
   if (!config.extension) {
     throw new Error("executeExtensionBrowserEvals requires `config.extension` to be set.");
   }
+  if (tests.some(isTurnsEval)) {
+    throw new Error(
+      'Browser "turns" cases are not supported with --extension yet. ' +
+        "Run without --extension, or convert the case to legacy messages/expectedCall.",
+    );
+  }
 
   const runs = config.runs || 1;
   const connect =
@@ -215,10 +227,14 @@ async function runSingleExtensionBrowserTest(
   // The recorder attaches after setup, so these are the agent's calls only: until then the
   // agent has made none. The extension uses its own model, so its LLM steps and token usage
   // cannot be observed and stay absent.
-  const caseMetrics = () =>
+  const caseMetrics = (trajectoryMetrics?: {
+    callEfficiency?: number;
+    argumentAccuracy?: number;
+  }) =>
     buildCaseRunMetrics({
       durationMs: Math.round(performance.now() - caseStartedAt),
       toolAttempts: recorder?.getToolAttemptMetrics() ?? [],
+      ...trajectoryMetrics,
     });
   const consoleErrors = (): BrowserConsoleError[] => [
     ...(registry?.getBrowserConsoleErrors?.() || []),
@@ -293,6 +309,16 @@ async function runSingleExtensionBrowserTest(
       throw turn.error;
     }
 
+    const trajectories = evaluateExecutionTrajectory(test.expectedCall, turn.toolCalls, {
+      forbiddenTools: test.forbiddenTools,
+      matchMode: test.matchMode,
+      maxCalls: test.maxCalls,
+    });
+    const trajectoryMetrics = scoreTrajectoryMetrics(test.expectedCall, turn.toolCalls, {
+      matchMode: test.matchMode,
+      maxCalls: test.maxCalls,
+      trajectories,
+    });
     const results = buildTestResults(
       test,
       turn.toolCalls,
@@ -300,7 +326,8 @@ async function runSingleExtensionBrowserTest(
       trajectory,
       runIndex,
       consoleErrors(),
-      caseMetrics(),
+      caseMetrics(trajectoryMetrics),
+      trajectories,
     );
     if (setupCalls && results[0]) {
       results[0] = { ...results[0], setupCalls };

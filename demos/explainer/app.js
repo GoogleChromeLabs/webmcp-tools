@@ -220,6 +220,8 @@
     }
 
     function selectSlot(t) {
+      const list = state.selectedDate ? (AVAILABILITY[state.selectedDate] || []) : [];
+      if (!list.includes(t)) return;
       state.selectedSlot = t;
       state.confirmed = null;
       successEl.classList.remove("is-visible");
@@ -363,6 +365,7 @@
           title: spec.title,
           description: spec.description,
           inputSchema: spec.inputSchema,
+          outputSchema: spec.outputSchema,
           annotations: spec.annotations || {},
           execute: wrappedExecute,
         });
@@ -392,6 +395,14 @@
       },
       required: ["startDate", "endDate"],
     },
+    outputSchema: {
+      type: "object",
+      description: "Available 24h HH:MM time slots keyed by ISO date.",
+      additionalProperties: {
+        type: "array",
+        items: { type: "string" },
+      },
+    },
     annotations: { readOnlyHint: true },
     async execute({ startDate, endDate }) {
       const out = {};
@@ -416,8 +427,25 @@
       },
       required: ["date", "time", "name", "email"],
     },
+    outputSchema: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        confirmationId: { type: "string" },
+        date: { type: "string", format: "date" },
+        time: { type: "string" },
+        error: { type: "string" },
+      },
+      required: ["ok"],
+    },
     annotations: { readOnlyHint: false },
     async execute({ date, time, name, email }) {
+      // Reject before mutating the widget so an unavailable slot cannot clear
+      // a prior confirmation or drive the UI into a booked state.
+      const available = AVAILABILITY[date] || [];
+      if (!available.includes(time)) {
+        return { ok: false, error: "Slot unavailable or input invalid." };
+      }
       widgetWith.jumpToMonth(new Date(date + "T00:00"));
       widgetWith.selectDate(date);
       widgetWith.selectSlot(time);
@@ -440,6 +468,15 @@
         confirmationId: { type: "string", description: "Confirmation id returned by bookSlot, e.g. 'BK-AB12CD'." },
       },
       required: ["confirmationId"],
+    },
+    outputSchema: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        cancelled: { type: "string" },
+        error: { type: "string" },
+      },
+      required: ["ok"],
     },
     annotations: { readOnlyHint: false },
     execute({ confirmationId }) {

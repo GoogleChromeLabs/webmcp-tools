@@ -19,6 +19,35 @@ export function createPickupTool(game: Game): WebMCP.ModelContextTool {
     description:
       "Pick up a collectible item (key or dynamite) from your current cell. " +
       "You can only carry one item at a time. Drop your current item first if needed.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        success: {
+          type: "boolean",
+          description: "Whether an item was picked up.",
+        },
+        item: {
+          type: "string",
+          enum: ["key_red", "key_blue", "key_green", "dynamite"],
+          description: "The item that was picked up on success.",
+        },
+        message: {
+          type: "string",
+          description: "Confirmation message on success.",
+        },
+        reason: {
+          type: "string",
+          description: "Explanation when pickup fails.",
+        },
+        currentItem: {
+          type: "string",
+          enum: ["key_red", "key_blue", "key_green", "dynamite"],
+          description: "Item already held in inventory when hands are full.",
+        },
+      },
+      required: ["success"],
+      additionalProperties: false,
+    },
     async execute() {
       const pos = game.player.position;
       const collectible = game.board.getCollectible(pos);

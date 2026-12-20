@@ -21,6 +21,126 @@ export function createLookTool(game: Game): WebMCP.ModelContextTool {
       "Look around the current cell. Returns the player's position, " +
       "which directions are open, any blockers or collectibles nearby, " +
       "your current inventory, and whether the exit is here.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        position: {
+          type: "object",
+          properties: {
+            row: { type: "integer", description: "Current row index." },
+            col: { type: "integer", description: "Current column index." },
+          },
+          required: ["row", "col"],
+          additionalProperties: false,
+          description: "Player's current cell coordinates.",
+        },
+        openDirections: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["north", "south", "east", "west"],
+          },
+          description:
+            "Cardinal directions that are currently open to move into.",
+        },
+        blockedDirections: {
+          type: "object",
+          properties: {
+            north: {
+              type: "string",
+              enum: ["door_red", "door_blue", "door_green", "rock"],
+            },
+            south: {
+              type: "string",
+              enum: ["door_red", "door_blue", "door_green", "rock"],
+            },
+            east: {
+              type: "string",
+              enum: ["door_red", "door_blue", "door_green", "rock"],
+            },
+            west: {
+              type: "string",
+              enum: ["door_red", "door_blue", "door_green", "rock"],
+            },
+          },
+          additionalProperties: false,
+          description:
+            "Map of direction to blocker type for adjacent passages obstructed by a blocker. Omitted when no blockers are adjacent.",
+        },
+        collectibleHere: {
+          oneOf: [
+            {
+              type: "string",
+              enum: ["key_red", "key_blue", "key_green", "dynamite"],
+            },
+            { type: "null" },
+          ],
+          description:
+            "Collectible item on the current cell, or null if none.",
+        },
+        inventory: {
+          oneOf: [
+            {
+              type: "string",
+              enum: ["key_red", "key_blue", "key_green", "dynamite"],
+            },
+            { type: "null" },
+          ],
+          description: "Item currently held by the player, or null if empty.",
+        },
+        atExit: {
+          type: "boolean",
+          description: "Whether the player is currently on the exit cell.",
+        },
+        exitPosition: {
+          oneOf: [
+            {
+              type: "object",
+              properties: {
+                row: { type: "integer", description: "Exit row index." },
+                col: { type: "integer", description: "Exit column index." },
+              },
+              required: ["row", "col"],
+              additionalProperties: false,
+            },
+            { type: "string" },
+          ],
+          description:
+            "Exit coordinates if revealed, or a message indicating it is still hidden by fog of war.",
+        },
+        mazeSize: {
+          type: "object",
+          properties: {
+            rows: {
+              type: "integer",
+              description: "Number of rows in the maze.",
+            },
+            cols: {
+              type: "integer",
+              description: "Number of columns in the maze.",
+            },
+          },
+          required: ["rows", "cols"],
+          additionalProperties: false,
+          description: "Dimensions of the maze.",
+        },
+        moveCount: {
+          type: "integer",
+          description: "Total number of moves taken so far.",
+        },
+      },
+      required: [
+        "position",
+        "openDirections",
+        "collectibleHere",
+        "inventory",
+        "atExit",
+        "exitPosition",
+        "mazeSize",
+        "moveCount",
+      ],
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: true },
     async execute() {
       const pos = game.player.position;

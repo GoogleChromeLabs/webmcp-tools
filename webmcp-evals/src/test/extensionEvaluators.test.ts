@@ -155,7 +155,6 @@ function browserConfig(overrides: Partial<WebmcpConfig> = {}): WebmcpConfig {
   return {
     url: "http://localhost:5173",
     evalsFile: "evals.json",
-    backend: "extension",
     model: "extension:WebMCP Agent",
     extension: "WebMCP Agent",
     ...overrides,
@@ -300,6 +299,8 @@ describe("executeExtensionBrowserEvals", () => {
       [["ext-1", "addTopping", { topping: "pepperoni" }, "completed", "number"]],
     );
     assert.strictEqual(metrics.attempted, 1);
+    assert.strictEqual(metrics.callEfficiency, 1);
+    assert.strictEqual(metrics.argumentAccuracy, 1);
     // The extension uses its own model, which the harness cannot observe.
     assert.ok(!("llmSteps" in metrics));
     assert.ok(!("tokenUsage" in metrics));
@@ -310,6 +311,10 @@ describe("executeExtensionBrowserEvals", () => {
     assert.strictEqual(summary.totalDurationMs, metrics.durationMs);
     assert.strictEqual(summary.attempted, 1);
     assert.strictEqual(summary.toolSuccessRate, 1);
+    assert.strictEqual(summary.casesWithCallEfficiency, 1);
+    assert.strictEqual(summary.callEfficiency, 1);
+    assert.strictEqual(summary.casesWithArgumentAccuracy, 1);
+    assert.strictEqual(summary.argumentAccuracy, 1);
     assert.deepStrictEqual(
       summary.toolBreakdown?.map((tool) => tool.functionName),
       ["addTopping"],
@@ -405,6 +410,8 @@ describe("executeExtensionBrowserEvals", () => {
     assert.strictEqual(typeof results.results[0]?.metrics?.durationMs, "number");
     assert.deepStrictEqual(results.results[0]?.metrics?.toolAttempts, []);
     assert.strictEqual(results.results[0]?.metrics?.attempted, 0);
+    assert.strictEqual(results.results[0]?.metrics?.callEfficiency, undefined);
+    assert.strictEqual(results.results[0]?.metrics?.argumentAccuracy, undefined);
     assert.strictEqual(results.caseMetricsSummary?.toolSuccessRate, null);
   });
 
@@ -705,6 +712,7 @@ describe("executeSimulations with extension agent", () => {
         setup: [{ functionName: "setCrust", arguments: { crust: "sourdough" } }],
         userMessage: "Please add mushrooms.",
         maxTurns: 1,
+        rubrics: [],
         assertions: [
           {
             type: "dom",
@@ -753,9 +761,13 @@ describe("executeSimulations with extension agent", () => {
     );
     assert.ok(!("llmSteps" in metrics));
     assert.ok(!("tokenUsage" in metrics));
+    assert.ok(!("callEfficiency" in metrics));
+    assert.ok(!("argumentAccuracy" in metrics));
     const summary = results.caseMetricsSummary;
     assert.strictEqual(summary?.attempted, 1);
     assert.strictEqual(summary?.toolSuccessRate, 1);
+    assert.ok(!("callEfficiency" in (summary ?? {})));
+    assert.ok(!("argumentAccuracy" in (summary ?? {})));
     // Goal-oriented, so recovery is reported; no attempt failed, so there is no rate.
     assert.strictEqual(summary?.casesWithFailedAttempts, 0);
     assert.strictEqual(summary?.recoveryRate, null);
@@ -794,7 +806,7 @@ describe("executeSimulations with extension agent", () => {
           name: "Two-turn pizza build",
           userScenario: "Ask for thin crust first, then olives.",
           maxTurns: 3,
-          successCriteria: "Thin crust and olives were both configured.",
+          rubrics: [{ criterion: "Thin crust and olives were both configured." }],
         },
       ],
       simConfig({ confirmPolicy: "always-allow" }),
@@ -806,12 +818,19 @@ describe("executeSimulations with extension agent", () => {
         simulateUserTurn: async () => scriptedReplies[userStep++],
         judgeSimulation: async (req) => {
           judgeCalledWithTurns = req.conversation.turns.length;
+          const passed =
+            req.conversation.turns[0]?.toolCalls[0]?.functionName === "setCrust" &&
+            req.conversation.turns[1]?.toolCalls[0]?.functionName === "addTopping";
           return {
-            passed:
-              req.conversation.turns[0]?.toolCalls[0]?.functionName === "setCrust" &&
-              req.conversation.turns[1]?.toolCalls[0]?.functionName === "addTopping",
-            reasoning: "Both crust and topping were applied across two turns.",
-            evidence: ["setCrust", "addTopping"],
+            passed,
+            rubricResults: [
+              {
+                criterion: "Thin crust and olives were both configured.",
+                passed,
+                reasoning: "Both crust and topping were applied across two turns.",
+                evidence: ["setCrust", "addTopping"],
+              },
+            ],
             turnsUsed: req.conversation.turnsUsed,
             durationMs: req.conversation.durationMs,
             endedBy: req.conversation.endedBy,
@@ -859,6 +878,7 @@ describe("executeSimulations with extension agent", () => {
           userMessage: "Add basil to my pizza",
           maxTurns: 1,
           maxDurationMs: 40,
+          rubrics: [],
           assertions: [
             {
               type: "dom",
@@ -939,7 +959,7 @@ describe("executeSimulations with extension agent", () => {
           assertions: [
             { type: "dom", selector: "#topping-list", expect: { text: { $contains: "olives" } } },
           ],
-          successCriteria: "Basil and olives were both added.",
+          rubrics: [{ criterion: "Basil and olives were both added." }],
         },
       ],
       simConfig(),
@@ -953,8 +973,14 @@ describe("executeSimulations with extension agent", () => {
           judgedToppings = toppingsOf(req.conversation.turns.flatMap((turn) => turn.toolCalls));
           return {
             passed: true,
-            reasoning: "Both toppings were added.",
-            evidence: [],
+            rubricResults: [
+              {
+                criterion: "Basil and olives were both added.",
+                passed: true,
+                reasoning: "Both toppings were added.",
+                evidence: ["addTopping -> basil", "addTopping -> olives"],
+              },
+            ],
             turnsUsed: req.conversation.turnsUsed,
             durationMs: req.conversation.durationMs,
             endedBy: req.conversation.endedBy,
@@ -978,6 +1004,7 @@ describe("executeSimulations with extension agent", () => {
           userMessage: "Add basil",
           maxTurns: 1,
           maxDurationMs: 40,
+          rubrics: [],
           assertions: [
             { type: "dom", selector: "#topping-list", expect: { text: { $contains: "basil" } } },
           ],
@@ -1011,6 +1038,7 @@ describe("executeSimulations with extension agent", () => {
           name: "Olives despite a tool-call limit message",
           userMessage: "Add olives",
           maxTurns: 1,
+          rubrics: [],
           assertions: [
             { type: "dom", selector: "#topping-list", expect: { text: { $contains: "olives" } } },
           ],

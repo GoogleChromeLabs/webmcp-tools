@@ -308,9 +308,9 @@ Key authoring rules for mid-chain failure tests:
   - Check that the provider key is configured in the project `.env`: `GOOGLE_AI` for Gemini, `OPENAI_API_KEY` for OpenAI, or `ANTHROPIC_API_KEY` for Anthropic (`OLLAMA_HOST` for local Ollama). If missing, prompt the user to add it so evaluations can execute.
   - Propose running:
     ```bash
-    npx webmcp-evals local -b gemini -m gemini-3.5-flash-lite -t schema.json -e evals.json
+    npx webmcp-evals local -m google:gemini-3.5-flash-lite -t schema.json -e evals.json
     ```
-    _(`-b` selects the backend: `vercel` (default), `gemini`, or `ollama`. `-m` picks the model; the default is `gemini-3.5-flash`, and a smaller model such as `gemini-3.5-flash-lite` runs faster and cheaper.)_
+    _(`-m` picks the provider and model via prefix — `google:` (default), `openai:`, `anthropic:`, or `ollama:`. All providers run multi-step `mockOutput` trajectories via `MockResolver`; the default model is `gemini-3.5-flash`, and a smaller model such as `gemini-3.5-flash-lite` runs faster and cheaper.)_
   - If tool selection or ordering fails, use the Failure-Mode Troubleshooting Matrix (§5) to diagnose and resolve schema or description issues before moving to code.
 - **If the user chooses implementation**: Proceed directly to Stage 6 without blocking.
 
