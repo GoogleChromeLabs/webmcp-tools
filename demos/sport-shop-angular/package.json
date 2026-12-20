@@ -28,7 +28,7 @@
     "@angular/build": "^22.3.0",
     "@angular/cli": "^22.3.0",
     "@angular/compiler-cli": "^22.3.3",
-    "@swissspidy/eslint-plugin-webmcp": "^0.5.2",
+    "@swissspidy/eslint-plugin-webmcp": "^0.8.0",
     "autoprefixer": "^10.6.2",
     "jsdom": "^31.0.1",
     "oxlint": "^1.90.0",
