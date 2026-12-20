@@ -13,6 +13,7 @@ import {
   generateSimulationSummaryTable,
   printConsoleSummary,
   printSimulationSummary,
+  resolveCodeModeOption,
   resolveExtensionCliOptions,
   warnDeprecatedBackendFlag,
   warnIgnoredExtensionFlags,
@@ -1260,5 +1261,22 @@ describe("generateSimulationSummaryTable", () => {
     );
     assert.match(simOutput, /Schema projection diagnostics/);
     assert.match(simOutput, /search_flights: stripped oneOf@properties\.cabin/);
+  });
+});
+
+describe("resolveCodeModeOption", () => {
+  it("returns false when --codemode is not set", () => {
+    assert.strictEqual(resolveCodeModeOption({}), false);
+  });
+
+  it("returns true for valid --codemode usage", () => {
+    assert.strictEqual(resolveCodeModeOption({ codemode: true }), true);
+  });
+
+  it("rejects --codemode combined with --extension", () => {
+    assert.throws(
+      () => resolveCodeModeOption({ codemode: true, extension: "WebMCP Extension" }),
+      /Cannot combine --codemode with --extension/,
+    );
   });
 });
