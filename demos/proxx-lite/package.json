@@ -10,14 +10,14 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@vueuse/core": "^15.0.0",
-    "vue": "^3.5.0"
+    "@vueuse/core": "^15.1.0",
+    "vue": "^3.5.47"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^6.0.11",
+    "@vitejs/plugin-vue": "^6.1.1",
     "typescript": "~6.0.3",
-    "vite": "^8.3.8",
-    "vue-tsc": "^3.3.14",
-    "webmcp-types": "^0.1.10"
+    "vite": "^8.4.3",
+    "vue-tsc": "^3.4.1",
+    "webmcp-types": "^0.2.1"
   }
 }
