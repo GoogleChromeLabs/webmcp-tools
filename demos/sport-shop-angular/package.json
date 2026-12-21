@@ -34,6 +34,6 @@
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.3",
     "vitest": "^5.0.5",
-    "webmcp-types": "^0.1.10"
+    "webmcp-types": "^0.2.1"
   }
 }
