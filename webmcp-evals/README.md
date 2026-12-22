@@ -345,7 +345,7 @@ With `--extension`, `webmcp-evals` does **not** need an agent API key, because t
 
 #### Option A: Launch Chrome with a Persistent Profile (`--user-data-dir`)
 
-1. Launch Chrome Canary once with a dedicated profile directory (Chrome 136+ requires a non-default `--user-data-dir` for automation). Install and set up your extension, open its side panel, and accept any first-run consent screen. Then close Chrome.
+1. Launch Chrome Canary once with a dedicated profile directory (Chrome 136+ requires a non-default `--user-data-dir` for automation). Install and set up your extension, open its automation UI surface (for example its side panel or popup), and accept any first-run consent screen. Then close Chrome.
 2. Run `browser` or `simulate` with the extension name (or 32-character ID) and the profile directory:
 
 ```bash
@@ -371,7 +371,7 @@ Start Chrome yourself with `--remote-debugging-port=9222 --user-data-dir="$HOME/
 
 Pass the directory that contains the extension's `manifest.json`, for example `--extension ./dist --headless`. `webmcp-evals` launches Chrome with a temporary profile and installs the extension. Use this in CI when the extension needs no manual setup, such as an API key. It accepts the first-run consent screen only for [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension); for other extensions, use Option A. A failed or errored case makes the command exit with code 1, so the CI job fails too.
 
-This repository includes a minimal reference unpacked extension at [`test/fixtures/extension`](test/fixtures/extension) — a scripted side-panel agent that needs no model or API key — plus deterministic browser and simulate suites for `demos/doors` and `demos/pizza-maker`. Use [`run_extension.sh`](run_extension.sh) to reproduce the fixture locally, and see [`.github/workflows/extension-tests.yml`](../.github/workflows/extension-tests.yml) for the CI wiring. Use it as a template for your own agent or CI job.
+This repository includes two minimal reference unpacked extensions: [`test/fixtures/extension`](test/fixtures/extension), a scripted side-panel agent, and [`test/fixtures/popup-extension`](test/fixtures/popup-extension), a scripted popup agent. Both need no model or API key. The deterministic browser and simulate suites cover `demos/doors` and `demos/pizza-maker`. Use [`run_extension.sh`](run_extension.sh) to reproduce the fixtures locally, and see [`.github/workflows/extension-tests.yml`](../.github/workflows/extension-tests.yml) for the CI wiring. Use them as templates for your own agent or CI job.
 
 #### Extension Options (`browser` and `simulate`)
 

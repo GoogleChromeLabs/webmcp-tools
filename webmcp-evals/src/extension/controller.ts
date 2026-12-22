@@ -52,6 +52,13 @@ const CONFIRMATION_DISMISS_TIMEOUT_MS = 3_000;
 /** Retrying stop, because the stop button can appear a moment after a prompt is sent. */
 const STOP_RETRY_TIMEOUT_MS = 2_000;
 
+function isClosedExtensionSurfaceError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /Target closed|Session closed|Execution context was destroyed/i.test(error.message)
+  );
+}
+
 /** Injection points for tests, so the controller can run against a fake browser. */
 export type ExtensionControllerDependencies = {
   connectBrowser?: (browserUrl: string) => Promise<Browser>;
@@ -280,8 +287,15 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
   }
 
   async #sendPrompt(prompt: string, signal?: AbortSignal): Promise<void> {
-    const panel = this.#requirePanel();
-    const beforeSnapshot = await this.#adapter.readSnapshot(panel);
+    let panel = await this.#ensurePanelForTurn();
+    let beforeSnapshot;
+    try {
+      beforeSnapshot = await this.#adapter.readSnapshot(panel);
+    } catch (error) {
+      if (!isClosedExtensionSurfaceError(error) || this.#surfaceKind !== "popup") throw error;
+      panel = await this.#reopenPopupSurface();
+      beforeSnapshot = await this.#adapter.readSnapshot(panel);
+    }
     const prevUserCount = beforeSnapshot.items.filter((i) => i.kind === "user").length;
 
     await this.#adapter.submitPrompt(panel, prompt, signal);
@@ -303,7 +317,7 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
   }
 
   async #getStatus(signal?: AbortSignal): Promise<AgentPanelStatus> {
-    const panel = this.#requirePanel();
+    const panel = await this.#ensurePanelForTurn();
     let snapshot = await this.#adapter.readSnapshot(panel);
 
     // Side-panel extensions follow whichever tab is focused in Chrome and only
@@ -409,7 +423,9 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
       });
     }
 
-    await webAppPage.bringToFront();
+    if (this.#surfaceKind !== "popup") {
+      await webAppPage.bringToFront();
+    }
     await this.#waitUntilPanelReady(targetUrl, readyTimeoutMs);
   }
 
@@ -615,6 +631,30 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
       throw new Error("Extension panel is not attached. Call openWebApp(url) first.");
     }
     return this.#panelPage;
+  }
+
+  async #ensurePanelForTurn(): Promise<Page> {
+    if (this.#panelPage && !this.#panelPage.isClosed()) {
+      return this.#panelPage;
+    }
+    if (this.#surfaceKind === "popup") {
+      return this.#reopenPopupSurface();
+    }
+    return this.#requirePanel();
+  }
+
+  async #reopenPopupSurface(): Promise<Page> {
+    if (!this.#webAppPage || this.#webAppPage.isClosed()) {
+      throw new Error("Extension popup is not attached. Call openWebApp(url) first.");
+    }
+    const target = await this.#openOrFindRealSurface(this.#webAppPage);
+    const page = await target.asPage();
+    if (!page) {
+      throw new Error("Extension popup target could not be attached as a Page.");
+    }
+    this.#panelPage = page;
+    this.#activeMode = "popup";
+    return page;
   }
 }
 

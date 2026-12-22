@@ -28,12 +28,13 @@ if [ "$HEADLESS" = "true" ]; then
   HEADLESS_FLAG="--headless"
 fi
 
-EXTENSION_DIR="./test/fixtures/extension"
-ALL_TARGETS=("doors" "pizza" "pizza-simulate")
+SIDEPANEL_EXTENSION_DIR="./test/fixtures/extension"
+POPUP_EXTENSION_DIR="./test/fixtures/popup-extension"
+ALL_TARGETS=("doors" "pizza" "pizza-simulate" "popup-pizza" "popup-pizza-simulate")
 
 if [ -z "$TARGET" ]; then
   echo "Error: Missing target parameter."
-  echo "Usage: $0 <doors|pizza|pizza-simulate|all> [-v|--verbose]"
+  echo "Usage: $0 <doors|pizza|pizza-simulate|popup-pizza|popup-pizza-simulate|all> [-v|--verbose]"
   exit 1
 fi
 
@@ -58,7 +59,7 @@ run_single_extension_suite() {
       node dist/bin/webmcp-evals.js browser \
         -u "$(get_target_url "doors/" "https://googlechromelabs.github.io/webmcp-tools/demos/doors/")" \
         -e test/fixtures/extension/evals.json \
-        --extension "$EXTENSION_DIR" \
+        --extension "$SIDEPANEL_EXTENSION_DIR" \
         $CHROME_CHANNEL_FLAG \
         $HEADLESS_FLAG \
         $VERBOSE_FLAG
@@ -68,7 +69,7 @@ run_single_extension_suite() {
       node dist/bin/webmcp-evals.js browser \
         -u "$(get_target_url "pizza-maker/" "https://googlechromelabs.github.io/webmcp-tools/demos/pizza-maker/")" \
         -e test/fixtures/extension/pizza-evals.json \
-        --extension "$EXTENSION_DIR" \
+        --extension "$SIDEPANEL_EXTENSION_DIR" \
         $CHROME_CHANNEL_FLAG \
         $HEADLESS_FLAG \
         $VERBOSE_FLAG
@@ -78,14 +79,34 @@ run_single_extension_suite() {
       node dist/bin/webmcp-evals.js simulate \
         -u "$(get_target_url "pizza-maker/" "https://googlechromelabs.github.io/webmcp-tools/demos/pizza-maker/")" \
         -s test/fixtures/extension/pizza-simulations.json \
-        --extension "$EXTENSION_DIR" \
+        --extension "$SIDEPANEL_EXTENSION_DIR" \
+        $CHROME_CHANNEL_FLAG \
+        $HEADLESS_FLAG \
+        $VERBOSE_FLAG
+      ;;
+    "popup-pizza")
+      echo "🪟 Running Popup Extension Browser Eval for Pizza Maker..."
+      node dist/bin/webmcp-evals.js browser \
+        -u "$(get_target_url "pizza-maker/" "https://googlechromelabs.github.io/webmcp-tools/demos/pizza-maker/")" \
+        -e test/fixtures/extension/pizza-evals.json \
+        --extension "$POPUP_EXTENSION_DIR" \
+        $CHROME_CHANNEL_FLAG \
+        $HEADLESS_FLAG \
+        $VERBOSE_FLAG
+      ;;
+    "popup-pizza-simulate")
+      echo "🪟 Running Popup Extension Simulation for Pizza Maker..."
+      node dist/bin/webmcp-evals.js simulate \
+        -u "$(get_target_url "pizza-maker/" "https://googlechromelabs.github.io/webmcp-tools/demos/pizza-maker/")" \
+        -s test/fixtures/extension/pizza-simulations.json \
+        --extension "$POPUP_EXTENSION_DIR" \
         $CHROME_CHANNEL_FLAG \
         $HEADLESS_FLAG \
         $VERBOSE_FLAG
       ;;
     *)
       echo "Error: Invalid target '$t'."
-      echo "Supported targets: doors, pizza, pizza-simulate, all"
+      echo "Supported targets: doors, pizza, pizza-simulate, popup-pizza, popup-pizza-simulate, all"
       exit 1
       ;;
   esac

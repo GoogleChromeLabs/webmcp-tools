@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   extension-test:
-    name: Extension Tests (Unpacked Fixture)
+    name: Extension Tests (Side Panel + Popup Fixtures)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -40,7 +40,7 @@ jobs:
           npx -y serve -l 3000 &
           timeout 60s bash -c 'until curl -s http://localhost:3000 > /dev/null; do sleep 1; done'
 
-      - name: Run unpacked extension browser and simulate suites
+      - name: Run unpacked side-panel and popup extension suites
         working-directory: webmcp-evals
         env:
           BASE_URL: http://localhost:3000/demos

@@ -38,7 +38,7 @@ The extension UI page is found in this order:
 3. `manifest.json` → `action.default_popup`,
 4. `sidepanel/index.html`.
 
-If Chrome cannot open the side panel, `webmcp-evals` opens this page in a background tab instead and prints a warning. The web page stays the active tab.
+`webmcp-evals` first tries to trigger the extension's real toolbar action. For side panels, it can also fall back to `chrome.sidePanel.open()` when attached to an existing Chrome over `--browser-url`. If Chrome cannot open the configured UI surface, `webmcp-evals` opens this page in a background tab instead and prints a warning. The web page stays the active tab.
 
 ---
 
@@ -54,7 +54,7 @@ Extensions are turned off in incognito browser contexts, so each case opens the 
 
 ### Consent Screen
 
-`webmcp-evals` accepts a first-run consent screen automatically only when it installed an unpacked extension itself (`--extension ./dir`), and only for `GoogleChromeLabs/webmcp-extension`: the `window.__AGENT_AUTOMATION__` bridge has no way to accept one. In every other case, open the side panel once in the profile you use (`--user-data-dir` or `--browser-url`) and accept the consent screen yourself. Otherwise every case fails with an error that says so.
+`webmcp-evals` accepts a first-run consent screen automatically only when it installed an unpacked extension itself (`--extension ./dir`), and only for `GoogleChromeLabs/webmcp-extension`: the `window.__AGENT_AUTOMATION__` bridge has no way to accept one. In every other case, open the extension UI surface once in the profile you use (`--user-data-dir` or `--browser-url`) and accept the consent screen yourself. Otherwise every case fails with an error that says so.
 
 ### Panel Readiness
 
@@ -157,7 +157,7 @@ Behavior specific to this extension:
 
 ## 5. Custom Extensions: `window.__AGENT_AUTOMATION__`
 
-Any other Chrome extension agent, whatever UI framework it uses (React, Lit, Vue, Svelte, Shadow DOM, generated CSS class names), can work with `webmcp-evals --extension` by exposing `window.__AGENT_AUTOMATION__` on its side-panel page.
+Any other Chrome extension agent, whatever UI framework it uses (React, Lit, Vue, Svelte, Shadow DOM, generated CSS class names), can work with `webmcp-evals --extension` by exposing `window.__AGENT_AUTOMATION__` on the extension page that acts as its automation UI surface.
 
 `webmcp-evals` uses the bridge when `window.__AGENT_AUTOMATION__` is an object with a `getSnapshot` function. Otherwise it uses the built-in support from section 4.
 
