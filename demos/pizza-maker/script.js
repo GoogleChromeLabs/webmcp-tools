@@ -89,7 +89,9 @@ function addTopping(emoji, size, count) {
 
 function removeLastTopping() {
   const toppings = document.querySelectorAll('.topping');
-  if (toppings.length > 0) toppings[toppings.length - 1].remove();
+  if (toppings.length === 0) return false;
+  toppings[toppings.length - 1].remove();
+  return true;
 }
 
 function removeTopping(emoji, all = false) {
@@ -335,9 +337,9 @@ if (document.modelContext) {
       }
       const removed = removeTopping(topping, all);
       if (all) {
-        return removed ? `Removed all ${topping} toppings` : `No ${topping} toppings found`;
+        return removed ? `Removed all ${topping} toppings` : `Error: No ${topping} toppings found`;
       }
-      return removed ? `Removed topping: ${topping}` : `Topping ${topping} not found`;
+      return removed ? `Removed topping: ${topping}` : `Error: Topping ${topping} not found`;
     },
   }, toolOptions);
 
@@ -353,8 +355,7 @@ if (document.modelContext) {
     },
     execute: ({ action }) => {
       if (action === 'remove_last') {
-        removeLastTopping();
-        return 'Removed last topping';
+        return removeLastTopping() ? 'Removed last topping' : 'Error: There is no topping to remove';
       } else if (action === 'reset') {
         resetPizza();
         return 'Reset pizza';
