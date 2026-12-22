@@ -23,6 +23,7 @@ import {
 
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 const PANEL_URL = `chrome-extension://${EXTENSION_ID}/sidepanel/index.html`;
+const POPUP_URL = `chrome-extension://${EXTENSION_ID}/popup/index.html`;
 const APP_URL = "http://localhost:5173/";
 /** Plenty of time: the fake Chrome answers at once. */
 const OPEN_TIMEOUT_MS = 2_000;
@@ -60,11 +61,18 @@ class FakeTarget {
   readonly #type: TargetType;
   readonly #url: string;
   readonly page: FakePage | null;
+  readonly #surfaceKind: "side-panel" | "popup";
 
-  constructor(type: TargetType, url: string, page: FakePage | null = null) {
+  constructor(
+    type: TargetType,
+    url: string,
+    page: FakePage | null = null,
+    surfaceKind: "side-panel" | "popup" = "side-panel",
+  ) {
     this.#type = type;
     this.#url = url;
     this.page = page;
+    this.#surfaceKind = surfaceKind;
   }
 
   type(): TargetType {
@@ -86,7 +94,9 @@ class FakeTarget {
     return {
       evaluate: async () => ({
         name: "Fake Agent",
-        side_panel: { default_path: "sidepanel/index.html" },
+        ...(this.#surfaceKind === "popup"
+          ? { action: { default_popup: "popup/index.html" } }
+          : { side_panel: { default_path: "sidepanel/index.html" } }),
       }),
     };
   }
@@ -112,7 +122,7 @@ class FakePage {
     this.#browser = browser;
     this.#currentUrl = url;
     this.#background = options.background ?? false;
-    this.#target = new FakeTarget(options.targetType ?? "page", url, this);
+    this.#target = new FakeTarget(options.targetType ?? "page", url, this, browser.surfaceKind);
     browser.addTarget(this.#target);
     this.mouse = {
       // In the helper tab, the click calls chrome.sidePanel.open(), and Chrome adds the panel.
@@ -142,6 +152,8 @@ class FakePage {
       // In a background tab the panel page is Tier 3; in the front it is the Tier 2 helper.
       this.role = this.#background ? "panel" : "helper";
       if (this.role === "helper") this.#browser.helperTabsOpened++;
+    } else if (url === POPUP_URL) {
+      this.role = "panel";
     }
     return { ok: () => true };
   }
@@ -193,18 +205,34 @@ class FakeBrowser {
   activePage: FakePage | null = null;
   helperTabsOpened = 0;
   sidePanelsOpened = 0;
+  popupSurfacesOpened = 0;
   cdpSessions = 0;
   readonly cdpCommands: string[] = [];
   disconnected = false;
   closed = false;
   readonly bridge: WindowAgentAutomationBridge;
+  readonly surfaceKind: "side-panel" | "popup";
+  readonly supportsActionTrigger: boolean;
   #targets: FakeTarget[] = [];
 
-  constructor(extension: FakeExtension) {
+  constructor(
+    extension: FakeExtension,
+    options: {
+      surfaceKind?: "side-panel" | "popup";
+      supportsActionTrigger?: boolean;
+    } = {},
+  ) {
+    this.surfaceKind = options.surfaceKind ?? "side-panel";
+    this.supportsActionTrigger = options.supportsActionTrigger ?? false;
     this.bridge = fakeBridge(this, extension);
     // The extension's service worker is awake, so discovery finds it from its target.
     this.addTarget(
-      new FakeTarget("service_worker", `chrome-extension://${EXTENSION_ID}/background.js`),
+      new FakeTarget(
+        "service_worker",
+        `chrome-extension://${EXTENSION_ID}/background.js`,
+        null,
+        this.surfaceKind,
+      ),
     );
     // The tab that was already open.
     this.activePage = new FakePage(this, "about:blank");
@@ -230,8 +258,36 @@ class FakeBrowser {
     return new FakePage(this, "about:blank", { background: options?.background ?? false });
   }
 
-  async extensions(): Promise<never> {
-    throw new Error("Extensions are only listed over a pipe.");
+  async extensions(): Promise<
+    Map<
+      string,
+      {
+        name: string;
+        enabled: boolean;
+        triggerAction(page: FakePage): Promise<void>;
+      }
+    >
+  > {
+    if (!this.supportsActionTrigger) {
+      throw new Error("Extensions are only listed over a pipe.");
+    }
+    return new Map([
+      [
+        EXTENSION_ID,
+        {
+          name: "Fake Agent",
+          enabled: true,
+          triggerAction: async (_page: FakePage) => {
+            if (this.surfaceKind === "popup") {
+              this.popupSurfacesOpened++;
+              new FakePage(this, POPUP_URL).role = "panel";
+              return;
+            }
+            this.openSidePanel();
+          },
+        },
+      ],
+    ]);
   }
 
   async waitForTarget(
@@ -309,6 +365,13 @@ function attachTo(browser: FakeBrowser): Promise<AgentExtensionController> {
   );
 }
 
+function launchOwned(browser: FakeBrowser): Promise<AgentExtensionController> {
+  return connectExtensionController(
+    { extension: EXTENSION_ID, userDataDir: "/tmp/fake-chrome-profile" },
+    { launchBrowser: async () => browser as unknown as Browser },
+  );
+}
+
 describe("connectExtensionController with a fake Chrome", () => {
   const globals = globalThis as Record<string, unknown>;
   const hadWindow = "window" in globals;
@@ -365,6 +428,22 @@ describe("connectExtensionController with a fake Chrome", () => {
 
     assert.strictEqual(browser.helperTabsOpened, 1);
     assert.strictEqual(browser.sidePanelsOpened, 1);
+  });
+
+  it("opens a popup automation surface via triggerAction when Chrome is launched by webmcp-evals", async () => {
+    const browser = new FakeBrowser(fakeExtension(), {
+      surfaceKind: "popup",
+      supportsActionTrigger: true,
+    });
+    const controller = await launchOwned(browser);
+    await controller.openWebApp(APP_URL, OPEN_TIMEOUT_MS);
+    await controller.closeCurrentWebApp();
+    await controller.openWebApp(APP_URL, OPEN_TIMEOUT_MS);
+    await controller.dispose();
+
+    assert.strictEqual(browser.popupSurfacesOpened, 2);
+    assert.strictEqual(browser.helperTabsOpened, 0);
+    assert.strictEqual(browser.sidePanelsOpened, 0);
   });
 
   it("does not report the panel ready while the extension cannot clear the previous chat", async () => {

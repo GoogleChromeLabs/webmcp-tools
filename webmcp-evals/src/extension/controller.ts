@@ -26,6 +26,7 @@ import {
 } from "./contract.js";
 import {
   type DiscoveredExtensionInfo,
+  type ExtensionSurfaceKind,
   expandUserPath,
   isExtensionId,
   looksLikeFilesystemPath,
@@ -42,8 +43,8 @@ const PANEL_TAB_VIEWPORT = { width: 360, height: 760 } as const;
 
 /** Loading an extension page, or waiting for a freshly installed extension's service worker. */
 const EXTENSION_PAGE_TIMEOUT_MS = 15_000;
-/** Waiting for the side panel to appear after asking Chrome to open it. */
-const SIDE_PANEL_OPEN_TIMEOUT_MS = 5_000;
+/** Waiting for an extension automation surface to appear after triggering its action. */
+const SURFACE_OPEN_TIMEOUT_MS = 5_000;
 /** Waiting for the panel to show a sent prompt, or to start working on it. */
 const PROMPT_ACK_TIMEOUT_MS = 10_000;
 /** Waiting for an answered permission prompt to disappear from the panel. */
@@ -144,6 +145,7 @@ export async function connectExtensionController(
       extensionId: resolved.id,
       extensionName: resolved.name,
       panelPath: resolved.surfacePath,
+      surfaceKind: resolved.surfaceKind,
       autoAcceptConsent: freshlyInstalled,
     });
   } catch (error) {
@@ -201,9 +203,10 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
 
   #webAppPage: Page | null = null;
   #panelPage: Page | null = null;
-  #activeMode: "side-panel" | "tab" | null = null;
+  #activeMode: "side-panel" | "popup" | "tab" | null = null;
   #sidePanelFailedReason: string | null = null;
   #expectedTargetUrl: URL | null = null;
+  readonly #surfaceKind: ExtensionSurfaceKind;
 
   constructor(params: {
     browser: Browser;
@@ -212,8 +215,9 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
     createdAnchorPage: boolean;
     extensionId: string;
     extensionName: string;
-    /** Side-panel HTML path inside `chrome-extension://<id>/`, without a leading slash. */
+    /** Extension UI HTML path inside `chrome-extension://<id>/`, without a leading slash. */
     panelPath: string;
+    surfaceKind: ExtensionSurfaceKind;
     autoAcceptConsent: boolean;
   }) {
     this.#browser = params.browser;
@@ -224,6 +228,7 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
     this.extensionName = params.extensionName;
     this.#autoAcceptConsent = params.autoAcceptConsent;
     this.#panelUrl = `chrome-extension://${params.extensionId}/${params.panelPath}`;
+    this.#surfaceKind = params.surfaceKind;
   }
 
   async openWebApp(url: string, timeoutMs: number): Promise<Page> {
@@ -259,8 +264,8 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
   }
 
   async closeCurrentWebApp(): Promise<void> {
-    // A real side panel stays open for the next case; a panel page in a tab is closed.
-    if (this.#activeMode === "tab" && this.#panelPage) {
+    // A real side panel stays open for the next case; popup or fallback-tab UI pages close.
+    if ((this.#activeMode === "tab" || this.#activeMode === "popup") && this.#panelPage) {
       if (!this.#panelPage.isClosed()) {
         await this.#panelPage.close().catch(() => undefined);
       }
@@ -304,6 +309,7 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
     // Side-panel extensions follow whichever tab is focused in Chrome and only
     // render permission prompts for that tab. Restore focus if it drifted.
     if (
+      this.#surfaceKind === "side-panel" &&
       this.#expectedTargetUrl &&
       !matchesAttachedDomain(snapshot.attachedDomain, this.#expectedTargetUrl) &&
       !snapshot.consentVisible &&
@@ -364,34 +370,35 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
   }
 
   // -------------------------------------------------------------------------
-  // Internal Panel Attachment (3-Tier Strategy)
+  // Internal UI Surface Attachment
   // -------------------------------------------------------------------------
 
   async #attachPanel(webAppPage: Page, targetUrl: URL, readyTimeoutMs: number): Promise<void> {
-    // A window-wide side panel (like webmcp-extension's) stays open between cases.
+    // A window-wide side panel stays open between cases. Popups are reopened per case.
     let attached =
       this.#activeMode === "side-panel" && this.#panelPage !== null && !this.#panelPage.isClosed();
 
     if (!attached && this.#sidePanelFailedReason === null) {
       try {
-        const target = await this.#openOrFindRealSidePanel(webAppPage);
+        const target = await this.#openOrFindRealSurface(webAppPage);
         const panelPage = await target.asPage();
         if (!panelPage) {
-          throw new Error("Side panel target could not be attached as a Page.");
+          throw new Error("Extension UI target could not be attached as a Page.");
         }
         this.#panelPage = panelPage;
-        this.#activeMode = "side-panel";
+        this.#activeMode = this.#surfaceKind === "popup" ? "popup" : "side-panel";
         attached = true;
       } catch (error) {
         this.#sidePanelFailedReason = error instanceof Error ? error.message : String(error);
         logger.warn(
-          `Could not open the extension side panel (${this.#sidePanelFailedReason}). The panel page will run in a background tab for the rest of this run.`,
+          `Could not open the extension ${this.#surfaceKind} surface (${this.#sidePanelFailedReason}). The configured UI page will run in a background tab for the rest of this run.`,
         );
       }
     }
 
     if (!attached) {
-      // Tier 3 Fallback: open panel page in a background tab so `webAppPage` stays active in front.
+      // Fallback: open the configured extension UI page in a background tab so
+      // `webAppPage` stays active in front.
       const tab = await this.#browser.newPage({ background: true });
       this.#panelPage = tab;
       this.#activeMode = "tab";
@@ -414,6 +421,10 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
     );
   }
 
+  #isSurfaceTarget(target: Target, exclude?: Target): boolean {
+    return this.#isSidePanelTarget(target, exclude);
+  }
+
   /**
    * Returns the extension's real side panel, opening it if needed. There are two ways
    * to open it, because neither works everywhere:
@@ -425,25 +436,48 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
    *   one. The helper loads the panel page because it is the one extension page we know.
    * If both fail, `#attachPanel` loads the panel page in a background tab instead (Tier 3).
    */
-  async #openOrFindRealSidePanel(webAppPage: Page): Promise<Target> {
-    const existing = this.#browser.targets().find((t) => this.#isSidePanelTarget(t));
+  async #openOrFindRealSurface(webAppPage: Page): Promise<Target> {
+    const existing = this.#browser.targets().find((t) => this.#isSurfaceTarget(t));
     if (existing) return existing;
 
-    // Tier 1: Puppeteer's extension.triggerAction(). Puppeteer lists only unpacked
-    // extensions, and only when webmcp-evals launched Chrome over a pipe.
-    try {
-      const ext = (await this.#browser.extensions()).get(this.extensionId);
-      if (ext) {
-        await ext.triggerAction(webAppPage);
-        return await this.#browser.waitForTarget((t) => this.#isSidePanelTarget(t), {
-          timeout: SIDE_PANEL_OPEN_TIMEOUT_MS,
-        });
-      }
-    } catch {
-      // Not available over --browser-url, or the action does not open the side panel.
+    if (await this.#triggerActionAndWaitForSurface(webAppPage)) {
+      return await this.#browser.waitForTarget((t) => this.#isSurfaceTarget(t), {
+        timeout: SURFACE_OPEN_TIMEOUT_MS,
+      });
     }
 
-    // Tier 2: Trusted user click inside a temporary extension page calling chrome.sidePanel.open()
+    if (this.#surfaceKind !== "side-panel") {
+      throw new Error(
+        "the extension action did not open its automation UI surface in this Chrome session",
+      );
+    }
+
+    return this.#openRealSidePanelViaHelper(webAppPage);
+  }
+
+  async #triggerActionAndWaitForSurface(webAppPage: Page): Promise<boolean> {
+    try {
+      const ext = (await this.#browser.extensions()).get(this.extensionId);
+      if (!ext) return false;
+      await ext.triggerAction(webAppPage);
+      await this.#browser.waitForTarget((t) => this.#isSurfaceTarget(t), {
+        timeout: SURFACE_OPEN_TIMEOUT_MS,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Returns the extension's real side panel through chrome.sidePanel.open() when
+   * the generic action trigger path is unavailable. This path is only relevant
+   * for side-panel surfaces over browser-url.
+   */
+  async #openRealSidePanelViaHelper(webAppPage: Page): Promise<Target> {
+    // Tier 1: Puppeteer's extension.triggerAction(). Puppeteer lists only unpacked
+    // extensions, and only when webmcp-evals launched Chrome over a pipe.
+    // Trusted user click inside a temporary extension page calling chrome.sidePanel.open()
     const helper = await this.#browser.newPage();
     try {
       await helper.goto(this.#panelUrl, {
@@ -483,7 +517,7 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
       );
 
       return await this.#browser.waitForTarget((t) => this.#isSidePanelTarget(t, helper.target()), {
-        timeout: SIDE_PANEL_OPEN_TIMEOUT_MS,
+        timeout: SURFACE_OPEN_TIMEOUT_MS,
       });
     } finally {
       await helper.close().catch(() => undefined);
