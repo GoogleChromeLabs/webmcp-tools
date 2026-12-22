@@ -12,15 +12,19 @@ import { delay } from "./asyncUtils.js";
 export interface DiscoveredExtensionInfo {
   readonly id: string;
   readonly name: string;
-  readonly panelPath: string;
+  readonly surfacePath: string;
+  readonly surfaceKind: ExtensionSurfaceKind;
   readonly enabled: boolean;
 }
 
 interface RawExtensionManifest {
   name?: string;
   background?: { service_worker?: string };
+  action?: { default_popup?: string };
   side_panel?: { default_path?: string };
 }
+
+export type ExtensionSurfaceKind = "side-panel" | "popup" | "page";
 
 /** One installed extension as the discovery steps see it. The name may still be missing. */
 interface ExtensionEntry {
@@ -29,7 +33,7 @@ interface ExtensionEntry {
   readonly enabled: boolean;
 }
 
-const DEFAULT_PANEL_PATH = "sidepanel/index.html";
+const DEFAULT_SURFACE_PATH = "sidepanel/index.html";
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/i;
 
 /** How long a launched Chrome profile may take to load its installed extensions. */
@@ -164,12 +168,27 @@ export function resolveUnpackedExtensionDir(
   }
 }
 
-export function resolvePanelPath(
+export function resolveSurfaceInfo(
   manifest: RawExtensionManifest | undefined,
   explicitPanelPath?: string,
-): string {
-  const panelPath = explicitPanelPath ?? manifest?.side_panel?.default_path ?? DEFAULT_PANEL_PATH;
-  return panelPath.replace(/^\/+/, "");
+): { path: string; kind: ExtensionSurfaceKind } {
+  const explicitPath = explicitPanelPath?.replace(/^\/+/, "");
+  const sidePanelPath = manifest?.side_panel?.default_path?.replace(/^\/+/, "");
+  const popupPath = manifest?.action?.default_popup?.replace(/^\/+/, "");
+
+  if (explicitPath) {
+    if (sidePanelPath && explicitPath === sidePanelPath) {
+      return { path: explicitPath, kind: "side-panel" };
+    }
+    if (popupPath && explicitPath === popupPath) {
+      return { path: explicitPath, kind: "popup" };
+    }
+    return { path: explicitPath, kind: "page" };
+  }
+
+  if (sidePanelPath) return { path: sidePanelPath, kind: "side-panel" };
+  if (popupPath) return { path: popupPath, kind: "popup" };
+  return { path: DEFAULT_SURFACE_PATH, kind: "page" };
 }
 
 /**
@@ -320,7 +339,8 @@ async function describeCandidates(
       results.push({
         id: entry.id,
         name: entry.name || entry.id,
-        panelPath: DEFAULT_PANEL_PATH,
+        surfacePath: DEFAULT_SURFACE_PATH,
+        surfaceKind: "page",
         enabled: false,
       });
       continue;
@@ -338,10 +358,12 @@ async function describeCandidates(
       continue;
     }
     const resolvedName = knownName ?? (manifest?.name || entry.name || entry.id);
+    const surface = resolveSurfaceInfo(manifest, explicitPanelPath);
     results.push({
       id: entry.id,
       name: resolvedName,
-      panelPath: resolvePanelPath(manifest, explicitPanelPath),
+      surfacePath: surface.path,
+      surfaceKind: surface.kind,
       enabled: entry.enabled,
     });
   }

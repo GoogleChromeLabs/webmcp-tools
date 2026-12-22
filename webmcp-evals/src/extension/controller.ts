@@ -30,7 +30,7 @@ import {
   isExtensionId,
   looksLikeFilesystemPath,
   resolveInstalledExtensionInBrowser,
-  resolvePanelPath,
+  resolveSurfaceInfo,
   resolveUnpackedExtensionDir,
 } from "./discovery.js";
 import { waitForTurnToFinish } from "./turn.js";
@@ -115,10 +115,12 @@ export async function connectExtensionController(
             ),
           );
       }
+      const surface = resolveSurfaceInfo(unpacked.manifest, options.extensionPanelPath);
       resolved = {
         id: extensionId,
         name: unpacked.manifest.name || extensionId,
-        panelPath: resolvePanelPath(unpacked.manifest, options.extensionPanelPath),
+        surfacePath: surface.path,
+        surfaceKind: surface.kind,
         enabled: true,
       };
     } else {
@@ -141,7 +143,7 @@ export async function connectExtensionController(
       createdAnchorPage,
       extensionId: resolved.id,
       extensionName: resolved.name,
-      panelPath: resolved.panelPath,
+      panelPath: resolved.surfacePath,
       autoAcceptConsent: freshlyInstalled,
     });
   } catch (error) {

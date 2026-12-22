@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # WebMCP Extension Automation Contract
 
-`webmcp-evals` evaluates a website's WebMCP tools (`document.modelContext` and declarative `<form toolname>`) in `browser` (`evals.json`) and `simulate` (`simulations.json`) modes. By default, a built-in agent calls the tools. With `--extension`, `webmcp-evals` evaluates the same tools **against a Chrome extension agent** (Manifest V3), such as [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension) or a custom side-panel agent. This shows how your tool names, descriptions, schemas, annotations, and page state work with a browser agent. Extension authors can also use this mode to test their agent on WebMCP pages.
+`webmcp-evals` evaluates a website's WebMCP tools (`document.modelContext` and declarative `<form toolname>`) in `browser` (`evals.json`) and `simulate` (`simulations.json`) modes. By default, a built-in agent calls the tools. With `--extension`, `webmcp-evals` evaluates the same tools **against a Chrome extension agent** (Manifest V3), such as [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension) or a custom extension agent that exposes an automation UI surface. This shows how your tool names, descriptions, schemas, annotations, and page state work with a browser agent. Extension authors can also use this mode to test their agent on WebMCP pages.
 
 This document describes what happens during an extension run and what a custom extension must expose. To set up Chrome and run the commands, see [Evaluating Tools Against a Browser Extension Agent](../README.md#evaluating-tools-against-a-browser-extension-agent---extension).
 
@@ -13,11 +13,11 @@ This document describes what happens during an extension run and what a custom e
 
 ## 1. How It Works
 
-- **The side panel**: `webmcp-evals` drives the extension's side-panel page (`chrome-extension://<id>/<panel path>`). It sends prompts, starts new chats, and answers tool permission prompts there. It keeps the target web page as the **active tab**, because side-panel extensions work with the active tab.
+- **The extension UI surface**: `webmcp-evals` drives the extension page that automation uses (`chrome-extension://<id>/<surface path>`), typically a side panel or popup. It sends prompts, starts new chats, and answers tool permission prompts there. It keeps the target web page as the **active tab**, because extension agents work against the active tab.
 - **The web page**: `webmcp-evals` does not run the tools itself. It records each tool call that the extension makes on the web page (imperative `document.modelContext` tools and declarative `<form toolname>` tools), with the outputs, the calls of each turn, and related `console.error` and page errors.
 
 > [!IMPORTANT]
-> Chrome's WebMCP API (`document.modelContext`) is available only on web origins (`https://` and `http://localhost`), not on `chrome-extension://` pages. That is why `webmcp-evals` drives the extension's side panel instead of registering WebMCP tools on the extension page.
+> Chrome's WebMCP API (`document.modelContext`) is available only on web origins (`https://` and `http://localhost`), not on `chrome-extension://` pages. That is why `webmcp-evals` drives the extension UI surface instead of registering WebMCP tools on the extension page.
 
 ---
 
@@ -31,11 +31,12 @@ This document describes what happens during an extension run and what a custom e
 
 An ID or a name needs a Chrome profile where the extension is already installed and set up: pass `--user-data-dir` or `--browser-url`. Reports show the resolved extension name and ID, not only the text you passed to `--extension`. In `browser`, an errored case also shows its reason.
 
-The side-panel page is found in this order:
+The extension UI page is found in this order:
 
 1. `--extension-panel-path <path>` (if provided),
 2. `manifest.json` → `side_panel.default_path`,
-3. `sidepanel/index.html`.
+3. `manifest.json` → `action.default_popup`,
+4. `sidepanel/index.html`.
 
 If Chrome cannot open the side panel, `webmcp-evals` opens this page in a background tab instead and prints a warning. The web page stays the active tab.
 

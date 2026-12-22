@@ -339,7 +339,7 @@ With `--extension`, the extension is the agent and uses its own model, so `webmc
 
 ### Evaluating Tools Against a Browser Extension Agent (`--extension`)
 
-By default, `browser` and `simulate` call the page's WebMCP tools with a built-in agent. With `--extension`, they evaluate the same tools **against a Chrome extension agent** instead, such as [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension) or a custom extension that implements the [WebMCP Extension Automation Contract](docs/extension-contract.md). `webmcp-evals` sends each prompt through the extension's side panel and records every tool call on the page. Extension authors can also use this mode to test their agent on WebMCP pages.
+By default, `browser` and `simulate` call the page's WebMCP tools with a built-in agent. With `--extension`, they evaluate the same tools **against a Chrome extension agent** instead, such as [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension) or a custom extension that implements the [WebMCP Extension Automation Contract](docs/extension-contract.md). `webmcp-evals` sends each prompt through the extension's automation UI surface (for example a side panel or popup) and records every tool call on the page. Extension authors can also use this mode to test their agent on WebMCP pages.
 
 With `--extension`, `webmcp-evals` does **not** need an agent API key, because the extension uses its own model and credentials. In `simulate`, you need an API key only if your suite uses `userScenario` or `rubrics`.
 
@@ -375,15 +375,15 @@ This repository includes a minimal reference unpacked extension at [`test/fixtur
 
 #### Extension Options (`browser` and `simulate`)
 
-| Option                             | Default           | Description                                                                                                                                 |
-| ---------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--extension <id-or-name-or-path>` | —                 | 32-character extension ID, `manifest.json` name, or unpacked extension directory                                                            |
-| `--user-data-dir <path>`           | Temporary profile | Chrome profile where the extension is installed and set up (not with `--browser-url`)                                                       |
-| `--browser-url <url>`              | —                 | Remote debugging URL (`http://` or `ws://`) of a running Chrome                                                                             |
-| `--headless`                       | Auto              | Launch Chrome headless (by default, only on Linux without a display); not with `--browser-url`                                              |
-| `--extension-panel-path <path>`    | From manifest     | Side-panel HTML path inside `chrome-extension://<id>/` (default: the manifest's `side_panel.default_path`, then `sidepanel/index.html`)     |
-| `--confirm-policy <policy>`        | `allow-once`      | `allow-once`, `always-allow`, `deny`, or `none` ([permission prompts](docs/extension-contract.md#tool-permission-prompts---confirm-policy)) |
-| `--turn-timeout <milliseconds>`    | `120000`          | `browser` only: maximum time for one extension turn (`simulate` uses `--max-duration`)                                                      |
+| Option                             | Default           | Description                                                                                                                                                            |
+| ---------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--extension <id-or-name-or-path>` | —                 | 32-character extension ID, `manifest.json` name, or unpacked extension directory                                                                                       |
+| `--user-data-dir <path>`           | Temporary profile | Chrome profile where the extension is installed and set up (not with `--browser-url`)                                                                                  |
+| `--browser-url <url>`              | —                 | Remote debugging URL (`http://` or `ws://`) of a running Chrome                                                                                                        |
+| `--headless`                       | Auto              | Launch Chrome headless (by default, only on Linux without a display); not with `--browser-url`                                                                         |
+| `--extension-panel-path <path>`    | From manifest     | Extension UI HTML path inside `chrome-extension://<id>/` (default: the manifest's `side_panel.default_path`, then `action.default_popup`, then `sidepanel/index.html`) |
+| `--confirm-policy <policy>`        | `allow-once`      | `allow-once`, `always-allow`, `deny`, or `none` ([permission prompts](docs/extension-contract.md#tool-permission-prompts---confirm-policy))                            |
+| `--turn-timeout <milliseconds>`    | `120000`          | `browser` only: maximum time for one extension turn (`simulate` uses `--max-duration`)                                                                                 |
 
 When `webmcp-evals` launches Chrome (Options A and C), it uses the `--chrome-channel` browser (Chrome Canary by default) and does not fall back to another installed Chrome. See [docs/extension-contract.md](docs/extension-contract.md) for what happens in each case: site data, consent screens, timeouts, permission prompts, conversation history in `evals.json`, extension error messages, and the `window.__AGENT_AUTOMATION__` bridge for custom extensions.
 
