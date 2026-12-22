@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   extension-test:
-    name: Extension Test (Unpacked, Doors)
+    name: Extension Tests (Unpacked Fixture)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -40,14 +40,11 @@ jobs:
           npx -y serve -l 3000 &
           timeout 60s bash -c 'until curl -s http://localhost:3000 > /dev/null; do sleep 1; done'
 
-      - name: Run unpacked extension eval
+      - name: Run unpacked extension browser and simulate suites
         working-directory: webmcp-evals
         env:
+          BASE_URL: http://localhost:3000/demos
           CHROME_CHANNEL: chrome
+          CI: "true"
         run: |
-          node dist/bin/webmcp-evals.js browser \
-            -u http://localhost:3000/demos/doors/ \
-            -e test/fixtures/extension/evals.json \
-            --extension ./test/fixtures/extension \
-            --chrome-channel "$CHROME_CHANNEL" \
-            -v
+          ./run_extension.sh all -v

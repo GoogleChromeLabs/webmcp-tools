@@ -371,7 +371,7 @@ Start Chrome yourself with `--remote-debugging-port=9222 --user-data-dir="$HOME/
 
 Pass the directory that contains the extension's `manifest.json`, for example `--extension ./dist --headless`. `webmcp-evals` launches Chrome with a temporary profile and installs the extension. Use this in CI when the extension needs no manual setup, such as an API key. It accepts the first-run consent screen only for [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension); for other extensions, use Option A. A failed or errored case makes the command exit with code 1, so the CI job fails too.
 
-This repository includes a minimal reference unpacked extension at [`test/fixtures/extension`](test/fixtures/extension) — a scripted side-panel agent that needs no model or API key — and its [`evals.json`](test/fixtures/extension/evals.json) for `demos/doors`. [`.github/workflows/extension-tests.yml`](../.github/workflows/extension-tests.yml) runs it this way in CI. Use it as a template for your own agent or CI job.
+This repository includes a minimal reference unpacked extension at [`test/fixtures/extension`](test/fixtures/extension) — a scripted side-panel agent that needs no model or API key — plus deterministic browser and simulate suites for `demos/doors` and `demos/pizza-maker`. Use [`run_extension.sh`](run_extension.sh) to reproduce the fixture locally, and see [`.github/workflows/extension-tests.yml`](../.github/workflows/extension-tests.yml) for the CI wiring. Use it as a template for your own agent or CI job.
 
 #### Extension Options (`browser` and `simulate`)
 
@@ -655,6 +655,9 @@ You can run evaluations or deterministic smoke tests across all deployed WebMCP 
 # Run LLM-based evaluations
 ./run_evals.sh hotel-chain
 ./run_evals.sh all
+
+# Run deterministic unpacked-extension checks
+BASE_URL=http://localhost:3000/demos CHROME_CHANNEL=chrome ./run_extension.sh all -v
 ```
 
 `run_evals.sh` intentionally remains limited to trajectory-based `browser` evaluations. It does
