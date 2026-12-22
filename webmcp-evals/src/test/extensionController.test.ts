@@ -430,6 +430,31 @@ describe("connectExtensionController with a fake Chrome", () => {
     assert.strictEqual(browser.sidePanelsOpened, 1);
   });
 
+  it("sends a prompt through the side panel and returns the panel response", async () => {
+    const extension = fakeExtension({
+      onSendPrompt: () => {
+        extension.items = [...extension.items, { kind: "ai", text: "Added basil." }];
+        extension.busy = false;
+      },
+    });
+    const browser = new FakeBrowser(extension);
+    const controller = await attachTo(browser);
+
+    await controller.openWebApp(APP_URL, OPEN_TIMEOUT_MS);
+    const result = await controller.runTurn("Add basil");
+    await controller.dispose();
+
+    assert.deepStrictEqual(result, {
+      responseText: "Added basil.",
+      error: null,
+    });
+    assert.deepStrictEqual(extension.items, [
+      { kind: "user", text: "Add basil" },
+      { kind: "ai", text: "Added basil." },
+    ]);
+    assert.strictEqual(browser.sidePanelsOpened, 1);
+  });
+
   it("opens a popup automation surface via triggerAction when Chrome is launched by webmcp-evals", async () => {
     const browser = new FakeBrowser(fakeExtension(), {
       surfaceKind: "popup",

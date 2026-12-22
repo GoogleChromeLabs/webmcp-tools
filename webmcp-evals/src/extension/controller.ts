@@ -17,6 +17,7 @@ import {
   type AgentExtensionController,
   type AgentPanelStatus,
   type ConfirmationDecision,
+  type NormalizedAgentPanelSnapshot,
   type RunTurnOptions,
   type RunTurnResult,
   checkPanelReadiness,
@@ -51,11 +52,15 @@ const PROMPT_ACK_TIMEOUT_MS = 10_000;
 const CONFIRMATION_DISMISS_TIMEOUT_MS = 3_000;
 /** Retrying stop, because the stop button can appear a moment after a prompt is sent. */
 const STOP_RETRY_TIMEOUT_MS = 2_000;
+/** How long to keep reattaching a surface after a transient detach during navigation. */
+const SURFACE_RECOVERY_TIMEOUT_MS = 5_000;
 
-function isClosedExtensionSurfaceError(error: unknown): boolean {
+function isRecoverableExtensionSurfaceError(error: unknown): boolean {
   return (
     error instanceof Error &&
-    /Target closed|Session closed|Execution context was destroyed/i.test(error.message)
+    /Target closed|Session closed|Execution context was destroyed|detached Frame|frame was detached/i.test(
+      error.message,
+    )
   );
 }
 
@@ -213,6 +218,7 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
   #activeMode: "side-panel" | "popup" | "tab" | null = null;
   #sidePanelFailedReason: string | null = null;
   #expectedTargetUrl: URL | null = null;
+  #lastSnapshot: NormalizedAgentPanelSnapshot | null = null;
   readonly #surfaceKind: ExtensionSurfaceKind;
 
   constructor(params: {
@@ -245,6 +251,7 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
     }
 
     await this.closeCurrentWebApp();
+    this.#lastSnapshot = null;
     this.#expectedTargetUrl = parsed;
 
     // Open in a new tab so tab-scoped side-panel extensions start with a fresh chat.
@@ -284,25 +291,22 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
     }
     this.#webAppPage = null;
     this.#expectedTargetUrl = null;
+    this.#lastSnapshot = null;
   }
 
   async #sendPrompt(prompt: string, signal?: AbortSignal): Promise<void> {
     let panel = await this.#ensurePanelForTurn();
     let beforeSnapshot;
-    try {
-      beforeSnapshot = await this.#adapter.readSnapshot(panel);
-    } catch (error) {
-      if (!isClosedExtensionSurfaceError(error) || this.#surfaceKind !== "popup") throw error;
-      panel = await this.#reopenPopupSurface();
-      beforeSnapshot = await this.#adapter.readSnapshot(panel);
-    }
+    ({ panel, snapshot: beforeSnapshot } = await this.#readSnapshotWithRecovery(panel, signal));
     const prevUserCount = beforeSnapshot.items.filter((i) => i.kind === "user").length;
 
     await this.#adapter.submitPrompt(panel, prompt, signal);
 
     await pollUntil(
       async () => {
-        const snap = await this.#adapter.readSnapshot(panel);
+        const recovered = await this.#readSnapshotWithRecovery(panel, signal);
+        panel = recovered.panel;
+        const snap = recovered.snapshot;
         const userCount = snap.items.filter((i) => i.kind === "user").length;
         const status = deriveAgentStatus(snap);
         return userCount > prevUserCount || status.busy ? true : undefined;
@@ -317,8 +321,19 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
   }
 
   async #getStatus(signal?: AbortSignal): Promise<AgentPanelStatus> {
-    const panel = await this.#ensurePanelForTurn();
-    let snapshot = await this.#adapter.readSnapshot(panel);
+    let panel = await this.#ensurePanelForTurn();
+    let snapshot;
+    try {
+      ({ panel, snapshot } = await this.#readSnapshotWithRecovery(panel, signal));
+    } catch (error) {
+      if (isRecoverableExtensionSurfaceError(error) && this.#lastSnapshot) {
+        return deriveAgentStatus({
+          ...this.#lastSnapshot,
+          actionVariant: "stop",
+        });
+      }
+      throw error;
+    }
 
     // Side-panel extensions follow whichever tab is focused in Chrome and only
     // render permission prompts for that tab. Restore focus if it drifted.
@@ -333,7 +348,7 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
     ) {
       await this.#webAppPage.bringToFront();
       await delay(200, signal);
-      snapshot = await this.#adapter.readSnapshot(panel);
+      ({ panel, snapshot } = await this.#readSnapshotWithRecovery(panel, signal));
     }
     return deriveAgentStatus(snapshot);
   }
@@ -532,9 +547,13 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
         () => (window as unknown as { __sidePanelOpen?: Promise<void> }).__sidePanelOpen,
       );
 
-      return await this.#browser.waitForTarget((t) => this.#isSidePanelTarget(t, helper.target()), {
-        timeout: SURFACE_OPEN_TIMEOUT_MS,
-      });
+      const target = await this.#browser.waitForTarget(
+        (t) => this.#isSidePanelTarget(t, helper.target()),
+        {
+          timeout: SURFACE_OPEN_TIMEOUT_MS,
+        },
+      );
+      return target;
     } finally {
       await helper.close().catch(() => undefined);
       await webAppPage.bringToFront().catch(() => undefined);
@@ -644,17 +663,45 @@ class PuppeteerAgentExtensionController implements AgentExtensionController {
   }
 
   async #reopenPopupSurface(): Promise<Page> {
-    if (!this.#webAppPage || this.#webAppPage.isClosed()) {
-      throw new Error("Extension popup is not attached. Call openWebApp(url) first.");
-    }
-    const target = await this.#openOrFindRealSurface(this.#webAppPage);
+    return this.#recoverSurfacePage();
+  }
+
+  async #recoverSurfacePage(): Promise<Page> {
+    const openerPage =
+      this.#webAppPage && !this.#webAppPage.isClosed() ? this.#webAppPage : this.#anchorPage;
+    const target = await this.#openOrFindRealSurface(openerPage);
     const page = await target.asPage();
     if (!page) {
-      throw new Error("Extension popup target could not be attached as a Page.");
+      throw new Error("Extension UI target could not be attached as a Page.");
     }
     this.#panelPage = page;
-    this.#activeMode = "popup";
+    this.#activeMode = this.#surfaceKind === "popup" ? "popup" : "side-panel";
     return page;
+  }
+
+  async #readSnapshotWithRecovery(
+    panel: Page,
+    signal?: AbortSignal,
+  ): Promise<{ panel: Page; snapshot: NormalizedAgentPanelSnapshot }> {
+    let currentPanel = panel;
+    let lastError: unknown;
+    const deadline = Date.now() + SURFACE_RECOVERY_TIMEOUT_MS;
+    while (Date.now() <= deadline) {
+      try {
+        const snapshot = await this.#adapter.readSnapshot(currentPanel);
+        this.#lastSnapshot = snapshot;
+        return {
+          panel: currentPanel,
+          snapshot,
+        };
+      } catch (error) {
+        lastError = error;
+        if (!isRecoverableExtensionSurfaceError(error)) throw error;
+        currentPanel = await this.#recoverSurfacePage();
+        await delay(100, signal);
+      }
+    }
+    throw lastError;
   }
 }
 

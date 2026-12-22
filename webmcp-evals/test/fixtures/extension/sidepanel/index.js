@@ -11,6 +11,16 @@
 /** @type {Array<{ kind: "user" | "ai" | "error", text: string }>} */
 const items = [];
 let busy = false;
+const elements = {
+  attachedDomain: document.querySelector("#attached-domain"),
+  toolCount: document.querySelector("#tool-count"),
+  status: document.querySelector("#agent-status"),
+  lastAction: document.querySelector("#last-action"),
+  promptInput: document.querySelector("#prompt-input"),
+  sendPrompt: document.querySelector("#send-prompt"),
+  clearChat: document.querySelector("#clear-chat"),
+  messages: document.querySelector("#messages"),
+};
 
 const NUMBER_WORDS = {
   one: 1,
@@ -177,9 +187,68 @@ function planToolCalls(prompt, toolNames) {
   return chosen ? [{ name: chosen, inputArgs: {} }] : [];
 }
 
+function renderItems() {
+  if (!elements.messages) return;
+  elements.messages.replaceChildren();
+  if (items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "No prompts yet.";
+    elements.messages.append(empty);
+    return;
+  }
+
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = `message message-${item.kind}`;
+    row.textContent = item.text;
+    elements.messages.append(row);
+  }
+}
+
+async function renderPanel() {
+  const tab = await activeTab().catch(() => undefined);
+  const toolCount = await detectedToolCount();
+  if (elements.attachedDomain) {
+    elements.attachedDomain.textContent = tab?.url
+      ? (hostOf(tab.url) ?? "Unknown")
+      : "No active tab";
+  }
+  if (elements.toolCount) {
+    elements.toolCount.textContent =
+      toolCount === null ? "Checking..." : `${toolCount} tool${toolCount === 1 ? "" : "s"}`;
+  }
+  if (elements.status) {
+    const hasError = items.at(-1)?.kind === "error";
+    elements.status.textContent = hasError ? "Error" : busy ? "Busy" : "Idle";
+    elements.status.className = `stat-value ${
+      hasError ? "status-error" : busy ? "status-busy" : "status-idle"
+    }`;
+  }
+  if (elements.lastAction) {
+    const lastItem = items.at(-1);
+    elements.lastAction.textContent =
+      lastItem?.kind === "user"
+        ? "Prompt received"
+        : lastItem?.kind === "ai"
+          ? "Tool call completed"
+          : lastItem?.kind === "error"
+            ? "Prompt failed"
+            : "Waiting for input";
+  }
+  if (elements.sendPrompt instanceof HTMLButtonElement) {
+    elements.sendPrompt.disabled = busy;
+  }
+  if (elements.promptInput instanceof HTMLTextAreaElement) {
+    elements.promptInput.disabled = busy;
+  }
+  renderItems();
+}
+
 async function runPrompt(prompt) {
   items.push({ kind: "user", text: prompt });
   busy = true;
+  await renderPanel();
   try {
     const tab = await activeTab();
     if (!tab || tab.id === undefined) {
@@ -205,6 +274,7 @@ async function runPrompt(prompt) {
     items.push({ kind: "error", text: error instanceof Error ? error.message : String(error) });
   } finally {
     busy = false;
+    await renderPanel();
   }
 }
 
@@ -238,6 +308,40 @@ window.__AGENT_AUTOMATION__ = {
 
   startNewChat() {
     items.length = 0;
+    void renderPanel();
     return true;
   },
 };
+
+if (elements.sendPrompt instanceof HTMLButtonElement) {
+  elements.sendPrompt.addEventListener("click", () => {
+    const prompt =
+      elements.promptInput instanceof HTMLTextAreaElement ? elements.promptInput.value.trim() : "";
+    if (!prompt || busy) return;
+    if (elements.promptInput instanceof HTMLTextAreaElement) {
+      elements.promptInput.value = "";
+    }
+    void runPrompt(prompt);
+  });
+}
+
+if (elements.clearChat instanceof HTMLButtonElement) {
+  elements.clearChat.addEventListener("click", () => {
+    items.length = 0;
+    void renderPanel();
+  });
+}
+
+if (elements.promptInput instanceof HTMLTextAreaElement) {
+  elements.promptInput.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      elements.sendPrompt?.dispatchEvent(new MouseEvent("click"));
+    }
+  });
+}
+
+void renderPanel();
+setInterval(() => {
+  void renderPanel();
+}, 1000);
