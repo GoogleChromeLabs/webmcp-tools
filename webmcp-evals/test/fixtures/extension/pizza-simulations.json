@@ -1,0 +1,35 @@
+[
+  {
+    "name": "Set Pizza Style to BBQ",
+    "userMessage": "Set the pizza style to BBQ.",
+    "assertions": [
+      {
+        "type": "dom",
+        "selector": "html",
+        "expect": {
+          "attribute": {
+            "name": "style",
+            "value": {
+              "$contains": "--sauce: #5d4037"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "Add 10 Mushrooms",
+    "userMessage": "Add 10 mushrooms to the pizza.",
+    "assertions": [
+      {
+        "type": "dom",
+        "selector": ".topping[data-emoji='🍄']",
+        "expect": {
+          "count": {
+            "$gte": 10
+          }
+        }
+      }
+    ]
+  }
+]

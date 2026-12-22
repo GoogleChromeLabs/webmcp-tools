@@ -1,0 +1,57 @@
+[
+  {
+    "name": "Set Pizza Size for 5 People",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Set the pizza size for 5 people."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "set_pizza_size",
+        "arguments": {
+          "number_of_persons": 5
+        }
+      }
+    ]
+  },
+  {
+    "name": "Set Pizza Style to BBQ",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Set the pizza style to BBQ."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "set_pizza_style",
+        "arguments": {
+          "style": "BBQ"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Add 10 Mushrooms",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Add 10 mushrooms to the pizza."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "add_topping",
+        "arguments": {
+          "topping": "🍄",
+          "count": 10
+        }
+      }
+    ]
+  }
+]

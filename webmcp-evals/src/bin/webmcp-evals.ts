@@ -78,7 +78,7 @@ function addExtensionOptions(command: Command): Command {
     )
     .option(
       "--extension-panel-path <path>",
-      "Relative HTML path inside chrome-extension://<id>/ for the extension side panel (default: the manifest's side_panel.default_path, then sidepanel/index.html)",
+      "Relative HTML path inside chrome-extension://<id>/ for the extension UI surface (default: the manifest's side_panel.default_path, then action.default_popup, then sidepanel/index.html)",
     )
     .option(
       "--confirm-policy <policy>",

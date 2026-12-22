@@ -7,19 +7,20 @@ SPDX-License-Identifier: Apache-2.0
 
 Source of truth: [webmcp-evals/docs/extension-contract.md](https://github.com/GoogleChromeLabs/webmcp-tools/blob/main/webmcp-evals/docs/extension-contract.md). This file copies the parts that a custom extension needs, so that the skill also works offline. Keep the copies in sync.
 
-## Side-Panel Path
+## Extension UI Path
 
-`webmcp-evals` finds the extension's side-panel page in this order:
+`webmcp-evals` finds the extension UI page in this order:
 
 1. `--extension-panel-path <path>` (if provided),
 2. `manifest.json` → `side_panel.default_path`,
-3. `sidepanel/index.html`.
+3. `manifest.json` → `action.default_popup`,
+4. `sidepanel/index.html`.
 
-If Chrome cannot open the side panel, `webmcp-evals` opens this page in a background tab instead and prints a warning. The web page stays the active tab.
+`webmcp-evals` first tries to trigger the extension's real toolbar action. For side panels, it can also fall back to `chrome.sidePanel.open()` when attached to an existing Chrome over `--browser-url`. If Chrome cannot open the configured UI surface, `webmcp-evals` opens this page in a background tab instead and prints a warning. The web page stays the active tab.
 
 ## Custom Extensions: `window.__AGENT_AUTOMATION__`
 
-Any other Chrome extension agent, whatever UI framework it uses (React, Lit, Vue, Svelte, Shadow DOM, generated CSS class names), can work with `webmcp-evals --extension` by exposing `window.__AGENT_AUTOMATION__` on its side-panel page.
+Any other Chrome extension agent, whatever UI framework it uses (React, Lit, Vue, Svelte, Shadow DOM, generated CSS class names), can work with `webmcp-evals --extension` by exposing `window.__AGENT_AUTOMATION__` on the extension page that acts as its automation UI surface.
 
 `webmcp-evals` uses the bridge when `window.__AGENT_AUTOMATION__` is an object with a `getSnapshot` function. Otherwise it uses its built-in support, which works only for [`GoogleChromeLabs/webmcp-extension`](https://github.com/GoogleChromeLabs/webmcp-extension).
 
@@ -97,7 +98,7 @@ export interface WindowAgentAutomationBridge {
 ### Example Implementation
 
 ```ts
-// Inside your extension's side-panel entry point.
+// Inside your extension UI entry point.
 // Copy the TypeScript interface above into your extension so that
 // WindowAgentAutomationBridge is defined here.
 declare global {

@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "WebMCP Evals Popup Test Agent",
+  "description": "Deterministic scripted WebMCP agent that webmcp-evals drives through a popup as an unpacked extension.",
+  "version": "1.0.0",
+  "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_title": "WebMCP Evals Popup Test Agent",
+    "default_popup": "popup/index.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "run_at": "document_start",
+      "js": ["content.js"]
+    }
+  ]
+}

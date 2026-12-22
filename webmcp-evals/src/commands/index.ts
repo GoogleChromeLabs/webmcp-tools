@@ -165,7 +165,7 @@ export function resolveExtensionCliOptions(opts: Partial<CommandOptions>): Exten
       opts.turnTimeout)
   ) {
     throw new Error(
-      "--extension <id-or-name-or-path> is required when passing extension browser options (--browser-url, --user-data-dir, --headless, --extension-panel-path, --confirm-policy, --turn-timeout).",
+      "--extension <id-or-name-or-path> is required when passing extension browser options (--browser-url, --user-data-dir, --headless, --extension-panel-path, --confirm-policy, --turn-timeout). The path option applies to side panels, popups, or other extension UI pages.",
     );
   }
   if (opts.browserUrl && opts.headless) {
