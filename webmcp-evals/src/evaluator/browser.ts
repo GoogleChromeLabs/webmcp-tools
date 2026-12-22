@@ -99,6 +99,16 @@ function matchesDeclarativeTool(
   );
 }
 
+function mainFrameTools(page: BrowserPage): WebMCPTool[] {
+  const tools = page.webmcp.tools() || [];
+  const mainFrame = typeof page.mainFrame === "function" ? page.mainFrame() : undefined;
+  if (!mainFrame) return tools;
+  // TODO(https://github.com/webmachinelearning/webmcp/issues/255): Revisit
+  // cross-frame tool composition once the spec settles frame scoping and
+  // opt-in (see also #389 and #391).
+  return tools.filter((tool) => tool.frame === undefined || tool.frame === mainFrame);
+}
+
 export class BrowserToolRegistry implements ToolRegistry {
   private currentTools: Tool[] = [];
   private browserConsoleErrors: BrowserConsoleError[] = [];
@@ -111,7 +121,7 @@ export class BrowserToolRegistry implements ToolRegistry {
   constructor(private page: BrowserPage) {}
 
   getCurrentTools(): Tool[] {
-    const rawTools = this.page.webmcp.tools() || [];
+    const rawTools = mainFrameTools(this.page);
     this.currentTools = mapRawBrowserToolsToConfig(rawTools);
     return [...this.currentTools];
   }
@@ -322,7 +332,7 @@ export class BrowserToolRegistry implements ToolRegistry {
     options?: ExecuteToolOptions,
   ): Promise<BrowserToolExecutionOutcome> {
     try {
-      const tools = this.page.webmcp.tools() || [];
+      const tools = mainFrameTools(this.page);
       const tool = tools.find((t) => t.name === name);
       if (!tool) {
         return { success: false, error: `no tool named "${name}" was found` };

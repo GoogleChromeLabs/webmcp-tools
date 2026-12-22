@@ -1432,4 +1432,60 @@ describe("BrowserToolRegistry", () => {
       assert.strictEqual(getEventListeners(closeSignal.signal, "abort").length, 0);
     });
   });
+
+  describe("main-frame scoping", () => {
+    it("only exposes and executes top-level mainFrame tools when duplicate names exist across frames", async () => {
+      const mainFrame = { url: () => "https://example.com/" };
+      const childFrame = { url: () => "https://example.com/child" };
+      const executed: string[] = [];
+      const childTool = {
+        name: "update",
+        description: "Update child",
+        inputSchema: { type: "object", properties: { childId: { type: "string" } } },
+        frame: childFrame,
+        execute: async (args: Record<string, unknown>) => {
+          executed.push(`child:${JSON.stringify(args)}`);
+          return { status: "Completed", result: "child-ok" };
+        },
+      };
+      const topTool = {
+        name: "update",
+        description: "Update top",
+        inputSchema: { type: "object", properties: { topId: { type: "string" } } },
+        frame: mainFrame,
+        execute: async (args: Record<string, unknown>) => {
+          executed.push(`top:${JSON.stringify(args)}`);
+          return { status: "Completed", result: "top-ok" };
+        },
+      };
+      const iframeOnlyTool = {
+        name: "iframe_only",
+        description: "Child only",
+        inputSchema: { type: "object", properties: {} },
+        frame: childFrame,
+        execute: async () => ({ status: "Completed", result: "iframe-ok" }),
+      };
+
+      const page = {
+        mainFrame: () => mainFrame,
+        webmcp: {
+          tools: () => [childTool, topTool, iframeOnlyTool],
+        },
+        evaluate: async () => "complete",
+      };
+
+      const registry = new BrowserToolRegistry(page as unknown as BrowserPage);
+      const declared = registry.getCurrentTools();
+      assert.strictEqual(declared.length, 1);
+      assert.strictEqual(declared[0].functionName, "update");
+      assert.strictEqual(declared[0].description, "Update top");
+
+      const topResult = await registry.executeToolChecked("update", { topId: "t-1" });
+      assert.strictEqual(topResult.success, true);
+      assert.deepStrictEqual(executed, ['top:{"topId":"t-1"}']);
+
+      const iframeResult = await registry.executeToolChecked("iframe_only", {});
+      assert.strictEqual(iframeResult.success, false);
+    });
+  });
 });
