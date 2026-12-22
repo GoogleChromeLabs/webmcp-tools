@@ -16,6 +16,7 @@ const elements = {
   toolCount: document.querySelector("#tool-count"),
   status: document.querySelector("#agent-status"),
   lastAction: document.querySelector("#last-action"),
+  promptForm: document.querySelector("#prompt-form"),
   promptInput: document.querySelector("#prompt-input"),
   sendPrompt: document.querySelector("#send-prompt"),
   clearChat: document.querySelector("#clear-chat"),
@@ -278,6 +279,17 @@ async function runPrompt(prompt) {
   }
 }
 
+function queuePrompt(prompt) {
+  if (
+    !(elements.promptInput instanceof HTMLTextAreaElement) ||
+    !(elements.promptForm instanceof HTMLFormElement)
+  ) {
+    return;
+  }
+  elements.promptInput.value = prompt;
+  elements.promptForm.requestSubmit();
+}
+
 async function detectedToolCount() {
   const tab = await activeTab().catch(() => undefined);
   if (!tab || tab.id === undefined) return null;
@@ -303,7 +315,7 @@ window.__AGENT_AUTOMATION__ = {
   },
 
   sendPrompt(prompt) {
-    void runPrompt(prompt);
+    queuePrompt(prompt);
   },
 
   startNewChat() {
@@ -313,8 +325,9 @@ window.__AGENT_AUTOMATION__ = {
   },
 };
 
-if (elements.sendPrompt instanceof HTMLButtonElement) {
-  elements.sendPrompt.addEventListener("click", () => {
+if (elements.promptForm instanceof HTMLFormElement) {
+  elements.promptForm.addEventListener("submit", (event) => {
+    event.preventDefault();
     const prompt =
       elements.promptInput instanceof HTMLTextAreaElement ? elements.promptInput.value.trim() : "";
     if (!prompt || busy) return;
@@ -336,7 +349,7 @@ if (elements.promptInput instanceof HTMLTextAreaElement) {
   elements.promptInput.addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
-      elements.sendPrompt?.dispatchEvent(new MouseEvent("click"));
+      queuePrompt(elements.promptInput.value);
     }
   });
 }

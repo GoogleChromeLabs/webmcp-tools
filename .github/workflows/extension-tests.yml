@@ -45,6 +45,7 @@ jobs:
         env:
           BASE_URL: http://localhost:3000/demos
           CHROME_CHANNEL: chrome
+          HEADLESS: "true"
           CI: "true"
         run: |
           ./run_extension.sh all -v
