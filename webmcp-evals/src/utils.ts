@@ -92,7 +92,13 @@ export function matchUnorderedGroup(
   startIndex: number,
 ): MatchResult {
   if (!hasNestedCalls(nodes)) {
-    return matchSimpleUnorderedGroup(nodes, executions, startIndex);
+    // Retry with fewer actuals so a skipped optional doesn't consume the next one.
+    const requiredCount = countExpectedCalls(nodes);
+    for (let poolSize = nodes.length; poolSize >= requiredCount; poolSize--) {
+      const result = matchSimpleUnorderedGroup(nodes, executions, startIndex, poolSize);
+      if (result.matches) return result;
+    }
+    return matchSimpleUnorderedGroup(nodes, executions, startIndex, nodes.length);
   }
 
   const poolSize = countExpectedCalls(nodes);
@@ -103,12 +109,10 @@ function matchSimpleUnorderedGroup(
   nodes: ExpectedCallNode[],
   executions: ToolCall[],
   startIndex: number,
+  poolSize: number,
 ): MatchResult {
   const expectedNodesCount = nodes.length;
-  const executionPoolSize = Math.max(
-    0,
-    Math.min(expectedNodesCount, executions.length - startIndex),
-  );
+  const executionPoolSize = Math.max(0, Math.min(poolSize, executions.length - startIndex));
 
   // Create bipartite graph of expected indices mapping to all potentially matching actual executions
   const adjacencyList: number[][] = [];
@@ -212,7 +216,7 @@ function matchSimpleUnorderedGroup(
 
   return {
     matches: allMatched,
-    consumed: expectedNodesCount,
+    consumed: poolSize,
     mappedResults,
   };
 }
