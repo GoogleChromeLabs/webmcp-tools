@@ -21,7 +21,7 @@ import {
   TrajectoryStep,
 } from "../types/evals.js";
 import { Tool, ToolCall } from "../types/tools.js";
-import { createStepLimitCondition } from "../evaluator/agentRunner.js";
+import { createStepLimitCondition, executeBrowserTool } from "../evaluator/agentRunner.js";
 import { BrowserToolRegistry } from "../evaluator/browser.js";
 import { mapJsonSchemaToAiToolsWithDiagnostics } from "../evaluator/mappers.js";
 import { getOpenAIResponsesProviderOptions } from "../evaluator/models.js";
@@ -49,6 +49,8 @@ export type AgentTurnRequest = {
   systemPrompt?: string;
   /** Cap on tool-calling steps within this one turn. */
   maxSteps: number;
+  /** Per-invocation limit for authored browser turns. Simulations have a conversation budget. */
+  toolTimeoutMs?: number;
   /**
    * Requests cancellation of the model call and between-step tool settling when
    * the conversation's wall-clock budget expires. The signal is not forwarded to
@@ -127,10 +129,12 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<AgentTurn
       for (const key of Object.keys(executableTools)) delete executableTools[key];
       const { aiTools, toolsWithProjections } = mapJsonSchemaToAiToolsWithDiagnostics(
         tools,
-        // Deliberately no abort signal here: aborting the model prevents
-        // further agent work while letting any in-flight attempt stay `pending`
-        // in case metrics instead of settling as a protocol `error`.
-        (fnName, args) => registry.executeTool(fnName, args),
+        // Only authored browser turns request a per-tool deadline. Keep the
+        // simulation budget and its pending-attempt policy independent.
+        (fnName, args) =>
+          request.toolTimeoutMs === undefined
+            ? registry.executeTool(fnName, args)
+            : executeBrowserTool(registry, fnName, args, request.toolTimeoutMs),
       );
       Object.assign(executableTools, aiTools);
       return toolsWithProjections;

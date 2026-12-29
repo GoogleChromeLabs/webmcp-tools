@@ -7,7 +7,7 @@ import * as assert from "node:assert";
 import { describe, it } from "node:test";
 import * as ai from "ai";
 import { MockLanguageModelV3 } from "ai/test";
-import { runBrowserEval, runLocalEval } from "../evaluator/agentRunner.js";
+import { executeBrowserTool, runBrowserEval, runLocalEval } from "../evaluator/agentRunner.js";
 import { DEFAULT_SETTLE_TIMEOUT_MS } from "../evaluator/browser.js";
 import { MockResolver } from "../evaluator/mockResolver.js";
 import {
@@ -15,6 +15,7 @@ import {
   type SettleToolsOptions,
   type ToolRegistry,
 } from "../evaluator/toolRegistry.js";
+import { runAgentTurn } from "../simulate/agentTurn.js";
 import type { Eval } from "../types/evals.js";
 import type { Tool } from "../types/tools.js";
 
@@ -778,5 +779,157 @@ describe("agentRunner", () => {
         totalTokens: 50,
       });
     });
+  });
+});
+
+describe("executeBrowserTool", () => {
+  for (const mode of ["single", "turns"] as const) {
+    it(`forwards a timeout result through the real ${mode} SDK loop`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      let entered!: (signal: AbortSignal) => void;
+      const started = new Promise<AbortSignal>((resolve) => {
+        entered = resolve;
+      });
+      const registry: ToolRegistry = {
+        getCurrentTools: () => [
+          { functionName: "slow", description: "Wait", parameters: { type: "object" } },
+        ],
+        executeTool: (_name, _args, options) => {
+          if (!options?.signal) throw new Error("missing signal");
+          entered(options.signal);
+          return new Promise(() => {});
+        },
+      };
+      let generations = 0;
+      let nextPrompt = "";
+      const model = new MockLanguageModelV3({
+        doGenerate: async (options) => {
+          if (generations++ === 0) {
+            return {
+              content: [{ type: "tool-call", toolName: "slow", toolCallId: "t", input: "{}" }],
+              finishReason: { unified: "tool-calls", raw: "tool_calls" },
+              usage: usage(1, 1),
+              warnings: [],
+            };
+          }
+          nextPrompt = JSON.stringify(options.prompt);
+          return {
+            content: [{ type: "text", text: "Could not complete." }],
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: usage(1, 1),
+            warnings: [],
+          };
+        },
+      });
+      const run =
+        mode === "single"
+          ? runBrowserEval(
+              {
+                name: "timeout",
+                messages: [{ role: "user", type: "message", content: "Wait." }],
+                expectedCall: null,
+              },
+              registry,
+              { model, maxSteps: 2, timeoutMs: 42 },
+            )
+          : runAgentTurn({
+              messages: [{ role: "user", content: "Wait." }],
+              registry,
+              model,
+              maxSteps: 2,
+              toolTimeoutMs: 42,
+            });
+      const signal = await Promise.race([
+        started,
+        run.then(() => {
+          throw new Error("tool never started");
+        }),
+      ]);
+      assert.strictEqual(signal.aborted, false);
+      t.mock.timers.tick(42);
+      const result = await run;
+      assert.strictEqual(result.error, undefined);
+      assert.strictEqual(signal.aborted, true);
+      assert.match(nextPrompt, /timed out after 42 ms/);
+    });
+  }
+
+  it("returns a model-visible error and cancels only the timed-out invocation", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const signals: AbortSignal[] = [];
+    const registry: ToolRegistry = {
+      getCurrentTools: () => [],
+      executeTool: async (name, _args, options) => {
+        assert.ok(options?.signal);
+        signals.push(options.signal);
+        return name === "slow" ? new Promise(() => {}) : { ok: true };
+      },
+    };
+    const slow = executeBrowserTool(registry, "slow", {}, 25);
+    assert.deepStrictEqual(await executeBrowserTool(registry, "fast", {}, 25), { ok: true });
+    t.mock.timers.tick(24);
+    assert.strictEqual(signals[0].aborted, false);
+    t.mock.timers.tick(1);
+    assert.deepStrictEqual(await slow, { error: 'Tool "slow" timed out after 25 ms.' });
+    assert.deepStrictEqual(
+      signals.map((s) => s.aborted),
+      [true, false],
+    );
+  });
+
+  it("uses the default deadline when a browser caller supplies no timeout", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const registry: ToolRegistry = {
+      getCurrentTools: () => [],
+      executeTool: () => new Promise(() => {}),
+    };
+    const slow = executeBrowserTool(registry, "slow", {});
+    t.mock.timers.tick(30_000);
+    assert.deepStrictEqual(await slow, { error: 'Tool "slow" timed out after 30000 ms.' });
+  });
+
+  it("preserves unexpected registry exceptions, including unrelated TimeoutError-named errors", async () => {
+    const registry: ToolRegistry = {
+      getCurrentTools: () => [],
+      executeTool: async (name) => {
+        if (name === "dom-timeout") {
+          const err = new Error("DOM operation timed out");
+          err.name = "TimeoutError";
+          throw err;
+        }
+        throw new Error("provider disconnected");
+      },
+    };
+    await assert.rejects(executeBrowserTool(registry, "read", {}, 500), /provider disconnected/);
+    await assert.rejects(
+      executeBrowserTool(registry, "dom-timeout", {}, 500),
+      /DOM operation timed out/,
+    );
+  });
+
+  it("preserves falsy return values and ignores late settlement after timeout", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let rejectLate!: (err: Error) => void;
+    const registry: ToolRegistry = {
+      getCurrentTools: () => [],
+      executeTool: (name) => {
+        if (name === "bool") return Promise.resolve(false);
+        if (name === "zero") return Promise.resolve(0);
+        if (name === "nil") return Promise.resolve(null);
+        return new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        });
+      },
+    };
+    assert.strictEqual(await executeBrowserTool(registry, "bool", {}, 50), false);
+    assert.strictEqual(await executeBrowserTool(registry, "zero", {}, 50), 0);
+    assert.strictEqual(await executeBrowserTool(registry, "nil", {}, 50), null);
+
+    const timedOut = executeBrowserTool(registry, "late", {}, 20);
+    t.mock.timers.tick(20);
+    assert.deepStrictEqual(await timedOut, { error: 'Tool "late" timed out after 20 ms.' });
+    // Late rejection must be swallowed cleanly by withTimeout without unhandledRejection.
+    rejectLate(new Error("late failure"));
+    await Promise.resolve();
   });
 });

@@ -862,12 +862,13 @@ describe("browser turns unit (fake browser, no Chrome required)", () => {
 
     const results = await executeInBrowserEvals(
       [test],
-      baseConfig("https://example.test"),
+      { ...baseConfig("https://example.test"), timeoutMs: 4321 },
       undefined,
       {
         launchBrowser: async () => browser,
         runBrowserCase: forbidLegacyBrowserCase(),
         runAgentTurn: async (request) => {
+          assert.strictEqual(request.toolTimeoutMs, 4321);
           seenHistories.push(request.messages.length);
           return runner(request);
         },
