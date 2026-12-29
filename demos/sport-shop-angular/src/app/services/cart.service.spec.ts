@@ -30,7 +30,7 @@ describe('CartService', () => {
       clear: vi.fn(() => { Object.keys(storage).forEach(key => delete storage[key]); }),
       removeItem: vi.fn((key: string) => { delete storage[key]; }),
       length: 0,
-      key: vi.fn((index: number) => null)
+      key: vi.fn((_index: number) => null)
     };
     vi.stubGlobal('localStorage', localStorageMock);
     

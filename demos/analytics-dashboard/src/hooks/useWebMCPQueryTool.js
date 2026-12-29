@@ -11,30 +11,19 @@ import { useWebMCP } from "use-webmcp-tool";
 export default function useWebMCPQueryTool(executeQueryRef) {
   useWebMCP({
     name: "query",
-    description: `Query the server logs. Sets all filters and visualization in one atomic call — every parameter is always applied together, so no stale state can carry over from a previous query.
-
-FILTERS (all optional — omit or pass null to leave unfiltered):
-  status     — HTTP status code: '200' | '201' | '301' | '304' | '401' | '403' | '404' | '500'
-  method     — HTTP verb: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD' | 'OPTIONS'
-  pathSearch — substring matched against the request URL path, e.g. '/api'
-  dateFrom   — start date inclusive, YYYY-MM-DD (resolve "last week", "yesterday", etc. before calling)
-  dateTo     — end date inclusive, YYYY-MM-DD
-
-AGGREGATION (required):
-  groupBy — dimension to group by: 'date' | 'status' | 'method' | 'path' | 'country' | 'user_agent'
-  measure — metric to compute:    'count' (requests) | 'bytes' (bandwidth) | 'unique_ips'
-
-CHART (required):
-  chartType — 'line' (trends over time, best with groupBy=date) | 'bar_vertical' | 'bar_horizontal' | 'table' (raw rows, groupBy/measure ignored)`,
+    description:
+      "Query the server logs, applying all filters and visualization in one atomic call so no stale state carries over from a previous query. Omit optional filter parameters to leave them unfiltered; resolve relative dates (e.g. 'last week', 'yesterday') to YYYY-MM-DD before calling.",
     inputSchema: {
       type: "object",
       properties: {
         status: {
           type: "string",
+          enum: ["200", "201", "301", "304", "401", "403", "404", "500"],
           description: "HTTP status filter. Omit for no filter.",
         },
         method: {
           type: "string",
+          enum: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
           description: "HTTP method filter. Omit for no filter.",
         },
         pathSearch: {

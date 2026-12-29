@@ -33,6 +33,7 @@ updates:
   # Demo applications
   - package-ecosystem: "npm"
     directories:
+      - "/demos"
       - "/demos/*"
     schedule:
       interval: "weekly"

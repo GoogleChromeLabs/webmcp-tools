@@ -59,7 +59,10 @@ export default function Booking() {
     e.preventDefault();
 
     const isValid = validate();
-    const nativeEvent = e.nativeEvent as any;
+    const nativeEvent = e.nativeEvent as Event & {
+      agentInvoked?: boolean;
+      respondWith?: (response: unknown) => void;
+    };
 
     if (!isValid) {
       if (nativeEvent.agentInvoked && nativeEvent.respondWith) {

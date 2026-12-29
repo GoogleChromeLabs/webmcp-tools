@@ -4,6 +4,7 @@
  */
 
 import js from '@eslint/js'
+import webmcp from '@swissspidy/eslint-plugin-webmcp'
 import globals from 'globals'
 import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
@@ -17,6 +18,7 @@ export default defineConfig([
       js.configs.recommended,
       reactHooks.configs.flat.recommended,
       reactRefresh.configs.vite,
+      webmcp.configs.recommended,
     ],
     languageOptions: {
       globals: globals.browser,

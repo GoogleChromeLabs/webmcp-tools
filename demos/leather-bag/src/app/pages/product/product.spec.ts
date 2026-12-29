@@ -33,7 +33,7 @@ describe('ProductComponent', () => {
   beforeEach(async () => {
     productSubject = new Subject<Product | undefined>();
     const mockProductService = {
-      getProductBySlug: (slug: string) => productSubject.asObservable(),
+      getProductBySlug: (_slug: string) => productSubject.asObservable(),
     };
 
     TestBed.configureTestingModule({
