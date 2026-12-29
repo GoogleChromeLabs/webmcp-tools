@@ -29,7 +29,7 @@ document.modelContext.registerTool({
       time: {
         type: 'string',
         description: "The start time of the show in 12-hour format with AM/PM (e.g., '8:30 PM').",
-        pattern: '^[1-12]:[0-5][0-9] (AM|PM)$',
+        pattern: '^(1[0-2]|[1-9]):[0-5][0-9] (AM|PM)$',
       },
     },
     required: ['movie_id', 'date', 'time'],
