@@ -261,6 +261,31 @@ describe("buildSystemPrompt and formatToolDescription", () => {
     assert.match(full, /consequential/);
     assert.match(full, /untrusted third-party content/);
   });
+
+  it("reads the spec's effectHint and outputTrustHint like the booleans they replaced", () => {
+    assert.strictEqual(
+      formatToolDescription("Reserve room.", {
+        effectHint: "consequential",
+        outputTrustHint: "untrusted",
+      }),
+      formatToolDescription("Reserve room.", {
+        consequentialHint: true,
+        untrustedContentHint: true,
+      }),
+    );
+    assert.strictEqual(
+      formatToolDescription("Search hotels.", { effectHint: "none" }),
+      "Search hotels. [read-only]",
+    );
+    assert.strictEqual(
+      formatToolDescription("Edit note.", { effectHint: "modifies" }),
+      "Edit note.",
+    );
+    assert.strictEqual(
+      formatToolDescription("Edit note.", { effectHint: "unknown", outputTrustHint: "trusted" }),
+      "Edit note.",
+    );
+  });
 });
 
 describe("executeLocalEvals concurrency and case options", () => {

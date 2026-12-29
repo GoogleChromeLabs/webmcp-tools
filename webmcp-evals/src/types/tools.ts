@@ -4,6 +4,11 @@
  */
 
 export type ToolAnnotations = {
+  /** The spec's hints (webmachinelearning/webmcp#407). */
+  effectHint?: "unknown" | "none" | "modifies" | "consequential";
+  outputTrustHint?: "unknown" | "trusted" | "untrusted";
+  audienceHint?: "unknown" | "user" | "developer";
+  /** The booleans that #407 replaced, still read. */
   readOnlyHint?: boolean;
   consequentialHint?: boolean;
   untrustedContentHint?: boolean;
