@@ -469,6 +469,27 @@ describe("optional tool calls", () => {
     assert.strictEqual(results[0].outcome, "pass");
   });
 
+  it("does not consume the next call when a simple unordered group skips an optional", () => {
+    const expected: ExpectedCallNode[] = [
+      {
+        unordered: [{ functionName: "search" }, { functionName: "get_summary", optional: true }],
+      },
+      { functionName: "checkout" },
+    ];
+    const actual: ToolCall[] = [
+      { functionName: "search", args: {} },
+      { functionName: "checkout", args: {} },
+    ];
+    const results = evaluateExecutionTrajectory(expected, actual);
+    assert.deepStrictEqual(
+      results.map((r) => [(r.expected as any)?.functionName, r.outcome]),
+      [
+        ["search", "pass"],
+        ["checkout", "pass"],
+      ],
+    );
+  });
+
   it("matches an optional inside a simple unordered group when the model emits it", () => {
     // Same expected, actual now includes the optional.
     const expected: ExpectedCallNode[] = [
