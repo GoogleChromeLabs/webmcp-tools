@@ -158,11 +158,16 @@ function sharePizza(agentInvoked = false) {
   url.search = params.toString();
   const shareUrl = url.toString();
 
-  navigator.clipboard.writeText(shareUrl).then(() => {
-    if (!agentInvoked) {
-      alert('Link copied to clipboard!');
-    }
-  });
+  navigator.clipboard
+    ?.writeText(shareUrl)
+    .then(() => {
+      if (!agentInvoked) {
+        alert('Link copied to clipboard!');
+      }
+    })
+    .catch((e) => {
+      console.warn('Failed to copy share URL to clipboard', e);
+    });
 
   return shareUrl;
 }
@@ -367,7 +372,7 @@ if (document.modelContext) {
     name: 'share_pizza',
     description: 'Get a shareable URL for the current pizza creation',
     execute: () => {
-      const url = sharePizza();
+      const url = sharePizza(true);
       return `Share URL: ${url}`;
     },
   }, toolOptions);
