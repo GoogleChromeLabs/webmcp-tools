@@ -318,6 +318,48 @@ describe("mappers", () => {
   });
 
   describe("mapRawBrowserToolsToConfig", () => {
+    it("formats Puppeteer's CDP annotation keys like the same static tool", () => {
+      for (const [wire, hint] of [
+        ["readOnly", "readOnlyHint"],
+        ["consequential", "consequentialHint"],
+        ["untrustedContent", "untrustedContentHint"],
+      ] as const) {
+        const spec = { name: "sample", description: "A sample", inputSchema: { type: "object" } };
+        const raw = Object.freeze({ [wire]: true });
+        const [live] = mapRawBrowserToolsToConfig([
+          { ...spec, annotations: raw } as unknown as WebMCPTool,
+        ]);
+        const [local] = mapToolSchemaEntriesToTools([{ ...spec, annotations: { [hint]: true } }]);
+        assert.notStrictEqual(local.description, spec.description);
+        assert.strictEqual(live.description, local.description);
+        assert.deepStrictEqual(live.annotations, local.annotations);
+        assert.deepStrictEqual(raw, { [wire]: true });
+      }
+    });
+
+    it("preserves explicit false values, existing hints and unrelated fields", () => {
+      const [live] = mapRawBrowserToolsToConfig([
+        {
+          name: "sample",
+          description: "A sample",
+          annotations: {
+            readOnly: true,
+            readOnlyHint: false,
+            consequential: false,
+            untrustedContent: false,
+            autosubmit: true,
+          },
+        } as unknown as WebMCPTool,
+      ]);
+      assert.strictEqual(live.description, "A sample");
+      assert.deepStrictEqual(live.annotations, {
+        readOnlyHint: false,
+        consequentialHint: false,
+        untrustedContentHint: false,
+        autosubmit: true,
+      });
+    });
+
     it("should map raw browser tools", () => {
       const rawTools = [
         {

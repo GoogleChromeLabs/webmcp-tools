@@ -306,6 +306,18 @@ export function collectSchemaProjectionsFromResults(results: {
     .sort((a, b) => a.functionName.localeCompare(b.functionName));
 }
 
+/** Puppeteer exposes CDP names. Static tools and the prompt formatter use WebMCP hints. */
+function normalizeBrowserAnnotations(
+  raw: WebMCPTool["annotations"] & (ToolAnnotations | undefined),
+): ToolAnnotations | undefined {
+  if (!raw) return undefined;
+  const { readOnly, consequential, untrustedContent, ...annotations } = raw;
+  if (readOnly !== undefined) annotations.readOnlyHint ??= readOnly;
+  if (consequential !== undefined) annotations.consequentialHint ??= consequential;
+  if (untrustedContent !== undefined) annotations.untrustedContentHint ??= untrustedContent;
+  return annotations;
+}
+
 /**
  * Normalizes raw tool configurations dynamically fetched from the browser loop.
  *
@@ -314,7 +326,7 @@ export function collectSchemaProjectionsFromResults(results: {
  */
 export function mapRawBrowserToolsToConfig(rawTools: WebMCPTool[]): Tool[] {
   return rawTools.map((t) => {
-    const annotations = t.annotations as ToolAnnotations | undefined;
+    const annotations = normalizeBrowserAnnotations(t.annotations);
     const withOutput = t as WebMCPTool & { outputSchema?: object | null };
     return {
       description: formatToolDescription(t.description, annotations),
