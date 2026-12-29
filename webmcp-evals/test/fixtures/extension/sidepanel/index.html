@@ -1,0 +1,261 @@
+<!--
+  Copyright 2026 Google LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>WebMCP Evals Test Agent</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: "Google Sans", Roboto, "Helvetica Neue", Arial, sans-serif;
+        --md-sys-color-primary: #1a73e8;
+        --md-sys-color-primary-container: #d3e3fd;
+        --md-sys-color-on-primary: #ffffff;
+        --md-sys-color-surface: #ffffff;
+        --md-sys-color-surface-container: #f8f9fa;
+        --md-sys-color-surface-container-high: #f1f3f4;
+        --md-sys-color-outline: #dadce0;
+        --md-sys-color-outline-variant: #e8eaed;
+        --md-sys-color-on-surface: #202124;
+        --md-sys-color-on-surface-variant: #5f6368;
+        --md-sys-color-success: #188038;
+        --md-sys-color-warning: #ea8600;
+        --md-sys-color-error: #d93025;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--md-sys-color-surface-container);
+        color: var(--md-sys-color-on-surface);
+      }
+
+      .panel {
+        display: grid;
+        gap: 12px;
+        padding: 16px;
+      }
+
+      .card {
+        background: var(--md-sys-color-surface);
+        border: 1px solid var(--md-sys-color-outline-variant);
+        border-radius: 16px;
+        box-shadow:
+          0 1px 2px rgba(60, 64, 67, 0.16),
+          0 1px 3px 1px rgba(60, 64, 67, 0.08);
+      }
+
+      .hero {
+        padding: 16px;
+        background: linear-gradient(
+          180deg,
+          var(--md-sys-color-primary-container) 0%,
+          rgba(211, 227, 253, 0.45) 100%
+        );
+      }
+
+      .hero h1 {
+        margin: 0 0 6px;
+        font-size: 16px;
+        font-weight: 600;
+      }
+
+      .hero p {
+        margin: 0;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--md-sys-color-on-surface-variant);
+      }
+
+      .stats {
+        display: grid;
+        gap: 10px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        padding: 0 16px 16px;
+      }
+
+      .stat {
+        padding: 12px;
+      }
+
+      .stat-label {
+        display: block;
+        margin-bottom: 6px;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--md-sys-color-on-surface-variant);
+      }
+
+      .stat-value {
+        font-size: 14px;
+        font-weight: 600;
+        word-break: break-word;
+      }
+
+      .status-idle {
+        color: var(--md-sys-color-success);
+      }
+
+      .status-busy {
+        color: var(--md-sys-color-warning);
+      }
+
+      .status-error {
+        color: var(--md-sys-color-error);
+      }
+
+      .composer {
+        display: grid;
+        gap: 10px;
+        padding: 16px;
+      }
+
+      .composer-form {
+        display: grid;
+        gap: 10px;
+      }
+
+      .composer textarea {
+        min-height: 92px;
+        resize: vertical;
+        padding: 12px;
+        border-radius: 16px;
+        border: 1px solid var(--md-sys-color-outline);
+        background: var(--md-sys-color-surface);
+        color: var(--md-sys-color-on-surface);
+        font: inherit;
+        box-sizing: border-box;
+      }
+
+      .composer textarea:focus {
+        outline: 2px solid rgba(26, 115, 232, 0.18);
+        border-color: var(--md-sys-color-primary);
+      }
+
+      .composer-actions {
+        display: flex;
+        gap: 10px;
+      }
+
+      .composer button {
+        appearance: none;
+        border: 0;
+        border-radius: 999px;
+        padding: 10px 18px;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+        background: var(--md-sys-color-primary);
+        color: var(--md-sys-color-on-primary);
+        box-shadow: 0 1px 2px rgba(26, 115, 232, 0.3);
+      }
+
+      .composer button.secondary {
+        background: var(--md-sys-color-surface);
+        color: var(--md-sys-color-primary);
+        border: 1px solid var(--md-sys-color-outline);
+        box-shadow: none;
+      }
+
+      .composer button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+
+      .messages {
+        padding: 16px;
+      }
+
+      .messages h2 {
+        margin: 0 0 10px;
+        font-size: 13px;
+      }
+
+      .messages-list {
+        display: grid;
+        gap: 8px;
+      }
+
+      .message {
+        padding: 10px 12px;
+        border-radius: 14px;
+        background: var(--md-sys-color-surface-container-high);
+        white-space: pre-wrap;
+        line-height: 1.45;
+        font-size: 12px;
+      }
+
+      .message-user {
+        border-left: 3px solid var(--md-sys-color-primary);
+      }
+
+      .message-ai {
+        border-left: 3px solid var(--md-sys-color-success);
+      }
+
+      .message-error {
+        border-left: 3px solid var(--md-sys-color-error);
+      }
+
+      .empty {
+        color: var(--md-sys-color-on-surface-variant);
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="panel">
+      <section class="card hero">
+        <h1>WebMCP Evals Test Agent</h1>
+        <p>
+          This fixture side panel is expected to attach to the active tab, detect WebMCP tools,
+          accept a prompt, and show a short conversation history while the eval harness drives it.
+        </p>
+      </section>
+
+      <section class="stats">
+        <article class="card stat">
+          <span class="stat-label">Attached Tab</span>
+          <div class="stat-value" id="attached-domain">Waiting for a tab...</div>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Detected Tools</span>
+          <div class="stat-value" id="tool-count">Checking...</div>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Status</span>
+          <div class="stat-value" id="agent-status">Idle</div>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Last Action</span>
+          <div class="stat-value" id="last-action">None yet</div>
+        </article>
+      </section>
+
+      <section class="card composer">
+        <form class="composer-form" id="prompt-form">
+          <textarea
+            id="prompt-input"
+            placeholder="Type a prompt to manually exercise the fixture agent against the active tab."
+          ></textarea>
+          <div class="composer-actions">
+            <button id="send-prompt" type="submit">Send Prompt</button>
+            <button id="clear-chat" class="secondary" type="button">Clear Chat</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card messages">
+        <h2>Conversation</h2>
+        <div class="messages-list" id="messages">
+          <div class="empty">No prompts yet.</div>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="index.js"></script>
+  </body>
+</html>

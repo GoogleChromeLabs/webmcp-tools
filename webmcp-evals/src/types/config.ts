@@ -60,9 +60,10 @@ export type ExtensionConfigOptions = {
    */
   headless?: boolean;
   /**
-   * Relative HTML path of the extension's side panel or UI page inside
-   * `chrome-extension://<id>/` (defaults to manifest `side_panel.default_path`,
-   * then `sidepanel/index.html`).
+   * Relative HTML path of the extension UI surface inside
+   * `chrome-extension://<id>/` (defaults to manifest
+   * `side_panel.default_path`, then `action.default_popup`, then
+   * `sidepanel/index.html`).
    */
   extensionPanelPath?: string;
   /**

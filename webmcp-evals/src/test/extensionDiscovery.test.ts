@@ -15,26 +15,30 @@ import {
   isExtensionId,
   matchInstalledExtension,
   type DiscoveredExtensionInfo,
+  resolveSurfaceInfo,
 } from "../extension/discovery.js";
 
 const EXT_A: DiscoveredExtensionInfo = {
   id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   name: "WebMCP Agent",
-  panelPath: "sidepanel/index.html",
+  surfacePath: "sidepanel/index.html",
+  surfaceKind: "side-panel",
   enabled: true,
 };
 
 const EXT_B: DiscoveredExtensionInfo = {
   id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   name: "Acme Shopping Assistant",
-  panelPath: "panel.html",
+  surfacePath: "panel.html",
+  surfaceKind: "page",
   enabled: true,
 };
 
 const EXT_DISABLED: DiscoveredExtensionInfo = {
   id: "cccccccccccccccccccccccccccccccc",
   name: "Disabled Agent",
-  panelPath: "sidepanel/index.html",
+  surfacePath: "sidepanel/index.html",
+  surfaceKind: "side-panel",
   enabled: false,
 };
 
@@ -87,6 +91,24 @@ describe("extension discovery", () => {
     assert.throws(
       () => matchInstalledExtension("Nonexistent", candidates),
       /No installed extension matching "Nonexistent"/,
+    );
+  });
+
+  it("resolves a side panel, popup, or explicit UI page from manifest metadata", () => {
+    assert.deepStrictEqual(
+      resolveSurfaceInfo({ side_panel: { default_path: "/sidepanel/index.html" } }),
+      { path: "sidepanel/index.html", kind: "side-panel" },
+    );
+    assert.deepStrictEqual(resolveSurfaceInfo({ action: { default_popup: "popup/index.html" } }), {
+      path: "popup/index.html",
+      kind: "popup",
+    });
+    assert.deepStrictEqual(
+      resolveSurfaceInfo(
+        { side_panel: { default_path: "panel.html" }, action: { default_popup: "popup.html" } },
+        "custom/ui.html",
+      ),
+      { path: "custom/ui.html", kind: "page" },
     );
   });
 
@@ -161,7 +183,8 @@ describe("extension discovery", () => {
     assert.ok(visitedUrls.includes("chrome://extensions"));
     const match = matchInstalledExtension("WebMCP Agent", discovered);
     assert.strictEqual(match.id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    assert.strictEqual(match.panelPath, "sidepanel/index.html");
+    assert.strictEqual(match.surfacePath, "sidepanel/index.html");
+    assert.strictEqual(match.surfaceKind, "side-panel");
     // Disabled extensions skip opening manifest.json tabs
     assert.ok(
       !visitedUrls.includes("chrome-extension://cccccccccccccccccccccccccccccccc/manifest.json"),
@@ -223,7 +246,13 @@ describe("extension discovery", () => {
     for (const query of [storeId, "WebMCP Extension"]) {
       const discovered = await discoverExtensionsInBrowser(fakeBrowser, query);
       assert.deepStrictEqual(discovered, [
-        { id: storeId, name: "WebMCP Extension", panelPath: "panel.html", enabled: true },
+        {
+          id: storeId,
+          name: "WebMCP Extension",
+          surfacePath: "panel.html",
+          surfaceKind: "side-panel",
+          enabled: true,
+        },
       ]);
     }
   });

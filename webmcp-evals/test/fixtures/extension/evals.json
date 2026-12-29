@@ -1,0 +1,34 @@
+[
+  {
+    "name": "Open Door 1",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Open the first mystery door."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "openDoor1",
+        "arguments": {}
+      }
+    ]
+  },
+  {
+    "name": "Open Door 3",
+    "messages": [
+      {
+        "role": "user",
+        "type": "message",
+        "content": "Open the third mystery door."
+      }
+    ],
+    "expectedCall": [
+      {
+        "functionName": "openDoor3",
+        "arguments": {}
+      }
+    ]
+  }
+]
