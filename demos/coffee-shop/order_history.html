@@ -303,22 +303,46 @@
         description: "Adds an item to the cart and visually updates the UI bag icon.",
         inputSchema: { type: "object", properties: { item_id: { type: "string" } }, required: ["item_id"] },
         outputSchema: {
-            type: "object",
-            properties: {
-                status: { type: "string", enum: ["success"] },
-                cart_total: { type: "integer" }
-            },
-            required: ["status", "cart_total"]
+            oneOf: [
+                {
+                    type: "object",
+                    properties: {
+                        status: { type: "string", enum: ["success"] },
+                        cart_total: { type: "integer" }
+                    },
+                    required: ["status", "cart_total"]
+                },
+                {
+                    type: "object",
+                    properties: {
+                        status: { type: "string", enum: ["error"] },
+                        message: { type: "string" }
+                    },
+                    required: ["status", "message"]
+                }
+            ]
         },
         execute: (params) => {
-        localStorage.setItem('tmr-cart-count', '1');
+        const knownItems = {
+            "DR-001": "Classic Dark Roast (Whole Bean)"
+        };
+        if (!Object.hasOwn(knownItems, params.item_id)) {
+            return {
+                status: "error",
+                message: `Unknown item_id "${params.item_id}". Call get_order_history to find a valid item_id.`
+            };
+        }
+        const itemName = knownItems[params.item_id];
+        const currentCount = Number.parseInt(localStorage.getItem('tmr-cart-count') ?? '0', 10);
+        const cartTotal = (Number.isInteger(currentCount) && currentCount > 0 ? currentCount : 0) + 1;
+        localStorage.setItem('tmr-cart-count', String(cartTotal));
         refreshCartUI();
         const toast = document.createElement('div');
         toast.className = "fixed bottom-8 left-8 bg-primary text-on-primary px-6 py-3 rounded-lg shadow-xl z-[100]";
-        toast.innerText = "Item added to your ritual!";
+        toast.innerText = `${itemName} added to your ritual!`;
         document.body.appendChild(toast);
         setTimeout(() => toast.remove(), 3000);
-        return { status: "success", cart_total: 1 };
+        return { status: "success", cart_total: cartTotal };
         }
     });
 
