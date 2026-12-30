@@ -4,6 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useLocation } from "react-router-dom";
 import { useWebMCP } from "use-webmcp-tool";
 import Header from "./Header";
 import Toast from "./Toast";
@@ -81,16 +82,38 @@ export default function FlightResults({
   const [completedRequestId, setCompletedRequestId] = useState<string | null>(
     null,
   );
+  const location = useLocation();
+  const handledNavRequestIdsRef = useRef<Set<string>>(new Set());
   const currentRouteKey = `${searchParams.origin}->${searchParams.destination}`;
   const [committedRouteKey, setCommittedRouteKey] =
-    useState<string>(currentRouteKey);
-  // A `searchFlights` call that changes the route is only complete once the
-  // flights for the new route have been filtered and committed to React state.
+    useState<string>("");
+  // A `searchFlights` call that changes the route (or navigates from `/`) is only
+  // complete once the flights for the new route have been filtered, committed to
+  // React state, and painted.
   const pendingSearchRef = useRef<{
     requestId: string;
     origin: string;
     destination: string;
   } | null>(null);
+
+  useEffect(() => {
+    const navState = location.state as {
+      pendingRequestId?: string;
+      origin?: string;
+      destination?: string;
+    } | null;
+    if (
+      navState?.pendingRequestId &&
+      !handledNavRequestIdsRef.current.has(navState.pendingRequestId)
+    ) {
+      handledNavRequestIdsRef.current.add(navState.pendingRequestId);
+      pendingSearchRef.current = {
+        requestId: navState.pendingRequestId,
+        origin: navState.origin ?? searchParams.origin,
+        destination: navState.destination ?? searchParams.destination,
+      };
+    }
+  }, [location.state, searchParams.origin, searchParams.destination]);
 
   const handleFilterChange = useCallback((newFilters: Partial<Filters>) => {
     setFilters((prevFilters) => ({ ...prevFilters, ...newFilters }));
@@ -187,11 +210,23 @@ export default function FlightResults({
   }, [committedRouteKey, filteredFlights]);
 
   useEffect(() => {
-    if (completedRequestId) {
-      window.dispatchEvent(
-        new CustomEvent(`tool-completion-${completedRequestId}`),
-      );
-      setCompletedRequestId(null);
+    if (!completedRequestId) return;
+    const reqId = completedRequestId;
+    setCompletedRequestId(null);
+    let dispatched = false;
+    const finish = () => {
+      if (dispatched) return;
+      dispatched = true;
+      window.dispatchEvent(new CustomEvent(`tool-completion-${reqId}`));
+    };
+    if (typeof requestAnimationFrame === "function") {
+      const fallback = setTimeout(finish, 100);
+      requestAnimationFrame(() => {
+        clearTimeout(fallback);
+        finish();
+      });
+    } else {
+      finish();
     }
   }, [completedRequestId]);
 

@@ -22,19 +22,9 @@ export default function FlightSearch({
   setSearchParams,
 }: FlightSearchProps) {
   const navigate = useNavigate();
-  const [completedRequestId, setCompletedRequestId] = React.useState<string | null>(null);
   const [errors, setErrors] = useState<{ origin?: string; destination?: string }>({});
 
   useWebMCP(searchFlightsTool);
-
-  useEffect(() => {
-    if (completedRequestId) {
-      window.dispatchEvent(
-        new CustomEvent(`tool-completion-${completedRequestId}`),
-      );
-      setCompletedRequestId(null);
-    }
-  }, [completedRequestId]);
 
   useEffect(() => {
     const handleSearchFlights = (event: CustomEvent) => {
@@ -46,11 +36,15 @@ export default function FlightSearch({
       newSearchParams.append("outboundDate", params.outboundDate);
       newSearchParams.append("inboundDate", params.inboundDate);
       newSearchParams.append("passengers", String(params.passengers));
-      navigate(`/results?${newSearchParams.toString()}`);
-
-      if (requestId) {
-        setCompletedRequestId(requestId);
-      }
+      navigate(`/results?${newSearchParams.toString()}`, {
+        state: requestId
+          ? {
+              pendingRequestId: requestId,
+              origin: params.origin,
+              destination: params.destination,
+            }
+          : undefined,
+      });
     };
 
     window.addEventListener(
