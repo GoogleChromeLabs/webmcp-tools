@@ -11,7 +11,7 @@ To try this demo, check the [requirements](../README.md#requirements).
 - **Flight Search**: Search for flights by origin, destination, dates, and passengers.
 - **Interactive Results**: View flight results with detailed pricing and duration information.
 - **Advanced Filtering**: Filter results by price range, airlines, stops, and departure/arrival times.
-- **WebMCP Integration**: Built-in support for `document.modelContext` to register tools for AI agents.
+- **WebMCP Integration**: Built-in support for `window.toolManager` to register tools for AI agents.
 
 ## 🛠️ Technology Stack
 
@@ -23,7 +23,7 @@ To try this demo, check the [requirements](../README.md#requirements).
 
 ## 🤖 Agent / WebMCP Integration
 
-This application is instrumented to work with an AI agent (e.g., via a browser extension or specialized browser). It detects the presence of `document.modelContext` and registers the following tools:
+This application is instrumented to work with an AI agent (e.g., via a browser extension or specialized browser). It detects the presence of `window.toolManager` and registers the following tools:
 
 1.  **`searchFlights`**: Initiates a flight search with structured parameters (origin, destination, date, etc.).
 2.  **`listFlights`**: Retrieves the currently displayed list of flights (programmatic access to data).
@@ -32,7 +32,7 @@ This application is instrumented to work with an AI agent (e.g., via a browser e
 
 ### How it Works
 
-The application defines a schema for each tool (input/output) and "registers" them using `modelContext.registerTool()`. When the agent invokes a tool, the application executes the corresponding function (e.g., dispatching a custom event to update the React state), bridging the gap between the AI model and the React UI.
+The application defines a schema for each tool (input/output) and "registers" them using `window.toolManager.registerTool()` via `useWebMCP`. When the agent invokes a tool, the application executes the corresponding function (e.g., dispatching a custom event to update the React state), bridging the gap between the AI model and the React UI.
 
 See [`src/webmcp.ts`](src/webmcp.ts) for the implementation details.
 

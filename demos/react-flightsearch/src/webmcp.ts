@@ -37,69 +37,75 @@ export function setCurrentFlights(flights: Flight[]): void {
   currentFlights = flights;
 }
 
-export function listFlights(): Array<Flight> {
-  return currentFlights;
+export function listFlights(): { result: Array<Flight> } {
+  return { result: currentFlights };
 }
 
 export const listFlightsTool = {
   execute: listFlights,
   name: "listFlights",
-  description: "Returns the flights currently visible on the results page after all filters have been applied.",
-  inputSchema: {},
-  outputSchema: {
-    type: "object",
-    properties: {
-      result: {
-        type: "array",
-        description: "The list of flights.",
-        items: {
-          type: "object",
-          properties: {
-            id: {
-              type: "number",
-              description: "The unique identifier for the flight.",
+  naturalLanguageProperties: {
+    description:
+      "Returns the flights currently visible on the results page after all filters have been applied.",
+    inputSchema: { type: "object" },
+    outputSchema: {
+      type: "object",
+      properties: {
+        result: {
+          type: "array",
+          description: "The list of flights.",
+          items: {
+            type: "object",
+            properties: {
+              id: {
+                type: "number",
+                description: "The unique identifier for the flight.",
+              },
+              airline: {
+                type: "string",
+                description: "The airline of the flight.",
+              },
+              origin: { type: "string", description: "The origin airport." },
+              destination: {
+                type: "string",
+                description: "The destination airport.",
+              },
+              departureTime: {
+                type: "string",
+                description: "The departure time.",
+              },
+              arrivalTime: {
+                type: "string",
+                description: "The arrival time.",
+              },
+              duration: {
+                type: "string",
+                description: "The duration of the flight.",
+              },
+              stops: { type: "number", description: "The number of stops." },
+              price: { type: "number", description: "The price of the flight." },
             },
-            airline: {
-              type: "string",
-              description: "The airline of the flight.",
-            },
-            origin: { type: "string", description: "The origin airport." },
-            destination: {
-              type: "string",
-              description: "The destination airport.",
-            },
-            departureTime: {
-              type: "string",
-              description: "The departure time.",
-            },
-            arrivalTime: { type: "string", description: "The arrival time." },
-            duration: {
-              type: "string",
-              description: "The duration of the flight.",
-            },
-            stops: { type: "number", description: "The number of stops." },
-            price: { type: "number", description: "The price of the flight." },
+            required: [
+              "id",
+              "airline",
+              "origin",
+              "destination",
+              "departureTime",
+              "arrivalTime",
+              "duration",
+              "stops",
+              "price",
+            ],
           },
-          required: [
-            "id",
-            "airline",
-            "origin",
-            "destination",
-            "departureTime",
-            "arrivalTime",
-            "duration",
-            "stops",
-            "price",
-          ],
         },
       },
+      required: ["result"],
     },
-    required: ["result"],
+    annotations: {
+      effectHint: "none",
+    },
   },
-  annotations: {
-    readOnlyHint: true,
-  },
-};
+} as const;
 
 export type Filters = {
   stops?: number[];
@@ -120,85 +126,87 @@ export async function setFilters(filters: Filters): Promise<string> {
 export const setFiltersTool = {
   execute: setFilters,
   name: "setFilters",
-  description: "Sets the filters for flights.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      stops: {
-        type: "array",
-        description: "The list of stop counts to filter by.",
-        items: {
+  naturalLanguageProperties: {
+    description: "Sets the filters for flights.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        stops: {
+          type: "array",
+          description: "The list of stop counts to filter by.",
+          items: {
+            type: "number",
+          },
+        },
+        airlines: {
+          type: "array",
+          description: "The list of airlines IATA codes to filter by.",
+          items: {
+            type: "string",
+            pattern: "^[A-Z]{2}$",
+          },
+        },
+        origins: {
+          type: "array",
+          description:
+            "The list of origin airports to filter by, using the 3 letter IATA code.",
+          items: {
+            type: "string",
+            pattern: "^[A-Z]{3}$",
+          },
+        },
+        destinations: {
+          type: "array",
+          description:
+            "The list of destination airports to filter by, using the 3 letter IATA code.",
+          items: {
+            type: "string",
+            pattern: "^[A-Z]{3}$",
+          },
+        },
+        minPrice: {
           type: "number",
+          description: "The minimum price.",
         },
-      },
-      airlines: {
-        type: "array",
-        description: "The list of airlines IATA codes to filter by.",
-        items: {
-          type: "string",
-          pattern: "^[A-Z]{2}$",
-        },
-      },
-      origins: {
-        type: "array",
-        description:
-          "The list of origin airports to filter by, using the 3 letter IATA code.",
-        items: {
-          type: "string",
-          pattern: "^[A-Z]{3}$",
-        },
-      },
-      destinations: {
-        type: "array",
-        description:
-          "The list of destination airports to filter by, using the 3 letter IATA code.",
-        items: {
-          type: "string",
-          pattern: "^[A-Z]{3}$",
-        },
-      },
-      minPrice: {
-        type: "number",
-        description: "The minimum price.",
-      },
-      maxPrice: {
-        type: "number",
-        description: "The maximum price.",
-      },
-      departureTime: {
-        type: "array",
-        description:
-          "The departure time range in minutes from the start of the day (0-1439). For example, to filter for flights departing between 9:00 AM and 5:00 PM, you would use `[540, 1020]`.",
-        items: {
+        maxPrice: {
           type: "number",
+          description: "The maximum price.",
         },
-      },
-      arrivalTime: {
-        type: "array",
-        description:
-          "The arrival time range in minutes from the start of the day (0-1439). For example, to filter for flights arriving between 9:00 AM and 5:00 PM, you would use `[540, 1020]`.",
-        items: {
-          type: "number",
+        departureTime: {
+          type: "array",
+          description:
+            "The departure time range in minutes from the start of the day (0-1439). For example, to filter for flights departing between 9:00 AM and 5:00 PM, you would use `[540, 1020]`.",
+          items: {
+            type: "number",
+          },
         },
-      },
-      flightIds: {
-        type: "array",
-        description: "The list of flight IDs to filter by.",
-        items: {
-          type: "number",
+        arrivalTime: {
+          type: "array",
+          description:
+            "The arrival time range in minutes from the start of the day (0-1439). For example, to filter for flights arriving between 9:00 AM and 5:00 PM, you would use `[540, 1020]`.",
+          items: {
+            type: "number",
+          },
+        },
+        flightIds: {
+          type: "array",
+          description: "The list of flight IDs to filter by.",
+          items: {
+            type: "number",
+          },
         },
       },
     },
+    outputSchema: {
+      type: "string",
+      description:
+        "a message describing if the filter update request was successful or not",
+    },
+    annotations: {
+      effectHint: "modifies",
+    },
   },
-  outputSchema: {
-    type: "string",
-    description:
-      "a message describing if the filter update request was successful or not",
-  },
-  annotations: {
-    readOnlyHint: false,
-  },
-};
+} as const;
 
 export async function resetFilters(): Promise<string> {
     return dispatchAndWait("resetFilters", {}, "Filters successfully updated.");
@@ -207,17 +215,19 @@ export async function resetFilters(): Promise<string> {
 export const resetFiltersTool = {
   execute: resetFilters,
   name: "resetFilters",
-  description: "Resets all filters to their default values.",
-  inputSchema: {},
-  outputSchema: {
-    type: "string",
-    description:
-      "a message describing if the filter reset request was successful or not",
+  naturalLanguageProperties: {
+    description: "Resets all filters to their default values.",
+    inputSchema: { type: "object" },
+    outputSchema: {
+      type: "string",
+      description:
+        "a message describing if the filter reset request was successful or not",
+    },
+    annotations: {
+      effectHint: "modifies",
+    },
   },
-  annotations: {
-    readOnlyHint: false,
-  },
-};
+} as const;
 
 export type SearchFlights = {
   origin: string;
@@ -244,60 +254,63 @@ export async function searchFlights(p: unknown): Promise<string> {
 export const searchFlightsTool = {
   execute: searchFlights,
   name: "searchFlights",
-  description: "Searches for flights with the given parameters.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      origin: {
-        type: "string",
-        description:
-          "City or airport IATA code for the origin. Prefer city IATA codes when a specific airport is not provided. Example: 'RIO' for 'Rio de Janeiro'",
-        pattern: "^[A-Z]{3}$",
-        minLength: 3,
-        maxLength: 3,
+  naturalLanguageProperties: {
+    description: "Searches for flights with the given parameters.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        origin: {
+          type: "string",
+          description:
+            "City or airport IATA code for the origin. Prefer city IATA codes when a specific airport is not provided. Example: 'RIO' for 'Rio de Janeiro'",
+          pattern: "^[A-Z]{3}$",
+          minLength: 3,
+          maxLength: 3,
+        },
+        destination: {
+          type: "string",
+          description:
+            "City or airport IATA code for the destination airport. Prefer city IATA codes when a specific airport is not provided. Example: 'RIO' for 'Rio de Janeiro'",
+          pattern: "^[A-Z]{3}$",
+          minLength: 3,
+          maxLength: 3,
+        },
+        tripType: {
+          type: "string",
+          enum: ["one-way", "round-trip"],
+          description: 'The trip type. Can be "one-way" or "round-trip".',
+        },
+        outboundDate: {
+          type: "string",
+          description: "The outbound date in YYYY-MM-DD format.",
+          format: "date",
+        },
+        inboundDate: {
+          type: "string",
+          description: "The inbound date in YYYY-MM-DD format.",
+          format: "date",
+        },
+        passengers: {
+          type: "number",
+          description: "The number of passengers.",
+        },
       },
-      destination: {
-        type: "string",
-        description:
-          "City or airport IATA code for the destination airport. Prefer city IATA codes when a specific airport is not provided. Example: 'RIO' for 'Rio de Janeiro'",
-        pattern: "^[A-Z]{3}$",
-        minLength: 3,
-        maxLength: 3,
-      },
-      tripType: {
-        type: "string",
-        enum: ["one-way", "round-trip"],
-        description: 'The trip type. Can be "one-way" or "round-trip".',
-      },
-      outboundDate: {
-        type: "string",
-        description: "The outbound date in YYYY-MM-DD format.",
-        format: "date",
-      },
-      inboundDate: {
-        type: "string",
-        description: "The inbound date in YYYY-MM-DD format.",
-        format: "date",
-      },
-      passengers: {
-        type: "number",
-        description: "The number of passengers.",
-      },
+      required: [
+        "origin",
+        "destination",
+        "tripType",
+        "outboundDate",
+        "inboundDate",
+        "passengers",
+      ],
     },
-    required: [
-      "origin",
-      "destination",
-      "tripType",
-      "outboundDate",
-      "inboundDate",
-      "passengers",
-    ],
+    outputSchema: {
+      type: "string",
+      description:
+        "a message describing the result of the flight search request",
+    },
+    annotations: {
+      effectHint: "modifies",
+    },
   },
-  outputSchema: {
-    type: "string",
-    description: "a message describing the result of the flight search request",
-  },
-  annotations: {
-    readOnlyHint: false,
-  },
-};
+} as const;
