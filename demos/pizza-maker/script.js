@@ -336,10 +336,10 @@ if (document.modelContext) {
         return `Invalid topping: ${topping}`;
       }
       const removed = removeTopping(topping, all);
-      if (all) {
-        return removed ? `Removed all ${topping} toppings` : `Error: No ${topping} toppings found`;
+      if (!removed) {
+        throw new Error(all ? `No ${topping} toppings found` : `Topping ${topping} not found`);
       }
-      return removed ? `Removed topping: ${topping}` : `Error: Topping ${topping} not found`;
+      return all ? `Removed all ${topping} toppings` : `Removed topping: ${topping}`;
     },
   }, toolOptions);
 
@@ -355,7 +355,10 @@ if (document.modelContext) {
     },
     execute: ({ action }) => {
       if (action === 'remove_last') {
-        return removeLastTopping() ? 'Removed last topping' : 'Error: There is no topping to remove';
+        if (!removeLastTopping()) {
+          throw new Error('There is no topping to remove');
+        }
+        return 'Removed last topping';
       } else if (action === 'reset') {
         resetPizza();
         return 'Reset pizza';
