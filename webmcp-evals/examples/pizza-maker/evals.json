@@ -101,10 +101,14 @@
       {
         "role": "user",
         "type": "message",
-        "content": "Remove corn"
+        "content": "Add one corn, then remove it again"
       }
     ],
     "expectedCall": [
+      {
+        "functionName": "add_topping",
+        "arguments": { "topping": "🌽", "count": 1 }
+      },
       {
         "functionName": "remove_topping",
         "arguments": { "topping": "🌽" }
@@ -133,37 +137,14 @@
       {
         "role": "user",
         "type": "message",
-        "content": "Add one onion"
-      },
-      {
-        "role": "model",
-        "type": "functioncall",
-        "name": "add_topping",
-        "arguments": {
-          "topping": "🧅",
-          "count": "1"
-        }
-      },
-      {
-        "role": "user",
-        "type": "functionresponse",
-        "name": "add_topping",
-        "response": {
-          "result": "Added 1 🧅 topping(s)."
-        }
-      },
-      {
-        "role": "model",
-        "type": "message",
-        "content": "I've added an onion. Anything else?"
-      },
-      {
-        "role": "user",
-        "type": "message",
-        "content": "Remove last toppping"
+        "content": "Add one onion, then remove the last topping"
       }
     ],
     "expectedCall": [
+      {
+        "functionName": "add_topping",
+        "arguments": { "topping": "🧅", "count": 1 }
+      },
       {
         "functionName": "manage_pizza",
         "arguments": { "action": "remove_last" }
