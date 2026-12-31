@@ -24,6 +24,7 @@ import {
 import { type CaseMetricsSummary, FunctionCall, type TestResult } from "../types/evals.js";
 import { Tool, ToolsSchema } from "../types/tools.js";
 import {
+  executeCodeModeBrowserEvals,
   executeLocalEvals,
   executeInBrowserEvals,
   executeExtensionBrowserEvals,
@@ -86,11 +87,22 @@ export interface CommandOptions {
   headless?: boolean;
   extensionPanelPath?: string;
   confirmPolicy?: ConfirmPolicy;
+  codemode?: boolean;
   systemPrompt?: string;
   systemPromptFile?: string;
   today?: string;
   filter?: string;
   concurrency?: number;
+}
+
+export function resolveCodeModeOption(opts: Partial<CommandOptions>): boolean {
+  if (!opts.codemode) return false;
+  if (opts.extension !== undefined) {
+    throw new Error(
+      "Cannot combine --codemode with --extension. Use --codemode with the built-in agent or --extension to evaluate a Chrome extension.",
+    );
+  }
+  return true;
 }
 
 /**
@@ -361,6 +373,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
 
   try {
     const extOptions = resolveExtensionCliOptions(opts);
+    const codemode = resolveCodeModeOption(opts);
     warnIgnoredExtensionFlags(extOptions, command, [
       { key: "model", flag: "--model" },
       ...(!opts.analyze ? [{ key: "openaiApi", flag: "--openai-api" }] : []),
@@ -378,6 +391,7 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
       ...(!extOptions.extension && opts.openaiApi ? { openaiApi: opts.openaiApi } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
+      ...(codemode ? { codemode: true } : {}),
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
       ...(!extOptions.extension && opts.today ? { today: opts.today } : {}),
       timeoutMs: opts.timeout,
@@ -396,6 +410,12 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
       throw new Error(
         'Browser "turns" cases are not supported with --extension yet. ' +
           "Run without --extension, or convert the case to legacy messages/expectedCall.",
+      );
+    }
+    if (config.codemode && tests.some(isTurnsEval)) {
+      throw new Error(
+        'Browser "turns" cases are not supported with --codemode yet. ' +
+          "Run without --codemode, or convert the case to legacy messages/expectedCall.",
       );
     }
 
@@ -440,7 +460,9 @@ export async function runWebCommand(options: CommandOptions, command?: Command):
 
     const finalResults = config.extension
       ? await executeExtensionBrowserEvals(tests, config, onRunEvent)
-      : await executeInBrowserEvals(tests, config, onRunEvent);
+      : config.codemode
+        ? await executeCodeModeBrowserEvals(tests, config, onRunEvent)
+        : await executeInBrowserEvals(tests, config, onRunEvent);
 
     if (useConsole && spinner) {
       const finalBar = getProgressBar(1);
@@ -763,6 +785,7 @@ export async function runSimulateCommand(
 
   try {
     const extOptions = resolveExtensionCliOptions(opts);
+    const codemode = resolveCodeModeOption(opts);
     // Validate the whole file before launching a browser, as `smoke` does: a
     // typo in the last case should not cost a full run of the earlier ones.
     const rawSimulations = await loadSimulations(simulationsFile);
@@ -791,6 +814,7 @@ export async function runSimulateCommand(
       ...(opts.userModel ? { userModel: opts.userModel } : {}),
       runs: opts.runs,
       maxSteps: opts.maxSteps,
+      ...(codemode ? { codemode: true } : {}),
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
       ...(!extOptions.extension && opts.today ? { today: opts.today } : {}),
       maxDurationMs: opts.maxDuration,

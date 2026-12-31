@@ -166,6 +166,11 @@ addExtensionOptions(
       "Only run cases whose name matches a substring or /regex/flags pattern",
     )
     .option(
+      "--codemode",
+      "Run the built-in agent in code mode via @swissspidy/webmcp-codemode (QuickJS sandbox calling WebMCP tools across navigations)",
+      false,
+    )
+    .option(
       "--timeout <milliseconds>",
       "Timeout per page navigation, extension panel readiness, or setup step",
       positiveInteger,
@@ -219,6 +224,11 @@ addExtensionOptions(
     .option(
       "--filter <pattern>",
       "Only run simulations whose name matches a substring or /regex/flags pattern",
+    )
+    .option(
+      "--codemode",
+      "Run the built-in agent in code mode via @swissspidy/webmcp-codemode (QuickJS sandbox calling WebMCP tools across navigations)",
+      false,
     )
     .option(
       "--judge-model <model>",

@@ -63,6 +63,14 @@ import {
   summarizeCaseMetrics,
 } from "./caseMetrics.js";
 import {
+  buildCodeModeSystemPrompt,
+  type CodeModeCreateOptions,
+  type CodeModeModule,
+  type CodeModeSession,
+  createCodeModeSession,
+  runCodeModeTurn,
+} from "../codemode/index.js";
+import {
   type AgentExtensionController,
   connectExtensionController,
   describeExtensionBrowser,
@@ -166,6 +174,14 @@ export type SimulationDependencies = {
   launchBrowser?: () => Promise<Browser>;
   connectExtensionController?: () => Promise<AgentExtensionController>;
   createRegistry?: (page: BrowserPage) => SimulationRegistry;
+  createCodeModeSession?: (
+    page: BrowserPage,
+    url: string,
+    options?: CodeModeCreateOptions,
+  ) => Promise<{
+    session: CodeModeSession;
+    module: Pick<CodeModeModule, "formatResult" | "toolDefinitions">;
+  }>;
   runConversation?: (request: ConversationRequest) => Promise<ConversationResult>;
   simulateUserTurn?: ConversationDependencies["simulateUserTurn"];
   judgeSimulation?: (
@@ -393,6 +409,8 @@ type CaseSession = {
   registry?: SimulationRegistry;
   /** Records the extension's tool calls on the page; attached once setup is done. */
   recorder?: PageToolCallRecorder;
+  /** Records the agent's page tool calls in code mode (`--codemode` only). */
+  codemodeToolAttempts?: AttemptedToolCallMetric[];
 };
 
 /**
@@ -402,11 +420,16 @@ type CaseSession = {
 function agentToolAttemptsOf(
   session: CaseSession,
   runtime: SimulationTargetRuntime,
+  config: SimulationConfig,
 ): readonly AttemptedToolCallMetric[] | undefined {
   if (runtime.kind === "extension") {
     // An extension calls the page's tools itself, so only the page recorder sees them.
     // It attaches after setup: until then the agent has made no calls.
     return session.recorder?.getToolAttemptMetrics() ?? [];
+  }
+  if (config.codemode) {
+    // In code mode the agent calls tools through CodeMode rather than the registry.
+    return session.codemodeToolAttempts ?? [];
   }
   // The built-in agent calls tools through the registry, which records the agent's
   // calls and not setup calls. Without a registry the page never opened.
@@ -460,7 +483,7 @@ async function runOneSimulation(
       metrics: buildCaseRunMetrics({
         durationMs: Math.round(performance.now() - caseStartedAt),
         llm: agentLlmMetricsOf(result.conversation, runtime),
-        toolAttempts: agentToolAttemptsOf(session, runtime),
+        toolAttempts: agentToolAttemptsOf(session, runtime, config),
       }),
     };
   } finally {
@@ -489,6 +512,7 @@ async function runSimulationCase(
 
   let registry: SimulationRegistry | undefined;
   let recorder: PageToolCallRecorder | undefined;
+  let codemodeConsoleErrors: BrowserConsoleError[] = [];
   let setupCalls: ToolCallOutcome[] | undefined;
   let conversation: ConversationResult | undefined;
   let assertionResults: DomAssertionResult[] | undefined;
@@ -497,6 +521,7 @@ async function runSimulationCase(
     const errors = [
       ...(registry?.getBrowserConsoleErrors?.() || []),
       ...(recorder?.getBrowserConsoleErrors() || []),
+      ...codemodeConsoleErrors,
     ];
     return errors.length > 0 ? { browserConsoleErrors: errors } : {};
   };
@@ -580,28 +605,68 @@ async function runSimulationCase(
       conversationInput = { userScenario: simulation.userScenario, userModel: models.user };
     }
 
+    const hasPromptOverride = Boolean(
+      simulation.systemPrompt || simulation.context || config.systemPrompt || config.today,
+    );
+    const agentSystemPrompt = hasPromptOverride
+      ? (config.codemode ? buildCodeModeSystemPrompt : buildSystemPrompt)({
+          systemPrompt: simulation.systemPrompt ?? config.systemPrompt,
+          today: config.today,
+          context: simulation.context,
+        })
+      : undefined;
+
     let extensionTurns: ReturnType<typeof createExtensionTurnRunner> | undefined;
+    let codeModeTurnRunner: ((turn: AgentTurnInput) => Promise<AgentTurnResult>) | undefined;
     if (runtime.kind === "extension") {
       // Attach telemetry AFTER setup so setup tool calls are never credited to the agent.
       recorder = PageToolCallRecorder.attach(page);
       session.recorder = recorder;
       extensionTurns = createExtensionTurnRunner(runtime.controller, recorder, config);
+    } else if (config.codemode) {
+      if (!models.agent) {
+        throw new Error("code-mode simulation requires an agent model, but none is available");
+      }
+      const agentModel = models.agent;
+      const openCodeMode = dependencies.createCodeModeSession || createCodeModeSession;
+      // Attach AFTER setup so CodeMode sees the post-setup page and tools, and reuse one
+      // session across turns so knownPages() carries over across the conversation.
+      const { session: codeModeSession, module } = await openCodeMode(page, config.url, {
+        toolTimeoutMs: timeoutMs,
+      });
+      const codemodeToolAttempts: AttemptedToolCallMetric[] = [];
+      session.codemodeToolAttempts = codemodeToolAttempts;
+      let invocationSeq = 1;
+      codeModeTurnRunner = async (turnRequest: AgentTurnInput): Promise<AgentTurnResult> => {
+        const turn = await runCodeModeTurn(
+          {
+            ...turnRequest,
+            ...(agentSystemPrompt !== undefined ? { systemPrompt: agentSystemPrompt } : {}),
+            session: codeModeSession,
+            model: agentModel,
+            page,
+            nextInvocationSeq: () => invocationSeq++,
+            onToolAttempt: (attempt) => codemodeToolAttempts.push(attempt),
+          },
+          {
+            formatResult: module.formatResult,
+            toolDefinitions: module.toolDefinitions,
+          },
+        );
+        if (turn.browserConsoleErrors?.length) {
+          codemodeConsoleErrors.push(...turn.browserConsoleErrors);
+        }
+        return turn;
+      };
     }
     const conversationDependencies: ConversationDependencies = {
       ...(extensionTurns ? { runAgentTurn: extensionTurns.runAgentTurn } : {}),
+      ...(codeModeTurnRunner ? { runAgentTurn: codeModeTurnRunner } : {}),
       ...(dependencies.simulateUserTurn ? { simulateUserTurn: dependencies.simulateUserTurn } : {}),
     };
     const conversationOf =
       dependencies.runConversation ||
       ((request: ConversationRequest) => runConversation(request, conversationDependencies));
-    const agentSystemPrompt =
-      simulation.systemPrompt || simulation.context || config.systemPrompt || config.today
-        ? buildSystemPrompt({
-            systemPrompt: simulation.systemPrompt ?? config.systemPrompt,
-            today: config.today,
-            context: simulation.context,
-          })
-        : undefined;
     conversation = await conversationOf({
       ...conversationInput,
       maxTurns: simulation.maxTurns,
@@ -785,7 +850,7 @@ export async function executeSimulations(
     onEvent?.({
       type: "start",
       total: simulations.length * runs,
-      message: `Running ${simulations.length} simulation(s) against ${config.url} (${runs} run(s))`,
+      message: `Running ${simulations.length} simulation(s) against ${config.url}${config.codemode ? " in code mode" : ""} (${runs} run(s))`,
     });
     runtime = { kind: "bundled", browser: await openBrowser() };
   }
