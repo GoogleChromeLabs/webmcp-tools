@@ -103,7 +103,7 @@ export function explicitToolFailure(result: unknown): string | undefined {
     }
   }
 
-  if (result === null || typeof result !== "object") return undefined;
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return undefined;
   const response = result as Record<string, unknown>;
   const hasErrorMessage = typeof response.error === "string" && response.error.trim().length > 0;
   if (response.success === false || response.isError === true || hasErrorMessage) {
@@ -111,6 +111,26 @@ export function explicitToolFailure(result: unknown): string | undefined {
     return typeof detail === "string" && detail.trim()
       ? `tool reported failure: ${detail}`
       : `tool reported failure: ${JSON.stringify(result)}`;
+  }
+
+  // Standalone Common Tools structured error envelope:
+  // { error: { code: string, message: string, retryable?: boolean } }
+  // Responses that include sibling result fields alongside `error` are left alone.
+  const keys = Object.keys(response);
+  if (
+    keys.length === 1 &&
+    keys[0] === "error" &&
+    response.error !== null &&
+    typeof response.error === "object" &&
+    !Array.isArray(response.error)
+  ) {
+    const err = response.error as Record<string, unknown>;
+    const code = typeof err.code === "string" ? err.code.trim() : "";
+    const message = typeof err.message === "string" ? err.message.trim() : "";
+    const validRetryable = err.retryable === undefined || typeof err.retryable === "boolean";
+    if (code && message && validRetryable) {
+      return `tool reported failure: ${code}: ${message}`;
+    }
   }
   return undefined;
 }

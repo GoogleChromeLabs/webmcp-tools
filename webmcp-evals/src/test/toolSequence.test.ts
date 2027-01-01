@@ -209,15 +209,85 @@ describe("explicitToolFailure", () => {
     assert.match(explicitToolFailure({ success: false }) || "", /tool reported failure/);
     assert.match(explicitToolFailure({ isError: true, message: "nope" }) || "", /nope/);
     assert.match(explicitToolFailure('{"error":"bad id"}') || "", /bad id/);
+    assert.strictEqual(
+      explicitToolFailure({
+        error: {
+          code: "USER_ACTION_REQUIRED",
+          message: "Confirm before continuing",
+          retryable: false,
+        },
+      }),
+      "tool reported failure: USER_ACTION_REQUIRED: Confirm before continuing",
+    );
+    assert.strictEqual(
+      explicitToolFailure(
+        '{"error":{"code":"INVALID_ARGUMENT","message":"Invalid input","retryable":false}}',
+      ),
+      "tool reported failure: INVALID_ARGUMENT: Invalid input",
+    );
+    assert.strictEqual(
+      explicitToolFailure({ error: { code: "INTERNAL", message: "Unexpected error" } }),
+      "tool reported failure: INTERNAL: Unexpected error",
+    );
+  });
+
+  it("stops a sequence after a standalone Common Tools structured error", async () => {
+    const registry: ToolSequenceRegistry = {
+      getCurrentTools: async () => [tool("first"), tool("second")],
+      executeToolChecked: async (name) => {
+        if (name === "first") {
+          return {
+            success: true,
+            result: {
+              error: {
+                code: "USER_ACTION_REQUIRED",
+                message: "Confirm before continuing",
+                retryable: false,
+              },
+            },
+          };
+        }
+        throw new Error("second tool should not run");
+      },
+    };
+
+    const outcomes = await runToolCallSequence(sequence, registry, { timeoutMs: 100 });
+
+    assert.strictEqual(outcomes.length, 1);
+    assert.strictEqual(outcomes[0].outcome, "error");
+    assert.strictEqual(
+      outcomes[0].error,
+      "tool reported failure: USER_ACTION_REQUIRED: Confirm before continuing",
+    );
   });
 
   it("passes through results that report nothing wrong", () => {
     assert.strictEqual(explicitToolFailure({ ok: true }), undefined);
     assert.strictEqual(explicitToolFailure({ error: "" }), undefined);
     assert.strictEqual(explicitToolFailure({ error: "   " }), undefined);
+    assert.strictEqual(
+      explicitToolFailure({
+        results: [{ id: 1 }],
+        error: { code: "PARTIAL", message: "Some items skipped", retryable: true },
+      }),
+      undefined,
+    );
+    assert.strictEqual(
+      explicitToolFailure({ error: { code: "", message: "missing code" } }),
+      undefined,
+    );
+    assert.strictEqual(
+      explicitToolFailure({ error: { code: "INTERNAL", message: "   " } }),
+      undefined,
+    );
+    assert.strictEqual(
+      explicitToolFailure({ error: { code: "INTERNAL", message: "bad", retryable: "no" } }),
+      undefined,
+    );
     assert.strictEqual(explicitToolFailure("added to cart"), undefined);
     assert.strictEqual(explicitToolFailure(null), undefined);
     assert.strictEqual(explicitToolFailure(42), undefined);
+    assert.strictEqual(explicitToolFailure([]), undefined);
   });
 });
 
